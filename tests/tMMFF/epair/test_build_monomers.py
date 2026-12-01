@@ -77,6 +77,60 @@ def main():
             assert err < 1e-4, f"{name}: site {s0['iatom']} (host {s0['host_type']}) breaks rotation covariance by {err:.4f} A — construction depends on global axes"
     print(f"   rotation covariance OK (all sites, {len(files)} monomers)", flush=True)
 
+    # 2b) sigma-hole parent validation (review hardening): every sigma hole's host must be a donor-type
+    # atom declaring epair sites, with exactly one real bonded neighbor which is a heavy atom (not a cap H)
+    print("checking sigma-hole parent validity...", flush=True)
+    nsig = 0
+    for f in files:
+        name = os.path.splitext(os.path.basename(f))[0]
+        fr = load_fragment(f, atom_types)
+        types, pos, qs, bonds, frag_of = assemble([fr])
+        mm, info = build_system(types, pos, qs, bonds, atom_types, frag_of=frag_of)
+        neighs = np.asarray(mm.neighs)
+        for s in info['sites']:
+            if s['kind'] != 'sigma': continue
+            host = s['host']
+            ht = atom_types[s['host_type']]
+            assert ht.element_name == 'H', f"{name}: sigma hole on non-H host {s['host_type']} — typing error"
+            assert int(getattr(ht, 'ePairType', -1)) >= 1, f"{name}: sigma hole host {s['host_type']} does not declare an epair type"
+            ngs = [int(x) for x in neighs[host] if 0 <= int(x) < info['idum0']]
+            assert len(ngs) == 1, f"{name}: sigma hole host {s['host_type']} has {len(ngs)} real neighbors (need exactly 1 valid parent)"
+            pt = types[int(mm.atom2orig[ngs[0]])]
+            assert atom_types[pt].element_name != 'H', f"{name}: sigma hole parent is H ({pt}) — invalid topology"
+            nsig += 1
+    print(f"   {nsig} sigma holes with valid single heavy-atom parents OK", flush=True)
+
+    # 3) permutation invariance: shuffling input atom order must yield the same site positions as a SET
+    # (neighbor-order-dependent construction branches may swap identical sites but never move the set)
+    print("checking permutation invariance of site construction...", flush=True)
+    for f in files:
+        name = os.path.splitext(os.path.basename(f))[0]
+        fr0 = load_fragment(f, atom_types)
+        n = len(fr0['types'])
+        perm = rng.permutation(n)
+        types0, pos0, qs0, bonds0, fo0 = assemble([fr0])
+        types1 = [fr0['types'][int(perm[i])] for i in range(n)]
+        pos1 = fr0['pos'][perm]
+        qs1 = fr0['qs'][perm]
+        inv = np.empty(n, dtype=int); inv[perm] = np.arange(n)   # original atom a sits at new index inv[a]
+        bonds1 = sorted((int(inv[a]), int(inv[b])) for a, b in fr0['bonds'])
+        mm0, info0 = build_system(types0, pos0, qs0, bonds0, atom_types, frag_of=fo0)
+        mm1, info1 = build_system(types1, pos1, qs1, bonds1, atom_types, frag_of=[0]*n)
+        assert len(info0['sites']) == len(info1['sites']), f"{name}: site count changed under input permutation"
+        p0 = np.array([mm0.apos[s['iatom'], :3] for s in info0['sites']], dtype=np.float64)
+        p1 = np.array([mm1.apos[s['iatom'], :3] for s in info1['sites']], dtype=np.float64)
+        # greedy nearest-neighbor set matching
+        used = np.zeros(len(p1), dtype=bool)
+        maxerr = 0.0
+        for a in p0:
+            d = np.linalg.norm(p1 - a, axis=1)
+            d[used] = 1e9
+            j = int(np.argmin(d))
+            maxerr = max(maxerr, float(d[j]))
+            used[j] = True
+        assert maxerr < 1e-4, f"{name}: site positions changed under input permutation by {maxerr:.4f} A — construction depends on input ordering"
+    print(f"   permutation invariance OK (all sites, {len(files)} monomers)", flush=True)
+
     print(f"BUILD_MONOMERS PASS ({len(files)}/{len(files)} built)", flush=True)
     return 0
 

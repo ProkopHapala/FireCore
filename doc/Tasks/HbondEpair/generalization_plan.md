@@ -113,11 +113,39 @@ site actually declared by the type.
   of the entire matrix** (pure carbonyl-acceptor test); NH3–HCONH2 −0.2923/−0.2919 nearly exact;
   H2O–HCONH2 −0.2206/−0.2178. H2O–CH2O correctly fails loud (no such scan file — formaldehyde
   has no donor H; matrix exits nonzero as designed).
-- **Remaining review items**: GPU context reuse across pairs (each `evaluate_pair` still creates
-  its own — costs time but not correctness); atom-map bijection check against monomer graphs;
-  G4.2 compiled-reference standing test (the adapter exists in gen_goldens.py — the review used
-  it for the prototype); G5 role-specific bonded restraints (detailed guidance in the review
-  below); H2-mode dispatch wiring.
+- **Remaining review items**: GPU context reuse across pairs (performance only, not correctness);
+  reference per-channel/force decomposition in the oracle test (curve parity at 0.001 meV already
+  constrains the total; channel-level would aid debugging if a failure appears); G5 role-specific
+  bonded restraints (detailed guidance in the review below).
+
+## Review-completion implementation (2026-12-03, third session)
+
+- **G4.2 standing oracle test DONE** — `fitref_oracle.py` + `fitref_eval_subprocess.py` +
+  `test_oracle_scan_parity.py`. Reference evaluation runs subprocess-isolated (both repos ship
+  a `pyBall` package). Injection generalized: reference-label keyed, derived from the
+  charge-fingerprint mapping; fails loudly on label collision (same label → different Paolo
+  types across species — needs per-atom override machinery, documented limitation).
+  Predeclared gates RMS≤0.5/max≤2.0 meV. **RESULT: all 4 starter pairs PASS at ≤0.001 meV**
+  shifted-curve residual (H2O-H2O, HCOOH-HCOOH, HCONH2-H2O, CH2O-H2O). Since the two
+  constructions are independent, this validates kernels + coefficients + construction
+  simultaneously — the port question is closed for these species.
+- **G3 evidence surfaced quantitatively**: absolute GPU-oracle offsets are perfectly constant
+  within each pair (std 0.000 meV) but species-dependent: water +2.57, CH2O-H2O +1.29 meV vs
+  HCOOH-HCOOH **−1998.9**, HCONH2-H2O **−1399.8 meV**. Constant under rigid translation ⇒
+  intramolecular nonbonded content difference: production includes intramolecular epair
+  interactions (D3: 1-2/1-3 exclusions only) that the reference treats differently. Carbonyl
+  lone pairs have strong intramolecular contacts — this is the G3 question, now measured.
+  Interaction-energy (shifted) curves are unaffected — correct for scan validation.
+- Permutation invariance test DONE (site sets invariant under input atom reordering, all 10
+  monomers) — note: construction is set-covariant, not site-by-site, since identical lone
+  pairs may swap under neighbor-order changes.
+- Sigma-hole parent validation DONE (12 sigma holes across monomers: donor-type H declaring
+  epair sites, exactly one real heavy-atom parent).
+- H2 dispatch verified: kernel hardcodes iHbond=2 semantics (`sH=1-min(REQ.w,0)`, REQ.w=Hb_i·Hb_j
+  premixed, dummies zero), data-driven — correctness now empirically confirmed by the oracle
+  parity. Loader hardened to reject ihbond≠2 and Rdamp≠0 exactly (same strictness as sr_model).
+- Atom-map persistence DONE: per-pair JSON in `out_scan/atommap_*.json` with scan-file hash,
+  per-atom label→type assignment, fragment membership.
 
 ## Independent review of `abf3a1ed`
 

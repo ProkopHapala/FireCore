@@ -41,6 +41,21 @@ def evaluate_pair(scanfile, slice_tag='z 00', verbose=True):
     # mapping verified on the FIRST frame; monomer geometry is rigid so it holds for all frames
     types_acc, bonds_acc = load_species_mapping(acc, f0['labels'], f0['pos'], f0['qs'], 0, n0, atom_types)
     types_don, bonds_don = load_species_mapping(don, f0['labels'], f0['pos'], f0['qs'], n0, nat, atom_types)
+    # persist the accepted atom map (review hardening): species, per-atom scan-label->fitted-type assignment,
+    # scan file identity — the mapping is evidence, not a disposable intermediate
+    import json, hashlib
+    with open(scanfile, 'rb') as fh:
+        scanhash = hashlib.sha256(fh.read()).hexdigest()[:12]
+    atom_map = {
+        'scanfile': os.path.basename(scanfile), 'sha12': scanhash, 'slice_tag': slice_tag,
+        'species': {'acceptor': acc, 'donor': don},
+        'atoms': [{'i': i, 'label': f0['labels'][i], 'type': (types_acc + types_don)[i], 'frag': 0 if i < n0 else 1} for i in range(nat)],
+    }
+    os.makedirs(out_dir, exist_ok=True)
+    mapfile = os.path.join(out_dir, f"atommap_{acc}_{don}.json")
+    with open(mapfile, 'w') as fh:
+        json.dump(atom_map, fh, indent=1)
+    if verbose: print(f"atom map persisted: {mapfile}", flush=True)
     types = types_acc + types_don
     bonds = bonds_acc + [(a + n0, b + n0) for a, b in bonds_don]
     frag_of = [0] * n0 + [1] * (nat - n0)

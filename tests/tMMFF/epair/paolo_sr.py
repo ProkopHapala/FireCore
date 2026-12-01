@@ -101,6 +101,8 @@ def load_epair_bundle(fname=BUNDLE):
     for key in REQUIRED_CONFIG:
         if key not in config: raise ValueError(f"{fname}: required global config '@{key}' missing (need {REQUIRED_CONFIG})")
     if config['sr_model'] != 3.0: raise ValueError(f"{fname}: this bundle is fitted for sr_model=3 (SR3 sech); got {config['sr_model']} — do not silently substitute models (exact match required, no integer truncation)")
+    if config['ihbond'] != 2.0: raise ValueError(f"{fname}: this bundle is fitted for ihbond=2 (H2 correction, hardcoded kernel semantics in getRealRealD5_pn); got {config['ihbond']} — other modes are not dispatched, do not silently substitute")
+    if config['Rdamp'] != 0.0: raise ValueError(f"{fname}: fitted point-Coulomb law requires Rdamp=0.0; got {config['Rdamp']} (nonzero damping is a model change requiring approval)")
     if not types: raise ValueError(f"{fname}: no type records parsed — empty or corrupt bundle")
     return config, types
 
