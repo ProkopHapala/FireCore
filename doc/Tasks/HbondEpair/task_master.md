@@ -175,3 +175,9 @@ The coordinator records each handoff with changed files, exact commands, test ou
 
 ### Host-integration pitfalls reference (coordinator, A9)
 - Force-cleaning/ordering contract, useArg mechanics, buffer layout, topology-preparation and validation-decomposition pitfalls are documented in `doc/DevNotes/GPU_nonbonded_host_pitfalls.md`. A9/A10/A11 must read it before dispatch work.
+
+### Wave 3+4+5 execution record (coordinator, 2026-12-01)
+
+- **A9 ACCEPTED** (commit 57c9bc84): both hosts integrated and validated, 13/13 driver tests. Python-builder epair permutation bug found+fixed (atom_types_mmff unpermuted). Pitfalls documented in doc/DevNotes/GPU_nonbonded_host_pitfalls.md — mandatory reading for any future GPU host work.
+- **A10 verdict** (commits 6e9f5192, 83a75eea): PyOpenCL fused+split PASS (SR energies 0-3e-7 eV vs goldens, SR forces 0-2.3e-6 eV/A vs golden FD, FD plateau textbook at 4.1e-5, widths 31-65 bit-identical). C++ PASS by transitive closure — direct fixture injection impossible through public routes (testability limitation, follow-up: direct-injection test API). GPU hosts cannot represent nnode=0 systems (documented). Spring-cap characterization deferred as informational non-gate item.
+- **A11 interim** (bench_kernels.py, 44/44 timing workers pass): split wins at scale (+29% vs fused +52% overhead at 625 atoms/sys dense water); crossover near 40 atoms/sys; SR arithmetic free (v3=v1 everywhere) — overhead is structural not arithmetic. Preliminary recommendation: split as production default above ~40 atoms. REMAINING: per-kernel event decomposition, plots, cold-build table, dummy-fraction/odd-size sweeps.
