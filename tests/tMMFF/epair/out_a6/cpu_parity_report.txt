@@ -1,0 +1,401 @@
+Agent_6 CPU integration and parity report
+=========================================
+
+Status: PASS — all Agent_6 acceptance gates passed.
+Repository: /home/prokophapala/git/FireCore, branch prokop, HEAD 0323233c417f2d13cfa18190d20530ea8af03dae
+Report date UTC: 2026-12-01T06:05Z
+Compiler: g++ 11.4.0; cmake 3.22.1
+Full unfiltered driver output: tests/tMMFF/epair/out_a6/run_cpu_parity_driver.log (1268 lines)
+
+1. Scope and frozen inputs
+--------------------------
+
+Implemented the additive opt-in CPU PN nonbonded path exactly around the frozen Wave-1 facts:
+
+- v1 production SR model: SR4 only; sr_model=0 means feature off.
+- real-real pairs: D5 = Morse + damped Coulomb, no H2/Hcorr term.
+- mixed dummy-real pairs: SR4 only; no dummy LJ/Coulomb.
+- dummy-dummy pairs: exactly zero.
+- dummy charges: exactly zero; no charge transfer; host charges unchanged.
+- eligibility: direct 1-2/1-3 exclusion rows only.
+- v1 scope: isolated non-periodic molecules.
+- A4 goldens were used as frozen inputs and were not regenerated.
+- A4 total energies were not used as production targets because they contain point Coulomb and H2; the production comparison uses an independent D5+SR oracle.
+
+Linear-angle note recorded for fast-follow work, as required by the packet: legacy evalAngleCosHalf can NaN at exactly linear angles because of fr /= 4*c*s. It was not edited. If sigma-hole/linear-angle PN terms are added later, use a separately named evaluator with the analytically canceled derivative factor -(k/4)(s0/s - c0/c). v1 fixtures do not need this.
+
+2. Changed source files
+-----------------------
+
+Owned implementation files changed:
+
+1. cpp/common/molecular/MMFFsp3_loc.h
+   - added PN metadata/config members idum0, ndum, epairHost, atom2orig, orig2atom, srParams, sr_model, SRcut, sEpairs around lines 121-130;
+   - clone() copies sr_model/SRcut/sEpairs around lines 197-201;
+   - added validatePNConfig() at line 1048;
+   - added getMorseQ_PN() at line 1071;
+   - added evalPNNonBond_ex2_atom() at line 1085.
+
+2. cpp/common/molecular/MolWorld_sp3.h
+   - active PN initialization disables legacy charge transfer through bChargeToEpair=(ffl.sr_model==0) at line 1545;
+   - PN layout no longer rebuilds legacy second-neighbor exclusions over the prebuilt direct rows, lines 1553-1555;
+   - added setPNConfig() at line 1809;
+   - added validatePNActiveForEval() at line 1820;
+   - routed active ex2 nonbonded evaluation to evalPNNonBond_ex2_atom at lines 1865, 2238, 2335 and 2547;
+   - legacy experimental run_omp_Milan()/solve() path explicitly rejects active PN at line 1908 instead of silently using the wrong evaluator.
+
+3. cpp/libs/Molecular/MMFF_lib.cpp
+   - exported C ABI setPNConfig(int sr_model,double SRcut,double sEpairs) at line 198;
+   - setExclusion2() uses A3 prebuilt direct exclusions in PN layout and fails loudly if missing, lines 750-755.
+
+4. pyBall/MMFF.py
+   - ctypes binding setPNConfig(sr_model=0,SRcut=1.5,sEpairs=1.0) at lines 1033-1036;
+   - mmff.init(..., bPNLayout=False, sr_model=None, SRcut=1.5, sEpairs=1.0) applies layout/config before C++ initialization at lines 1088-1100.
+
+5. tests/tMMFF/epair/test_cpu_parity.cpp
+   - standalone C++ fixture harness and pair-mask tests.
+
+6. tests/tMMFF/epair/run_cpu_parity.py
+   - exports A4 NPZ fixtures into explicit .dat inputs, compiles/runs the C++ harness, then runs production ctypes validation.
+
+7. tests/tMMFF/epair/out_a6/water_dimer_close.mol2
+   - close two-water production test input designed to exercise nonzero cross-fragment mixed SR interactions in the real production-built topology.
+
+No legacy evaluator was edited. No GPU-kernel/agent file was edited.
+
+3. Implemented pair law and accumulation semantics
+--------------------------------------------------
+
+Notation: dp = rj - ri. The returned force is accumulated on atom i; Newton's third law is borne out by the net-force tests.
+
+Real-real D5:
+
+    R0  = REQi.x + REQj.x
+    eps = sqrt(REQi.y) * sqrt(REQj.y)
+    q   = REQi.z * REQj.z
+    u   = exp(-alphaMorse * (r - R0))
+    E   = eps*u*(u-2) + COULOMB_CONST*q/sqrt(r^2 + Rdamp^2)
+    f   = dp * [ -2*alphaMorse*eps*u*(u-1)/r - COULOMB_CONST*q/(r^2+Rdamp^2)^(3/2) ]
+
+This is the same frozen sign/convention as the GPU reference getRealRealD5_pn.
+
+Mixed dummy-real SR4:
+
+    A = sEpairs * srParams[dummy].x * srParams[real].z
+    B = sEpairs * srParams[dummy].y * srParams[real].z
+    q = r^2/SRcut^2
+    E = (A + B*q)*(1-q)^2   for q < 1
+    E = force = exactly 0   for q >= 1
+
+The srParams records are independent C3 records xyz=(eAmp0,eAmp1,realWeight); REQH.w is not used by production CPU PN.
+
+Pair classes:
+
+- ia<idum0 and ja<idum0: D5;
+- exactly one endpoint in the contiguous dummy tail: SR4 only;
+- both endpoints in dummy tail: skipped exactly;
+- exclusion-row members: skipped before classification.
+
+Energy convention: evalPNNonBond_ex2_atom(ia) loops over all ja and returns E*0.5 for that directed per-atom contribution. Summing over ia counts each unordered pair twice and then halves it, yielding the correct single pair energy. Forces are accumulated once into fapos[ia], so parallel per-atom evaluation is destination-owned and does not scatter to neighbors.
+
+4. Bonded-subtraction consistency decision
+------------------------------------------
+
+Decision: active PN is allowed only with bExclusion2=1. This is mandatory, not optional.
+
+Reason/evidence:
+
+- ForceField::setNonBondStrategy(..., bExclude2=true) explicitly sets bSubtractAngleNonBond=false and bSubtractBondNonBond=false.
+- All active evaluation/relaxation entry points call setNonBondStrategy(..., bExclusion2) immediately before validatePNActiveForEval().
+- validatePNActiveForEval() now hard-fails if either subtraction flag is true.
+- Therefore direct exclusion rows remove 1-2/1-3 pairs exactly once, and there is no additional legacy subtraction of dummy-involving LJ/Coulomb pairs.
+- Production FD forces pass for both systems tested, including independent dummy coordinates.
+
+5. Charge handling evidence
+---------------------------
+
+chargeToEpairs lives at:
+
+- cpp/common/molecular/MMFFsp3_loc.h:1688-1700 (implementation);
+- cpp/common/molecular/MolWorld_sp3.h:948 and 960 (hide/unhide epairs);
+- cpp/common/molecular/MolWorld_sp3.h:988 (autoCharges bFromScratch);
+- cpp/common/molecular/MolWorld_sp3.h:1550 (standard makeMMFFs initialization path).
+
+The standard initialization call at line 1550 is inactive in active PN because line 1545 uses bChargeToEpair=(ffl.sr_model==0). The other explicit service paths were not removed; if a user explicitly calls them in an active PN state, validatePNConfig() catches nonzero dummy charge at evaluation.
+
+Measured production evidence from the final run:
+
+    CHARGE_VERIFICATION pass1 dummy_z_exact_zero=True host_q_maxerr_vs_mol2=0.000e+00
+    CHARGE_VERIFICATION repeated_init_REQ_bitwise_equal=True
+    sha1=eff18ea65cd237e90a3c05781594b87445f93230875fa7e95510028c117d9fec
+    sha2=eff18ea65cd237e90a3c05781594b87445f93230875fa7e95510028c117d9fec
+    CHARGE_VERIFICATION PASS chargeToEpairs inactive in PN path
+
+Host charges were bitwise identical to the input methanol.mol2 charges. Dummy REQ.z values were exactly zero. Reinitialization did not mutate any REQ value bitwise.
+
+6. Frozen-golden C++ parity results
+-----------------------------------
+
+The C++ harness independently reconstructs each fixture, evaluates the production PN evaluator, subtracts an independently transcribed D5 real-real oracle, and compares the remaining SR energy/forces to A4 frozen goldens.
+
+Final table:
+
+fixture                         Eeval              Ereal_D5           Esr_oracle          Ecomb_err  Esr                Egold              Eerr      maxFerr   net       torque
+F1_water_dimer                   6.542577055112295  6.543128698613859 -5.516435015659586e-04 8.882e-16 -5.516435015646692e-04 -5.516435015659590e-04 1.290e-15 8.848e-10 8.875e-16 1.265e-25
+F2_ch2o_hf                       6.956290692858963  6.959077870458962 -2.787177600000000e-03 8.882e-16 -2.787177599999247e-03 -2.787177600000001e-03 7.546e-16 2.378e-10 1.008e-16 8.964e-17
+F3_synthetic_mixed             205.2989739598541  205.3019964535880 -3.022493733882030e-03 0.000e+00 -3.022493733880083e-03 -3.022493733882029e-03 1.946e-15 4.656e-10 8.144e-14 9.991e-14
+F4_synthetic_zero_weight        35.14757341870486   35.14757341870486  0.000000000000000e+00 0.000e+00  0.000000000000000e+00  0.000000000000000e+00 0.000e+00 0.000e+00 0.000e+00 0.000e+00
+F5_synthetic_dummy_zero        683.1798593911595  683.2020874729374 -2.222808177777778e-02 0.000e+00 -2.222808177782554e-02 -2.222808177777778e-02 4.776e-14 1.005e-10 0.000e+00 0.000e+00
+
+Summary gates:
+
+    worst SR energy error = 4.776040674059345e-14 eV   (gate < 1e-9 eV) PASS
+    worst SR force error  = 8.848159227872743e-10      (harness gate < 2e-8) PASS
+    worst net force       = 8.144028298114212e-14      PASS
+    worst torque          = 9.991311468142747e-14      PASS
+    worst combined-oracle error <= 8.882e-16 eV        PASS
+
+The slightly larger F3/F5 net/torque values are still roundoff-scaled relative to their very large pair forces/energies and below the explicit 1e-10 gate.
+
+7. Pair-mask and cutoff results
+-------------------------------
+
+Final C++ pair-mask output:
+
+    PAIRMASK mixed_inside E=2.674897119341564e-01 f0=(-8.148148148148e-01,0,0) f1=(8.148148148148e-01,0,0) PASS
+    PAIRMASK mixed_at_cutoff E=0.000000000000000e+00 f0norm=0.000e+00
+    PAIRMASK mixed_beyond_cutoff E=0.000000000000000e+00
+    PAIRMASK zero_scale_mixed E=0.000000000000000e+00 f0norm=0.000e+00
+    PAIRMASK dummy_dummy_exact E=0.000000000000000e+00
+
+Thus:
+
+- exact zero at r=SRcut;
+- exact zero beyond SRcut;
+- sEpairs=0 gives exact zero SR while the mixed pair remains in the PN class and does not fall back to dummy LJ/Coulomb;
+- dummy-dummy is exactly zero even at close contact.
+
+8. Production ctypes validation
+-------------------------------
+
+8.1 Disabled regression
+
+System: methanol.mol2, bEpairs=True, bPNLayout=True, sr_model=0.
+
+    energy   = 0.0024151706766258607 exactly equal to pre-change baseline
+    sha_pos  = f616d8a61ef8dacd1106d181c04c85f538e10d011f84262ef35452aaeeb557ac
+    sha_f    = 51196fb820c669d56f1b86cf37ef1170827a9b9fd947b6572329128834162ae1
+    sha_req  = 865bf6e507b10bfdf64232fac1b608f68a36e7199214a8d34fd391d8ab223dd8
+    DISABLED_REGRESSION PASS bit-identical
+
+The baseline was captured before Agent_6 source edits and is stored in baseline_disabled.json/baseline_disabled_before_a6.log.
+
+8.2 Active methanol dispatch and FD forces
+
+    DISPATCH_EVAL eval=4.164637234225660e-01 eval_no_omp=4.164637234225660e-01 diff=0.000e+00
+    PN_ORACLE_ACTIVE nonbond=2.466552697129917e-01 realreal=2.466552697129917e-01 mixedSR=0 counts(rr=3,mixed=6,dummy=0)
+
+Methanol is intramolecular, so all heavy mixed pairs are excluded or zero-weight; this system validates topology/charges/dispatch but does not by itself exercise nonzero SR.
+
+Production FD of total energy vs analytic forces, dummy coordinates treated as independent positional DOFs:
+
+    h=1e-4: maxabs=9.034973e-07, maxrel_above_floor=0, absfloor=1e-6, PASS
+    h=1e-5: maxabs=8.708066e-09, maxrel_above_floor=0, absfloor=1e-6, PASS
+    restore energy difference = 0.000e+00
+
+Net force/torque:
+
+    net norm   = 3.249e-16
+    torque norm = 4.492e-16
+
+8.3 Close water dimer with nonzero production SR
+
+Input: out_a6/water_dimer_close.mol2. This is deliberately close and not meant as a physical equilibrium geometry; it is a force/assembly test that makes cross-fragment mixed SR nonzero in the actual production builder.
+
+    PN_ORACLE_ACTIVE_DIMER nonbond=1.000788353785665e+01
+                         realreal=9.936061503118136e+00
+                         mixedSR =7.182203473851156e-02
+                         counts(rr=9,mixed=12,dummy=4)
+    DISPATCH_EVAL_DIMER eval=eval_no_omp exactly, diff=0
+
+Zero-scale isolation of the SR channel:
+
+    E(scale=1) = 18.78997148955365
+    E(scale=0) = 18.71814945481514
+    difference = 0.07182203473851345
+    oracle SR  = 0.07182203473851156
+    error      = 1.887e-15 eV PASS
+
+Production FD forces:
+
+    h=1e-4: maxabs=1.469583e-06, maxrel_above_floor=4.346945e-08, PASS
+    h=1e-5: maxabs=1.561703e-08, maxrel_above_floor=0, PASS
+    restore energy difference = 0.000e+00
+
+Net force/torque:
+
+    net norm   = 2.627e-15
+    torque norm = 1.088e-15
+
+8.4 Relaxation entries
+
+    run_no_omp nstepMax=2 returned 2; routing reached PASS
+    run_omp    nstepMax=2 returned 2; routing reached PASS
+
+9. Unsupported-mode rejection evidence
+--------------------------------------
+
+Expected-failure child processes all produced the required explicit error and did not complete evaluation:
+
+    missing_exclusion2: "PN requires direct 1-2/1-3 exclusions" PASS
+    pnlayout_rejected:  "requires bPNLayout=1" PASS
+    pbc_rejected:       "periodic PN evaluation is unsupported" PASS
+    model_rejected:     "unsupported sr_model=1" PASS
+    UNSUPPORTED_MODE_REJECTIONS PASS
+
+Additional validation present in code: UFF rejected, non-MMFF rejected, non-direct/non-neigh dispatch rejected, legacy subtraction flags rejected, nonfinite/invalid SRcut/sEpairs/alphaMorse/Rdamp rejected, missing srParams/excl/REQs rejected, malformed dummy tail/host rejected, nonzero dummy charge rejected.
+
+10. Exact reproduction commands
+-------------------------------
+
+Build production library:
+
+    cd /home/prokophapala/git/FireCore
+    cmake --build cpp/Build --target MMFF_lib -j4
+
+Run complete validation synchronously:
+
+    cd /home/prokophapala/git/FireCore/tests/tMMFF/epair
+    LD_PRELOAD=$(g++ -print-file-name=libasan.so):$(g++ -print-file-name=libfftw3.so) \
+    LSAN_OPTIONS=detect_leaks=0 PYTHONUNBUFFERED=1 \
+    python3 -u run_cpu_parity.py 2>&1 | tee out_a6/run_cpu_parity_driver.log
+
+The driver itself compiles the standalone harness with:
+
+    g++ -std=c++20 -O2 -w tests/tMMFF/epair/test_cpu_parity.cpp -o tests/tMMFF/epair/out_a6/test_cpu_parity \
+      -Icpp/common/molecular -Icpp/common/math -Icpp/common/dataStructures -Icpp/common
+
+LSAN leak reporting was disabled because the Python interpreter itself reports benign persistent allocations under LD_PRELOAD; no AddressSanitizer memory error occurred.
+
+11. Public handoff for A9/A10
+-----------------------------
+
+Python activation sequence:
+
+    from pyBall import MMFF as mmff
+    mmff.init(xyz_name=..., bEpairs=True, bPNLayout=True,
+              sr_model=4, SRcut=1.5, sEpairs=1.0,
+              nPBC=(0,0,0), gridStep=-1.0)
+    mmff.getBuffs()
+    mmff.setExclusion2(1)
+
+Equivalent explicit pre-init setter:
+
+    mmff.setPNConfig(sr_model=4, SRcut=1.5, sEpairs=1.0)
+
+Supported evaluation/relaxation entries:
+
+    mmff.eval()
+    mmff.eval_no_omp()
+    mmff.run(..., omp=False)   # run_no_omp
+    mmff.run(..., omp=True)    # run_omp
+
+C++ names:
+
+    MolWorld_sp3::setPNConfig(int sr_model,double SRcut,double sEpairs)
+    MolWorld_sp3::validatePNActiveForEval()
+    MMFFsp3_loc::validatePNConfig()
+    MMFFsp3_loc::evalPNNonBond_ex2_atom(int ia)
+    MMFFsp3_loc::getMorseQ_PN(...)
+
+C ABI:
+
+    void setPNConfig(int sr_model,double SRcut,double sEpairs)
+
+Required active switch combination:
+
+    bMMFF=True
+    bUFF=False
+    bEpairs=True
+    bPNLayout=True
+    sr_model=4
+    nPBC=(0,0,0) and bPBC=False
+    bNonBondNeighs=True
+    bExclusion2=True
+    bSubtractBondNonBond=False
+    bSubtractAngleNonBond=False
+
+Do not use solve()/run_omp_Milan() for active PN v1; it now fails loudly because that legacy experimental path still has its own old nonbond traversal.
+
+12. Artifacts
+-------------
+
+Primary artifacts in tests/tMMFF/epair/out_a6/:
+
+- cpu_parity_report.txt — this report
+- run_cpu_parity_driver.log — complete 1268-line unfiltered final output
+- cpp_cpu_parity.log — concise C++ fixture output
+- compile_cpu_parity.log — harness compile log
+- build_mmff_lib.log — production library rebuild log
+- baseline_disabled.json
+- baseline_disabled_before_a6.log
+- fixture_F1_water_dimer.dat
+- fixture_F2_ch2o_hf.dat
+- fixture_F3_synthetic_mixed.dat
+- fixture_F4_synthetic_zero_weight.dat
+- fixture_F5_synthetic_dummy_zero.dat
+- water_dimer_close.mol2
+- expected_fail_missing_exclusion2.log
+- expected_fail_pnlayout_rejected.log
+- expected_fail_pbc_rejected.log
+- expected_fail_model_rejected.log
+- test_cpu_parity binary
+- *.before_a6 source backups
+
+13. SHA256 provenance
+---------------------
+
+Source/test files at final validation:
+
+    6d3e2774da9dac1adb1d61b12e6228c1cd6a09a62d64e93ca8562764d94b2300  cpp/common/molecular/MMFFsp3_loc.h
+    4e50754d5094ba9e9ad1b3685327bcd4532d649162f08615baa2531b7e26d50c  cpp/common/molecular/MolWorld_sp3.h
+    29f0af61744f219d3051842ebd60e0175d08d72ed059bf30fd640ffd88ca50ca  cpp/libs/Molecular/MMFF_lib.cpp
+    4729bf07260fce72683b25f79d737f82eb2ba31c5b1053c85e5aaccba90b10e8  pyBall/MMFF.py
+    e6e606e34d92fa2684dffd309fa7ea9fc27ddaf00a63f0eebc25f3ce91dd81b4  tests/tMMFF/epair/test_cpu_parity.cpp
+    72f07299d6b48410c94226a5cdeb10f695e53db13ecbeec32e96bef50d595017  tests/tMMFF/epair/run_cpu_parity.py
+
+Key artifacts:
+
+    40114ae790209a6b06b386009f5ca4ab7c2aa55d505acacbf0223c3d58661bbb  out_a6/run_cpu_parity_driver.log
+    acdec8d82cb6d0f9f4a4026268e546dadef9fc3e1f7fc3dbaefc8815e23ec1bf  out_a6/cpp_cpu_parity.log
+    45e3ef2e428d98aeee7894cf75aa42c2fedd7b93408092a835b768c5b61e90f3  out_a6/water_dimer_close.mol2
+    5737661ba89629fde2e255b4c7753e03484ea1cb30c1dd7319e318cba570cb83  out_a6/baseline_disabled.json
+
+14. Remaining limitations and open items
+----------------------------------------
+
+No acceptance blocker remains.
+
+Non-blocking limitations:
+
+- v1 supports only SR4; SR5/SR8 normalization folding is irrelevant to this production model.
+- v1 is non-periodic/isolated only.
+- solve()/run_omp_Milan() is explicitly rejected for active PN rather than ported.
+- The CPU exclusion test currently uses a simple bounded row scan inside the pair loop. This is correctness-first and not a v1 bottleneck claim; it can be optimized later using the same walking-index pattern as NBFF::evalLJQs_ex2_atom.
+- Explicit hideEPairs/unHideEPairs/autoCharges(bFromScratch=true) service paths can still transfer charge if a user deliberately invokes them; active PN evaluation then fails loudly on nonzero dummy charge. The standard production initialization path is correct and verified.
+- Physical fitted parameters were not part of Agent_6; goldens use A4 synthetic coefficients.
+
+15. Final verdict
+-----------------
+
+All acceptance gates passed:
+
+- frozen SR parity < 1e-9 eV: PASS, worst 4.776e-14 eV;
+- independent combined D5+SR oracle agreement: PASS, worst <= 8.882e-16 eV;
+- production FD forces: PASS for methanol and nonzero-SR close water dimer;
+- net force/torque roundoff: PASS;
+- disabled regression bit-identical: PASS;
+- exact pair-mask/cutoff/zero-scale/dummy-dummy behavior: PASS;
+- unsupported modes fail loudly: PASS.
+
+Agent_6 CPU integration is ready for A9/A10 consumption within the stated v1 scope.

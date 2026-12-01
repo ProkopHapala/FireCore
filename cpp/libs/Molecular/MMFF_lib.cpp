@@ -195,6 +195,7 @@ void* init( char* xyz_name, char* surf_name, char* smile_name, bool bMMFF, bool 
 
 // ---- PN topology transport (additive getters; valid after init/init_buffers and invalidated by rebuild)
 void    setPNLayout( bool b ){ W.bPNLayout=b; printf("MMFF_lib::setPNLayout(%i)\n", (int)b); }
+void    setPNConfig( int sr_model, double SRcut, double sEpairs ){ W.setPNConfig(sr_model,SRcut,sEpairs); }
 int     getPN_idum0(){ return W.ffl.idum0; }
 int     getPN_ndum(){ return W.ffl.ndum; }
 int*    getPN_epairHost(){ return W.ffl.epairHost; }
@@ -750,7 +751,9 @@ void setExclusion2( int i ){
     if(W.bUFF) W.ffu.bExclusion2 = b;
     if(b){
         if(W.bUFF){ W.ffu.makeSecondNeighs(); }
-        else      { W.ffl.makeSecondNeighs(); }
+        else if(W.bPNLayout){
+            if(!W.ffl.excl){ printf("ERROR MMFF_lib::setExclusion2(): PN layout requires prebuilt direct exclusions => Exit()\n"); exit(0); }
+        }else{ W.ffl.makeSecondNeighs(); }
     }
     printf( "setExclusion2() bExclusion2=%i excl=%p\n", (int)W.bExclusion2, (void*)(W.bUFF ? W.ffu.excl : W.ffl.excl) );
 }

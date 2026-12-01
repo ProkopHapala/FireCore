@@ -166,3 +166,118 @@ __kernel void getNonBondReal_ex2(
         else        { aforce[iav] = float4Zero; }
     }
 }
+
+#ifdef SR_EVAL
+// Fused PN pair evaluation for one displacement image. Dummy-dummy pairs are an exact skip before any parameter work.
+// Real-real pairs mix REQ only inside the D5 branch. Mixed pairs reject q>=1 before fetching the source SR record, then mix unmixed role records once with sEpairs.
+inline float4 evalPNPairImage_pn(
+    float3 dp,
+    float4 REQj,
+    float4 REQKi,
+    float4 srDest,
+    bool bDestDummy,
+    bool bSrcDummy,
+    __global const float4* srParams,
+    int jaa,
+    float4 GFFParams,
+    float iSRcut2,
+    float sEpairs
+){
+    if(bDestDummy && bSrcDummy){ return float4Zero; }
+    if(!bDestDummy && !bSrcDummy){
+        float4 REQK = REQj;
+        REQK.x  += REQKi.x;
+        REQK.yz *= REQKi.yz;
+        float4 fij = getRealRealD5_pn( dp, REQK, GFFParams );
+        fij.w *= 0.5f;
+        return fij;
+    }
+    const float q = dot(dp,dp)*iSRcut2;
+    if(q>=1.0f){ return float4Zero; }
+    const float4 srSrc = srParams[jaa];
+    float A, B;
+    if(bDestDummy){
+        A = sEpairs*srDest.x*srSrc.z;  // dummy destination amplitudes, real source weight
+        B = sEpairs*srDest.y*srSrc.z;
+    }else{
+        A = sEpairs*srSrc.x*srDest.z;  // dummy source amplitudes, real destination weight
+        B = sEpairs*srSrc.y*srDest.z;
+    }
+    float4 fij = SR_EVAL( dp, A, B, iSRcut2 );
+    fij.w *= 0.5f;
+    return fij;
+}
+
+// Fused PN nonbonded pass: one destination owner per atom, dense all-source tiles, exact class partition, no atomics.
+// Compile-time evaluator binding is required through -DSR_EVAL=getSR4_EF; there is no runtime model branch.
+__kernel void getNonBondPN_ex2(
+    const int4              nDOFs,        // 1  // (natoms,nnode) dimensions of the system
+    __global float4*        apos,         // 2  // positions of atoms and pi-orbitals, vector stride nvec
+    __global float4*        aforce,       // 3  // output force xyz and half-share pair energy w, vector stride nvec
+    __global float4*        REQs,         // 4  // real-real D5 parameters, atom stride natoms
+    __global int*           excl,         // 5  // packed sorted exclusion rows, 16 atom stride
+    __global cl_Mat3*       lvecs,        // 6  // lattice vectors for each system
+    const int4              nPBC,         // 7  // number of PBC images in each direction
+    const float4            GFFParams,    // 8  // x=Rdamp, y=alpha, z=w=0 for PN D5
+    const int               idum0,        // 9  // first dummy atom index
+    __global const float4*  srParams,     // 10 // unmixed per-atom SR records (eAmp0,eAmp1,realWeight,0), atom stride natoms
+    const float             iSRcut2,      // 11 // squared inverse SR cutoff
+    const float             sEpairs       // 12 // global SR scale
+){
+    __local float4 LATOMS[PN_TILE_WIDTH];
+    __local float4 LCLJS [PN_TILE_WIDTH];
+    PN_EX2_PROLOGUE;
+    float4 srDest = float4Zero;
+    bool bDestDummy = false;
+    if(bActiveDest){
+        srDest     = srParams[iaa];
+        bDestDummy = iG>=idum0;
+    }
+    for(int j0=0; j0<natoms; j0+=nL){
+        const int i=j0+iL;
+        if(i<natoms){
+            LATOMS[iL] = apos[i+i0v];
+            LCLJS [iL] = REQs[i+i0a];
+        }
+        barrier(CLK_LOCAL_MEM_FENCE);
+        for(int jl=0; jl<nL; jl++){
+            const int ja=j0+jl;
+            if(bActiveDest && (ja!=iG) && (ja<natoms)){
+                const float4 aj  = LATOMS[jl];
+                const float4 REQj = LCLJS[jl];
+                const bool bSrcDummy = ja>=idum0;
+                float3 dp = aj.xyz-posi;
+                int jex = excl[iex];
+                while(jex!=-1){
+                    const int jax = jex&0xFFFFFF;
+                    if((jax<ja) || (jax>=natoms)){
+                        if(iex<iex_end){ iex++; jex=excl[iex]; }else{ break; }
+                    }else{ break; }
+                }
+                const int jaa = ja+i0a;
+                if(bPBC){
+                    int ipbc=0;
+                    dp += shift0;
+                    for(int iy=0; iy<3; iy++){
+                        for(int ix=0; ix<3; ix++){
+                            const int jac = (ipbc<<24)|ja;
+                            if(jex!=jac){
+                                fe += evalPNPairImage_pn( dp, REQj, REQKi, srDest, bDestDummy, bSrcDummy, srParams, jaa, GFFParams, iSRcut2, sEpairs );
+                            }
+                            ipbc++;
+                            dp += lvec.a.xyz;
+                        }
+                        dp += shift_a;
+                    }
+                }else{
+                    if(jex!=ja){
+                        fe += evalPNPairImage_pn( dp, REQj, REQKi, srDest, bDestDummy, bSrcDummy, srParams, jaa, GFFParams, iSRcut2, sEpairs );
+                    }
+                }
+            }
+        }
+        barrier(CLK_LOCAL_MEM_FENCE);
+    }
+    if(bActiveDest){ aforce[iav] = fe; }
+}
+#endif

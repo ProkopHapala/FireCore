@@ -19,6 +19,7 @@
 #include "molecular_utils.h"   // various molecular utilities
 
 #include "NBFF.h" // Non-Bonded Force Field
+#include "EpairSR.h" // opt-in PN short-range epair correction
 
 //#include <cstdio>
 
@@ -123,6 +124,9 @@ class MMFFsp3_loc : public NBFF { public:
     int*    atom2orig=0;   // [natoms] exported atom -> original builder insertion id, -1 for exporter-generated synthetic sites
     int*    orig2atom=0;   // [natoms] original builder insertion id -> exported atom, -1 when not present
     Quat4d* srParams __attribute__((aligned(64))) =0; // [natoms] PN SR records xyz=(eAmp0,eAmp1,realWeight), w=0
+    int     sr_model=0;    // PN short-range model; 0=off, 4=SR4 polynomial (v1 production model)
+    double  SRcut=1.5;     // PN short-range cutoff [A]
+    double  sEpairs=1.0;   // PN short-range amplitude scale
 
     Quat4d* constr  __attribute__((aligned(64))) = 0; // [natom]  constraints
     Quat4d* constrK __attribute__((aligned(64))) = 0; // [natom]  constraints
@@ -192,6 +196,9 @@ void clone( MMFFsp3_loc& from, bool bRealloc, bool bREQsDeep=true ){
     realloc( from.nnode, from.ncap  );
     idum0  =from.idum0;
     ndum   =from.ndum;
+    sr_model=from.sr_model;
+    SRcut   =from.SRcut;
+    sEpairs =from.sEpairs;
     lvec   =from.lvec;
     invLvec=from.invLvec;
     for(int i=0; i<nDOFs; i++){
@@ -1036,6 +1043,82 @@ void cleanForce(){
 }
 
 void cleanVelocity(){  for(int i=0; i<nvecs; i++){ vapos[i]=Vec3dZero; }  }
+
+/// Validate additive PN nonbonded configuration. Active mode is intentionally limited to isolated direct-exclusion CPU evaluation in v1.
+void validatePNConfig() const {
+    if(sr_model==0) return;
+    if(sr_model!=4){ printf("ERROR MMFFsp3_loc::validatePNConfig(): unsupported sr_model=%i (v1 supports only 4=SR4) => Exit()\n", sr_model); exit(EXIT_FAILURE); }
+    if(!std::isfinite(SRcut) || SRcut<=0.0){ printf("ERROR MMFFsp3_loc::validatePNConfig(): invalid SRcut=%.17g => Exit()\n", SRcut); exit(EXIT_FAILURE); }
+    if(!std::isfinite(sEpairs)){ printf("ERROR MMFFsp3_loc::validatePNConfig(): non-finite sEpairs=%.17g => Exit()\n", sEpairs); exit(EXIT_FAILURE); }
+    if(!std::isfinite(alphaMorse) || alphaMorse<=0.0){ printf("ERROR MMFFsp3_loc::validatePNConfig(): invalid alphaMorse=%.17g => Exit()\n", alphaMorse); exit(EXIT_FAILURE); }
+    if(!std::isfinite(Rdamp) || Rdamp<0.0){ printf("ERROR MMFFsp3_loc::validatePNConfig(): invalid Rdamp=%.17g => Exit()\n", Rdamp); exit(EXIT_FAILURE); }
+    if(!srParams){ printf("ERROR MMFFsp3_loc::validatePNConfig(): srParams missing => Exit()\n"); exit(EXIT_FAILURE); }
+    if(!excl){ printf("ERROR MMFFsp3_loc::validatePNConfig(): direct exclusion rows missing => Exit()\n"); exit(EXIT_FAILURE); }
+    if(!REQs){ printf("ERROR MMFFsp3_loc::validatePNConfig(): REQs missing => Exit()\n"); exit(EXIT_FAILURE); }
+    if(idum0<0 || idum0>natoms || ndum<0 || idum0+ndum!=natoms){ printf("ERROR MMFFsp3_loc::validatePNConfig(): invalid dummy tail idum0=%i ndum=%i natoms=%i => Exit()\n", idum0, ndum, natoms); exit(EXIT_FAILURE); }
+    for(int ia=0; ia<natoms; ia++){
+        const Quat4d sr=srParams[ia];
+        if(!std::isfinite(sr.x) || !std::isfinite(sr.y) || !std::isfinite(sr.z) || !std::isfinite(sr.w)){ printf("ERROR MMFFsp3_loc::validatePNConfig(): non-finite srParams[%i]=(%.17g,%.17g,%.17g,%.17g) => Exit()\n", ia, sr.x, sr.y, sr.z, sr.w); exit(EXIT_FAILURE); }
+        if(ia>=idum0){
+            if(REQs[ia].z!=0.0){ printf("ERROR MMFFsp3_loc::validatePNConfig(): dummy REQ.z[%i]=%.17g is not exactly zero (D4) => Exit()\n", ia, REQs[ia].z); exit(EXIT_FAILURE); }
+            const int ih=epairHost[ia-idum0];
+            if(ih<0 || ih>=idum0){ printf("ERROR MMFFsp3_loc::validatePNConfig(): invalid epairHost[%i]=%i for dummy %i => Exit()\n", ia-idum0, ih, ia); exit(EXIT_FAILURE); }
+        }
+    }
+}
+
+/// D5 real-real pair: geometric-mean epsilon Morse plus damped Coulomb, without the legacy REQH H term.
+static inline double getMorseQ_PN( const Vec3d& dp, Vec3d& f, const Quat4d& REQi, const Quat4d& REQj, double alpha, double R2damp ){
+    const double r2=dp.norm2();
+    if(r2==0.0){ printf("ERROR MMFFsp3_loc::getMorseQ_PN(): exact real-real overlap => Exit()\n"); exit(EXIT_FAILURE); }
+    const double r=sqrt(r2);
+    const double u=exp(-alpha*(r-(REQi.x+REQj.x)));
+    const double eps=REQi.y*REQj.y; // REQ.y already stores sqrt(EvdW).
+    const double Ec=COULOMB_CONST*REQi.z*REQj.z/sqrt(r2+R2damp);
+    const double E=eps*u*(u-2.0)+Ec;
+    f.set_mul( dp, -2.0*alpha*eps*u*(u-1.0)/r - Ec/(r2+R2damp) );
+    return E;
+}
+
+/// Opt-in PN nonbonded evaluator using direct sorted exclusion rows. Returns half of the directed per-atom sum so the sum over ia counts each pair once.
+__attribute__((hot))
+double evalPNNonBond_ex2_atom( int ia ){
+    const double R2damp=Rdamp*Rdamp;
+    const Vec3d pi=apos[ia];
+    const Quat4d REQi=REQs[ia];
+    const bool idum=(ia>=idum0);
+    const int* exclRow=excl+ia*EXCL_MAX;
+    Vec3d fi=Vec3dZero;
+    double E=0.0;
+    for(int ja=0; ja<natoms; ja++){
+        if(ja==ia) continue;
+        bool bskip=false;
+        for(int k=0; k<EXCL_MAX; k++){
+            const int jx=exclRow[k];
+            if(jx<0 || jx>ja) break;
+            if(jx==ja){ bskip=true; break; }
+        }
+        if(bskip) continue;
+        const bool jdum=(ja>=idum0);
+        if(idum && jdum) continue;
+        Vec3d fij=Vec3dZero;
+        const Vec3d dp=apos[ja]-pi;
+        if(idum != jdum){
+            const int ie=idum?ia:ja;
+            const int ir=idum?ja:ia;
+            const Quat4d sre=srParams[ie];
+            const double rw=srParams[ir].z;
+            const double A=sEpairs*sre.x*rw;
+            const double B=sEpairs*sre.y*rw;
+            E += getSR4_EF( dp, fij, A, B, SRcut );
+        }else{
+            E += getMorseQ_PN( dp, fij, REQi, REQs[ja], alphaMorse, R2damp );
+        }
+        fi.add(fij);
+    }
+    fapos[ia].add(fi);
+    return E*0.5;
+}
 
 // add neighbor recoil forces to an atom (ia)
 __attribute__((hot))  

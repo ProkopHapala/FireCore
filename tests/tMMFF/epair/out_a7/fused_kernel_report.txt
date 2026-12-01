@@ -1,0 +1,407 @@
+Agent_7 fused OpenCL PN kernel report
+=====================================
+
+Verdict: PASS — all 35 oracle validation rows passed at the required float32 tolerances on NVIDIA GeForce GTX 1650.
+
+Repository/device facts
+-----------------------
+- Repo: /home/prokophapala/git/FireCore, branch prokop
+- Repo HEAD during validation: 0323233c417f2d13cfa18190d20530ea8af03dae
+- Device: NVIDIA GeForce GTX 1650, NVIDIA Corporation
+- OpenCL platform/version: OpenCL 3.0 CUDA 12.1.98
+- Driver: 530.41.03
+- Device-reported OpenCL C version: OpenCL C 1.2
+- Validation command, run synchronously with unbuffered full output:
+  cd tests/tMMFF/epair
+  PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 python3 -u test_gpu_fused.py
+- Final result line: ALL FUSED VALIDATION ROWS PASSED rows=35 elapsed=0.288s
+
+Owned files
+-----------
+- cpp/common_resources/cl/relax_nonbond_pn.cl
+- tests/tMMFF/epair/test_gpu_fused.py
+- tests/tMMFF/epair/out_a7/
+
+No edits were made to relax_multi.cl or relax_multi_mini.cl.
+
+Source provenance and accepted hashes
+-------------------------------------
+Agent_5 starting revision of cpp/common_resources/cl/relax_nonbond_pn.cl:
+- sha256:  ce12f7b3ec33be69523451a4e47552faf0e58d2c8735fb947b907583a77e533a
+- git blob: c287e4868f46c7e7492990b1a3a56efc5395aedb
+- size:    7993 bytes
+
+Current Agent_7 cpp/common_resources/cl/relax_nonbond_pn.cl:
+- sha256:  281a94258e54f10e1a6b7d7bed6f7f5e9352316e7751fa317532635af5bf3d94
+- git blob: 2ded4319cf55f2ed6b8de8318b6c271d96c7625a
+- size:    12842 bytes
+
+cpp/common_resources/cl/EpairSR.cl:
+- sha256: 3adbd5882b1a9c145896ac300d9abc9a2ba4012d1883a021ad115b2b75869cea
+- size:   8404 bytes
+
+Composed source out_a7/composed_relax_nonbond_pn.cl:
+- sha256:  2545d71fe86fe870f667abe502c4578bddcb6a5c1659c607cb1225a975c465b2
+- git blob: dbd14dc511d293786fe65c026d5af64c1976e855
+- size:    21246 bytes = 8404 + 12842 exactly
+
+Composition was byte concatenation of EpairSR.cl followed by relax_nonbond_pn.cl. No include preprocessing was used. EpairSR.cl already ends with a newline, so the composed byte count is exactly the sum of the input byte counts.
+
+Build evidence
+--------------
+Logical build options:
+  -cl-std=CL2.0 -DSR_EVAL=getSR4_EF
+
+Plain relax_nonbond_pn.cl without SR_EVAL builds successfully and exposes exactly:
+  getNonBondReal_ex2
+  getNonBondSafe_ex2
+
+Composed EpairSR.cl+relax_nonbond_pn.cl builds successfully and exposes exactly:
+  getNonBondPN_ex2
+  getNonBondReal_ex2
+  getNonBondSafe_ex2
+
+Both build logs are empty. The direct compile-time call evidence in the composed source is:
+  SR_EVAL( dp, A, B, iSRcut2 )
+There is no runtime SR model branch.
+
+Compiled metadata on the validation device, identical for all three kernels:
+- local memory: 1040 B
+- private memory: 0 B
+- preferred work-group size multiple: 32
+- maximum work-group size for kernel: 256
+- compile work-group size: [0,0,0]
+
+Kernel ABI and argument-order evidence
+--------------------------------------
+Actual fused signature:
+
+__kernel void getNonBondPN_ex2(
+    const int4              nDOFs,
+    __global float4*        apos,
+    __global float4*        aforce,
+    __global float4*        REQs,
+    __global int*           excl,
+    __global cl_Mat3*       lvecs,
+    const int4              nPBC,
+    const float4            GFFParams,
+    const int               idum0,
+    __global const float4*  srParams,
+    const float             iSRcut2,
+    const float             sEpairs)
+
+C5 ordered type-token evidence:
+  const int4
+  __global float4*
+  __global float4*
+  __global float4*
+  __global int*
+  __global cl_Mat3*
+  const int4
+  const float4
+  const int
+  __global const float4*
+  const float
+  const float
+
+Token positions in the extracted signature:
+  [31, 74, 117, 160, 203, 246, 289, 332, 375, 418, 461, 504]
+They are strictly increasing; argument order matches the C5 tuple exactly. No contract deviation was needed.
+
+Launch geometry used
+--------------------
+- local size: (32,1)
+- global x: round_up(natoms,32)
+- global y: number of replicas/systems
+- one workgroup row per system through y
+- examples:
+  - n=4 fixtures: global x=32
+  - n=31/32: global x=32
+  - n=33/63/64: global x=64
+  - n=65: global x=96
+  - n=500 timing: global x=512, global y=1
+
+Traversal, eligibility, and ownership design
+--------------------------------------------
+Implementation location: cpp/common_resources/cl/relax_nonbond_pn.cl lines 170-283.
+
+Design decisions:
+1. Correctness-first dense all-source tiling. No tile-class skipping or range specialization was added.
+2. All lanes, including padded destination lanes, execute every tile iteration and both local-memory barriers. Barriers are unconditional and workgroup-uniform. The fused correctness-first dispatch maps iG directly to atom indices over one dense span [0,round_up(natoms,32)); it does not use the separate real/dummy split-span dispatch that may be used by the later SR-only/split kernel.
+3. Destination-side reads of REQs, apos, excl, and srParams are guarded by iG<natoms. Tile source fills are guarded by i<natoms. Only active destination lanes write aforce.
+4. First barrier occurs after cooperative tile fill and before tile use. Second barrier occurs after all tile reads and before the next tile overwrite.
+5. One destination lane owns one output atom. There are no atomics and no cross-workgroup read/modify/write.
+6. Pair classes use only index comparisons:
+   - destination dummy: iG>=idum0
+   - source dummy: ja>=idum0
+   - real-real: both indices <idum0
+   - mixed: exactly one index >=idum0
+   - dummy-dummy: both indices >=idum0, exact skip before parameter work
+7. Exclusions are the complete eligibility policy. There is no moleculeId or includeIntraSR logic.
+8. Real-real pairs use exactly the D5 Morse+damped-Coulomb law from getNonBondReal_ex2. REQ mixing occurs only inside the real-real branch:
+   REQK.x = REQi.x+REQj.x
+   REQK.yz = REQi.yz*REQj.yz
+9. Mixed pairs reject q=dot(dp,dp)*iSRcut2 >= 1 before fetching the source srParams record.
+10. SR amplitudes use unmixed role records, avoiding the legacy unconditional REQ mixing pitfall:
+    - dummy destination e, real source a: A=sEpairs*sr[e].x*sr[a].z, B=sEpairs*sr[e].y*sr[a].z
+    - real destination a, dummy source e: A=sEpairs*sr[e].x*sr[a].z, B=sEpairs*sr[e].y*sr[a].z
+11. SR evaluation is the compile-time call SR_EVAL(dp,A,B,iSRcut2), bound to getSR4_EF for production v1 validation.
+12. Energy is multiplied by 0.5 once per directed visit for both real-real and mixed SR contributions. Forces are not halved.
+13. Fused output overwrites each active atom's aforce exactly once. Pi/tail slots are not written.
+
+Oracle and validation methodology
+---------------------------------
+The numpy oracle is independent scalar Python code in tests/tMMFF/epair/test_gpu_fused.py. It does not import or call the device implementation. It enumerates directed pairs with the same C3/C5 class partition, symmetric chain 1-2/1-3 exclusions, unmixed SR role parameters, D5 real-real law, SR4 law, and half directed energy.
+
+Oracle/test inputs:
+- isolated non-PBC path: nPBC=(0,0,0)
+- rdamp=0.5
+- alpha=2.0
+- SRcut=1.5
+- iSRcut2=float32(1/SRcut^2)=4.444444478e-01
+- sEpairs=0.7
+- exclusions: symmetric chain 1-2/1-3
+- contiguous dummy tail [idum0,natoms)
+- nnode=3 sentinel pi/tail slots prefilled with NaN for correctness cases
+- output buffers initially dirty/NaN
+- padding memory contains NaN sentinels
+
+Tolerances:
+- force: atol 1e-5 eV/A, rtol 1e-5 per component
+- energy: atol 1e-6 eV, rtol 1e-5
+- ratioF/ratioE below are normalized tolerance fractions; <=1 means pass
+
+Independent pair-count checks:
+- rr_directed, mixed_directed, dd_directed, sr_inside_directed were recomputed by a second independent enumerator for every oracle row.
+- All exact class counts matched.
+- candidate_directed equals rr+mixed+dd for every row.
+- No count mismatch was observed.
+
+Validation summary
+------------------
+Rows passed: 35/35
+Failures: 0
+Maximum absolute force error across all rows:      4.016750324e-06
+Maximum absolute endpoint-energy error across rows: 6.915355817e-07
+Maximum normalized force ratio:                    0.337152036
+Maximum normalized energy ratio:                   0.067115398
+
+Complete validation table
+-------------------------
+Abbreviations: RR=m real-real directed count, Mix=mixed directed count, SRin=mixed directed count inside SR cutoff, DD=dummy-dummy directed count. dF/dE are maximum absolute errors. rF/rE are normalized tolerance ratios.
+
+| case | sys | row kind | n | idum0 | RR | Mix | SRin | DD | max dF | max dE | rF | rE |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| fixture-real-pair | 0 | combined-full-oracle | 4 | 2 | 2 | 8 | 0 | 2 | 1.130e-06 | 1.254e-07 | 0.040 | 0.045 |
+| fixture-mixed-sr-pair | 0 | combined-full-oracle | 4 | 1 | 0 | 6 | 2 | 6 | 1.388e-08 | 2.748e-09 | 0.001 | 0.002 |
+| fixture-sr4-exact-overlap | 0 | combined-full-oracle | 4 | 1 | 0 | 6 | 2 | 6 | 0.000e+00 | 2.078e-09 | 0.000 | 0.001 |
+| fixture-sr-cutoff | 0 | combined-full-oracle | 4 | 1 | 0 | 6 | 2 | 6 | 9.775e-09 | 4.887e-13 | 0.001 | 0.000 |
+| fixture-sr-cutoff | 1 | combined-full-oracle | 4 | 1 | 0 | 6 | 0 | 6 | 0.000e+00 | 0.000e+00 | 0.000 | 0.000 |
+| fixture-sr-cutoff | 2 | combined-full-oracle | 4 | 1 | 0 | 6 | 0 | 6 | 0.000e+00 | 0.000e+00 | 0.000 | 0.000 |
+| fixture-excluded-mixed-pair | 0 | combined-full-oracle | 4 | 1 | 0 | 4 | 0 | 6 | 0.000e+00 | 0.000e+00 | 0.000 | 0.000 |
+| fixture-dummy-dummy-close | 0 | combined-full-oracle | 4 | 1 | 0 | 6 | 4 | 6 | 0.000e+00 | 0.000e+00 | 0.000 | 0.000 |
+| size31 | 0 | combined-full-oracle | 31 | 24 | 462 | 330 | 22 | 20 | 2.199e-06 | 4.166e-07 | 0.172 | 0.051 |
+| size31 | 0 | zero-scale-real-oracle | 31 | 24 | 462 | 330 | 22 | 20 | 2.199e-06 | 3.848e-07 | 0.172 | 0.051 |
+| size31 | 0 | sr-increment-oracle | 31 | 24 | 462 | 330 | 22 | 20 | 4.782e-08 | 4.281e-08 | 0.005 | 0.042 |
+| size32 | 0 | combined-full-oracle | 32 | 24 | 462 | 378 | 24 | 30 | 1.056e-06 | 1.551e-07 | 0.040 | 0.045 |
+| size32 | 0 | zero-scale-real-oracle | 32 | 24 | 462 | 378 | 24 | 30 | 1.056e-06 | 1.551e-07 | 0.040 | 0.044 |
+| size32 | 0 | sr-increment-oracle | 32 | 24 | 462 | 378 | 24 | 30 | 4.854e-08 | 1.492e-08 | 0.005 | 0.015 |
+| size33 | 0 | combined-full-oracle | 33 | 25 | 506 | 394 | 24 | 30 | 2.347e-06 | 3.621e-07 | 0.081 | 0.053 |
+| size33 | 0 | zero-scale-real-oracle | 33 | 25 | 506 | 394 | 24 | 30 | 2.347e-06 | 3.438e-07 | 0.081 | 0.050 |
+| size33 | 0 | sr-increment-oracle | 33 | 25 | 506 | 394 | 24 | 30 | 8.698e-08 | 1.824e-08 | 0.009 | 0.018 |
+| size63 | 0 | combined-full-oracle | 63 | 48 | 2070 | 1434 | 30 | 156 | 4.017e-06 | 3.063e-07 | 0.337 | 0.050 |
+| size63 | 0 | zero-scale-real-oracle | 63 | 48 | 2070 | 1434 | 30 | 156 | 4.017e-06 | 2.856e-07 | 0.337 | 0.047 |
+| size63 | 0 | sr-increment-oracle | 63 | 48 | 2070 | 1434 | 30 | 156 | 1.781e-07 | 5.157e-08 | 0.018 | 0.051 |
+| size64 | 0 | combined-full-oracle | 64 | 48 | 2070 | 1530 | 32 | 182 | 2.760e-06 | 6.915e-07 | 0.181 | 0.066 |
+| size64 | 0 | zero-scale-real-oracle | 64 | 48 | 2070 | 1530 | 32 | 182 | 2.760e-06 | 6.915e-07 | 0.181 | 0.067 |
+| size64 | 0 | sr-increment-oracle | 64 | 48 | 2070 | 1530 | 32 | 182 | 1.875e-07 | 3.327e-08 | 0.019 | 0.033 |
+| size65 | 0 | combined-full-oracle | 65 | 49 | 2162 | 1562 | 34 | 182 | 3.280e-06 | 5.803e-07 | 0.133 | 0.066 |
+| size65 | 0 | zero-scale-real-oracle | 65 | 49 | 2162 | 1562 | 34 | 182 | 3.233e-06 | 5.803e-07 | 0.133 | 0.066 |
+| size65 | 0 | sr-increment-oracle | 65 | 49 | 2162 | 1562 | 34 | 182 | 5.249e-08 | 1.999e-08 | 0.005 | 0.020 |
+| multi-replica-final-check | 0 | combined-full-oracle | 33 | 25 | 506 | 394 | 24 | 30 | 1.453e-06 | 1.730e-07 | 0.046 | 0.040 |
+| multi-replica-final-check | 1 | combined-full-oracle | 33 | 25 | 506 | 394 | 24 | 30 | 2.883e-06 | 2.289e-07 | 0.189 | 0.045 |
+| multi-replica-final-check | 2 | combined-full-oracle | 33 | 25 | 506 | 394 | 24 | 30 | 3.539e-06 | 5.285e-07 | 0.114 | 0.047 |
+| multi-replica-final-check | 0 | zero-scale-real-oracle | 33 | 25 | 506 | 394 | 24 | 30 | 1.453e-06 | 1.730e-07 | 0.046 | 0.039 |
+| multi-replica-final-check | 0 | sr-increment-oracle | 33 | 25 | 506 | 394 | 24 | 30 | 2.530e-08 | 1.362e-08 | 0.003 | 0.014 |
+| multi-replica-final-check | 1 | zero-scale-real-oracle | 33 | 25 | 506 | 394 | 24 | 30 | 2.883e-06 | 2.289e-07 | 0.189 | 0.046 |
+| multi-replica-final-check | 1 | sr-increment-oracle | 33 | 25 | 506 | 394 | 24 | 30 | 1.408e-07 | 2.376e-08 | 0.014 | 0.024 |
+| multi-replica-final-check | 2 | zero-scale-real-oracle | 33 | 25 | 506 | 394 | 24 | 30 | 3.539e-06 | 5.285e-07 | 0.114 | 0.047 |
+| multi-replica-final-check | 2 | sr-increment-oracle | 33 | 25 | 506 | 394 | 24 | 30 | 3.497e-08 | 2.616e-08 | 0.003 | 0.026 |
+
+Energy half-counting numerical verification
+-------------------------------------------
+Two-endpoint fixtures verify both half energy and full opposite forces.
+
+Pure real-real pair:
+- independent pair energy: 0.3519470566899183 eV
+- endpoint energies: 0.17597365379333496 eV and 0.17597365379333496 eV
+- endpoint/pair ratios: 0.5000003564410426 and 0.5000003564410426
+- maximum net endpoint-force cancellation residual: 0.0
+
+Pure mixed SR pair:
+- independent pair energy: 0.023069271909918726 eV
+- endpoint energies: 0.011534638702869415 eV and 0.011534638702869415 eV
+- endpoint/pair ratios: 0.500000119115595 and 0.500000119115595
+- maximum net endpoint-force cancellation residual: 0.0
+
+For every oracle row, the reference total endpoint energy is 0.5 times the independently enumerated raw directed energy, exactly as required by the half-per-directed-visit convention. GPU endpoint-energy sums agree with the oracle within the tabulated tolerances.
+
+Exact behavior fixtures
+-----------------------
+SR4 exact overlap at dp=0:
+- Cartesian force exactly zero: true
+- endpoint energies: 0.045570001006126404 eV each
+- expected half A: 0.04556999892771243 eV
+- agreement within 1e-7 eV: pass
+
+Cutoff exactness:
+- r=SRcut-1e-4 inside: nonzero contribution, pass
+- r=SRcut exactly: exact zero output, pass
+- r=SRcut+1e-4 outside: exact zero output, pass
+
+Exclusion:
+- a close excluded mixed pair contributes exact zero output: pass
+
+Dummy-dummy:
+- close dummy-dummy pairs contribute exact zero output even inside the SR cutoff: pass
+
+Padded/sentinel memory:
+- every correctness row preserved NaN sentinel values in pi/tail output slots
+- no padded destination lane overwrote sentinel memory
+
+SR-only increment, real-only regression, and partition behavior
+---------------------------------------------------------------
+The zero-SR-scale fused output was compared in two ways:
+1. against the independent real-only oracle — all rows pass;
+2. directly against the existing getNonBondReal_ex2 kernel — all rows pass numerically.
+
+Direct zero-scale fused vs getNonBondReal_ex2 summary:
+- compared rows: 9 system rows covering sizes 31/32/33/63/64/65 and 3 distinct replicas
+- maximum force difference: 4.768371582e-07 eV/A
+- maximum energy difference: 0.0 eV
+- maximum normalized force ratio vs tolerance: 0.028049170
+- all direct numerical comparisons pass
+
+The outputs are not bit-identical in every lane. The largest observed bitwise difference magnitude is 4.768e-07 in force components, with zero energy difference. Root cause: the fused kernel and real-only kernel are different compiled kernel bodies; even when the mathematically enabled pair sequence is the same at sEpairs=0, the compiler may contract/reorder float32 arithmetic differently. This is not a pair-partition or eligibility error because:
+- both outputs independently match the same real-only oracle;
+- their direct numerical differences are far below tolerance;
+- energies match exactly in these comparisons;
+- feature-off bit-regression of the unchanged entry points passes exactly.
+
+The SR increment is obtained as combined minus zero-SR-scale output at fixed enabled topology and compared against the independent SR-only oracle. This validates combined partition additivity: combined = real part + SR increment within float32 tolerances. Maximum SR-increment errors across rows are approximately 1.875e-07 force and 5.157e-08 energy.
+
+Feature-off / regression of unchanged entry points
+--------------------------------------------------
+The archived A5 bit-regression input is n=33, idum0=25, seed=9033.
+
+getNonBondSafe_ex2:
+- expected A5 sha256: fba1b05f02f73ee19bcf54694355a4d60acf09c48fa775294a565ad4b11f0af1
+- plain-program sha256: fba1b05f02f73ee19bcf54694355a4d60acf09c48fa775294a565ad4b11f0af1
+- composed-program sha256: fba1b05f02f73ee19bcf54694355a4d60acf09c48fa775294a565ad4b11f0af1
+- bit-identical: true
+
+getNonBondReal_ex2:
+- expected A5 sha256: 8dc804596123d91df705d4b3bb7baf687719c0a89cdd0481608affc800add9b0
+- plain-program sha256: 8dc804596123d91df705d4b3bb7baf687719c0a89cdd0481608affc800add9b0
+- composed-program sha256: 8dc804596123d91df705d4b3bb7baf687719c0a89cdd0481608affc800add9b0
+- bit-identical: true
+
+Thus adding the preprocessor-guarded fused kernel did not alter the legacy comparator or real-only entry-point behavior.
+
+Repeatability and race/memory evidence
+--------------------------------------
+getNonBondPN_ex2 repeatability:
+- 10/10 identical runs bit-identical
+- output sha256: 6701ffda2959685e4c097b7af1b79a2808fad6ea3f1feced3dcd494525963d2c
+- fixture: n=33, idum0=25
+
+No OpenCL memory/race checker was available on PATH:
+- oclgrind: not found
+- clarmor: not found
+- compute-sanitizer: not found
+- cuda-memcheck: not found
+
+Race/out-of-bounds evidence is therefore guarded-access inspection, dense uniform barriers, sentinel memory preservation, oracle agreement, final-replica coverage, dirty-output overwrite behavior, and 10-run bit repeatability — not a dynamic race-checker certificate.
+
+Timing snapshot
+---------------
+This is a kernel-only smoke measurement for A11 design input, not an end-to-end MD performance claim and not a like-for-like physics comparison.
+
+Input: n=500, idum0=375, nnode=0, one replica, isolated nPBC=0, 3 warmup + 20 measured event-timed repetitions.
+
+getNonBondSafe_ex2:
+- median: 0.140944 ms
+- mean:   0.140885 ms
+- p25-p75: 0.140800-0.141168 ms
+- min-max: 0.139808-0.141312 ms
+
+getNonBondPN_ex2:
+- median: 0.188512 ms
+- mean:   0.189198 ms
+- p25-p75: 0.188416-0.190464 ms
+- min-max: 0.188320-0.190848 ms
+
+Median ratio fused/legacy-safe: 1.337496
+Interpretation is limited because getNonBondSafe_ex2 is the legacy LJ comparator physics while getNonBondPN_ex2 performs D5 real-real plus SR mixed-pair work over dense all-source tiles. No tile skipping or optimization was attempted. Absolute event times varied substantially between two consecutive validation executions on the shared GPU (approximately 0.20/0.27 ms in the first run versus 0.14/0.19 ms in the final run), while the fused/legacy ratio stayed near 1.34; treat the absolute milliseconds as clock/contention-sensitive smoke data only.
+
+Artifacts
+---------
+- tests/tMMFF/epair/out_a7/composed_relax_nonbond_pn.cl
+  sha256 2545d71fe86fe870f667abe502c4578bddcb6a5c1659c607cb1225a975c465b2
+- tests/tMMFF/epair/out_a7/build_info.json
+  sha256 bfa148a8f02cf333630dc76c8f9ef684149bc99ad7acd7d818c2a5409cbc62c5
+- tests/tMMFF/epair/out_a7/build_log.txt
+  sha256 f74408d8f5447d3795cb687c868b021a0700539439ccfbc6f4d64a3cf1b5d1a9
+- tests/tMMFF/epair/out_a7/fused_validation_results.json
+  sha256 e67daee99093c710b9b8ed918f09b5ff60e0fd7d53a0cf75f0f571d782eab189
+- tests/tMMFF/epair/out_a7/fused_timing_snapshot.json
+  sha256 820355e43916ba2963ca4df32e80a2c0d357e47e3a1252c0421bae7497959e48
+- tests/tMMFF/epair/out_a7/fused_comparison_outputs.npz
+  sha256 f6c572cb37112ce5a3bb41ff78f4b09c9393ef9e088ee53f440dad16ad0affab
+  raw representative inputs, GPU combined/zero-scale/real-pass outputs, and oracle full/real/SR outputs for 3 distinct replicas
+- tests/tMMFF/epair/out_a7/fused_kernel_report.txt
+  this report
+
+Validation driver:
+- tests/tMMFF/epair/test_gpu_fused.py
+  sha256 552240c9b0c04409b989e5b8f5f5f9b3ebd7efe952ca800cddbfd06162871f69
+  git blob 8d1c3fab133ee3992272bae9f976b44c39f0e4c0
+  size 47291 bytes
+
+Limitations and caveats
+-----------------------
+1. Oracle validation covers the isolated non-PBC path only: nPBC=(0,0,0). The fused kernel transcribes the corrected ex2 fixed-image PBC traversal, but that path was not independently oracle-validated here.
+2. Production v1 binding validated here is SR4 only through -DSR_EVAL=getSR4_EF. Other SR evaluators were not revalidated in this packet.
+3. Timing is a kernel-only smoke input with different physics in the two compared kernels; it must not be interpreted as end-to-end MD performance.
+4. No dynamic OpenCL race/memory checker was available.
+5. Multi-replica validation used homogeneous natoms/nnode/idum0, matching the scalar-kernel-argument launch contract.
+6. The validation driver uses hand-built C3/C5-conforming buffers and does not depend on the in-progress host/builder integration.
+
+Host-integration handoff notes / coordinator-edit requests
+----------------------------------------------------------
+No contract-change requests. C5 was implementable as written.
+
+For A9/host binding implementation:
+1. Compose device source as exact byte concatenation EpairSR.cl + relax_nonbond_pn.cl; do not use include preprocessing.
+2. Build with -DSR_EVAL=getSR4_EF for production v1. The validation used logical options "-cl-std=CL2.0 -DSR_EVAL=getSR4_EF"; record whatever host OpenCL layer actually supports.
+3. Keep the plain-source guard: relax_nonbond_pn.cl must still compile without SR_EVAL and expose only getNonBondSafe_ex2/getNonBondReal_ex2.
+4. Pass arguments in exactly the validated order:
+   (nDOFs, apos, aforce, REQs, excl, lvecs, nPBC, GFFParams, idum0, srParams, iSRcut2, sEpairs)
+5. srParams must be flat per-system atom-stride float4 records containing unmixed (eAmp0,eAmp1,realWeight,0). Do not mix them through REQ and do not use legacy REQ mixing for SR.
+6. idum0 is a scalar launch argument; replicas in one launch must share the same contiguous dummy-tail split.
+7. Launch local=(32,1), global x round_up(natoms,32), global y nsystems.
+8. apos/aforce use vector stride nvec=natoms+nnode; REQs/srParams/excl use atom stride natoms.
+9. The kernel overwrites active atom outputs once; it does not accumulate into pre-existing aforce and does not write pi/tail slots.
+10. Exclusion rows must remain sorted, 16 entries per atom, -1 padded, symmetric where physical exclusion symmetry is required.
+11. Host must compute iSRcut2 as float32 consistent with the chosen SRcut and supply the global sEpairs scale.
+12. Preserve the dense-tile correctness-first version until a separately measured optimization packet proposes tile skipping; any future skipping must remain workgroup-uniform and preserve exclusion traversal.
+
+Blockers
+--------
+No Agent_7 correctness blocker remains.
+
+External/pre-existing harness blockers inherited from the repository state remain unrelated to this packet:
+- tests/tUFF/test_MMFF_ocl_parity.py: missing runMD kernel header
+- tests/tUFF/test_MMFF_cpp_vs_pyocl_parity.py: libMMFFmulti_lib.so undefined symbol scan
+- tests/tUFF/test_UFF_ocl.py: ASan runtime ordering failure
+These were already reported by Agent_5 and were not modified.

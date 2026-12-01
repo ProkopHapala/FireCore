@@ -1542,7 +1542,7 @@ void printPBCshifts(){
             //ffl.printAtomParams();
             setNonBond( bNonBonded );
             //ffl.print_nonbonded();
-            bool bChargeToEpair=true;
+            bool bChargeToEpair=(ffl.sr_model==0); // D4: active PN keeps host charges unchanged and dummy charges exactly zero
             //bool bChargeToEpair=false;
             if(bChargeToEpair){
                 int etyp=-1; etyp=params.atomTypeDict["E"];
@@ -1551,7 +1551,8 @@ void printPBCshifts(){
             }
             nbmol.evalPLQs(gridFF.alphaMorse);
             if(bExclusion2){
-                ffl.makeSecondNeighs();
+                if(bPNLayout){ if(!ffl.excl){ printf("ERROR MolWorld_sp3::makeFFs(): PN layout requires prebuilt direct exclusions => Exit()\n"); exit(0); } }
+                else{ ffl.makeSecondNeighs(); }
                 ffl.printSecondNeighs();
             }
             if(bCheckInit){
@@ -1804,6 +1805,31 @@ virtual void clear( bool bParams=true, bool bSurf=false ){
         //}
     }
 
+    /// Configure additive PN nonbonded evaluation. Activation must happen before molecule initialization because D4 disables legacy charge transfer in the PN path.
+    void setPNConfig( int sr_model_, double SRcut_, double sEpairs_ ){
+        if( sr_model_!=0 && sr_model_!=4 ){ printf("ERROR MolWorld_sp3::setPNConfig(): unsupported sr_model=%i (v1 supports only 0=off,4=SR4) => Exit()\n", sr_model_); exit(EXIT_FAILURE); }
+        if( !std::isfinite(SRcut_) || SRcut_<=0.0 ){ printf("ERROR MolWorld_sp3::setPNConfig(): invalid SRcut=%.17g => Exit()\n", SRcut_); exit(EXIT_FAILURE); }
+        if( !std::isfinite(sEpairs_) ){ printf("ERROR MolWorld_sp3::setPNConfig(): non-finite sEpairs=%.17g => Exit()\n", sEpairs_); exit(EXIT_FAILURE); }
+        ffl.sr_model=sr_model_;
+        ffl.SRcut=SRcut_;
+        ffl.sEpairs=sEpairs_;
+        printf("MolWorld_sp3::setPNConfig(sr_model=%i,SRcut=%.17g,sEpairs=%.17g)\n", ffl.sr_model, ffl.SRcut, ffl.sEpairs );
+    }
+
+    /// Validate world-level mode restrictions for active PN evaluation. Legacy sr_model=0 returns immediately.
+    void validatePNActiveForEval(){
+        if(ffl.sr_model==0) return;
+        if(bUFF){ printf("ERROR MolWorld_sp3::validatePNActiveForEval(): PN nonbonded evaluation does not support UFF => Exit()\n"); exit(EXIT_FAILURE); }
+        if(!bMMFF){ printf("ERROR MolWorld_sp3::validatePNActiveForEval(): PN nonbonded evaluation requires bMMFF => Exit()\n"); exit(EXIT_FAILURE); }
+        if(!bPNLayout){ printf("ERROR MolWorld_sp3::validatePNActiveForEval(): PN nonbonded evaluation requires bPNLayout=1 => Exit()\n"); exit(EXIT_FAILURE); }
+        if(bPBC){ printf("ERROR MolWorld_sp3::validatePNActiveForEval(): periodic PN evaluation is unsupported in v1 (D8 isolated molecules) => Exit()\n"); exit(EXIT_FAILURE); }
+        if(bSurfAtoms){ printf("ERROR MolWorld_sp3::validatePNActiveForEval(): surface/GridFF PN evaluation is unsupported in v1 => Exit()\n"); exit(EXIT_FAILURE); }
+        if(!bNonBondNeighs){ printf("ERROR MolWorld_sp3::validatePNActiveForEval(): PN requires direct neighbor-driven evaluation bNonBondNeighs=1 => Exit()\n"); exit(EXIT_FAILURE); }
+        if(!bExclusion2){ printf("ERROR MolWorld_sp3::validatePNActiveForEval(): PN requires direct 1-2/1-3 exclusions bExclusion2=1 => Exit()\n"); exit(EXIT_FAILURE); }
+        if(ffl.bSubtractBondNonBond || ffl.bSubtractAngleNonBond){ printf("ERROR MolWorld_sp3::validatePNActiveForEval(): PN direct exclusions require bSubtractBondNonBond=0 and bSubtractAngleNonBond=0 (got %i,%i) => Exit()\n", (int)ffl.bSubtractBondNonBond, (int)ffl.bSubtractAngleNonBond); exit(EXIT_FAILURE); }
+        ffl.validatePNConfig();
+    }
+
     __attribute__((hot))  
     double eval( ){
         if(verbosity>0)[[unlikely]]{ printf( "#### MolWorld_sp3::eval() bMMFF=%i  bUFF=%i  bNonBonded=%i  bConstrains=%i bSubtractBondNonBond=%i \n", bMMFF, bUFF, bNonBonded, bConstrains, ffu.bSubtractBondNonBond ); }
@@ -1823,6 +1849,7 @@ virtual void clear( bool bParams=true, bool bSurf=false ){
         // BUGFIX: setNonBondStrategy must run BEFORE ffl.eval() (same as eval_no_omp at line ~2190):
         // eval_atom's NB subtraction for bonded neighbors depends on these flags; first eval() gave garbage E.
         if(!bUFF){ ffl.bNonBonded=bNonBonded; ffl.setNonBondStrategy( bNonBondNeighs*2-1, bExclusion2 ); }
+        validatePNActiveForEval();
         if(bUFF ){ E += ffu.eval(); }
         else if(bMMFF){ E += ffl.eval(); }
         else{ VecN::set( nbmol.natoms*3, 0.0, (double*)nbmol.fapos );  }
@@ -1836,7 +1863,7 @@ virtual void clear( bool bParams=true, bool bSurf=false ){
             if(bNonBondNeighs){
                 if(bPBC){ E += nb.evalLJQs_ng4_PBC_omp(); }
                 else{
-                    if(bExclusion2){ for(int ia=0; ia<nb.natoms; ia++){ E += nb.evalLJQs_ex2_atom(ia); } }
+                    if(bExclusion2){ for(int ia=0; ia<nb.natoms; ia++){ E += (ffl.sr_model!=0) ? ffl.evalPNNonBond_ex2_atom(ia) : nb.evalLJQs_ex2_atom(ia); } }
                     else           { E += nb.evalLJQs_ng4_omp   (); }
                 }
             }else{
@@ -1879,6 +1906,7 @@ virtual void clear( bool bParams=true, bool bSurf=false ){
 
    __attribute__((hot))  
     int run_omp_Milan( int niter_max, double dt, double Fconv=1e-6, double Flim=1000, double timeLimit=0.02, double* outE=0, double* outF=0, double* outV=0, double* outVF=0 ){
+        if(ffl.sr_model!=0){ printf("ERROR MolWorld_sp3::run_omp_Milan(): active PN nonbonded evaluation is unsupported in this legacy experimental relaxation path; use run_no_omp/run_omp => Exit()\n"); exit(EXIT_FAILURE); }
         if(dt>0){ opt.setTimeSteps(dt); }else{ dt=opt.dt; }
         //printf( "run_omp() niter_max %i dt %g Fconv %g Flim %g timeLimit %g outE %li outF %li \n", niter_max, dt, Fconv, Flim, timeLimit, (long)outE, (long)outF );
         long T0 = getCPUticks();
@@ -2193,6 +2221,7 @@ double eval_no_omp(){
     double E=0;
     double F2max = ffl.FmaxNonBonded*ffl.FmaxNonBonded;
     ffl.bNonBonded=bNonBonded; ffl.setNonBondStrategy( bNonBondNeighs*2-1, bExclusion2 );
+    validatePNActiveForEval();
     // BUGFIX: pi-terms must depend only on pi DIRECTION; ffl.eval() normalizes (MMFFsp3_loc.h:1051)
     // but this path didn't => energy scaled with |pipos| (Powell drove pipos to ~5e4 => E=-54716).
     // Normalizing here projects the pi DOFs onto the unit-sphere manifold before evaluation.
@@ -2207,7 +2236,7 @@ double eval_no_omp(){
                 if(bPBC)[[likely]]{ E+=ffl.evalLJQs_ng4_PBC_atom_omp( ia ); }
                 else              {
                     // same as run_no_omp: Exclusion2 skips 1–2 and 1–3 (geminal H···H stays angle-only)
-                    if(bExclusion2){ E+=ffl.evalLJQs_ex2_atom    ( ia ); }
+                    if(bExclusion2){ E += (ffl.sr_model!=0) ? ffl.evalPNNonBond_ex2_atom( ia ) : ffl.evalLJQs_ex2_atom( ia ); }
                     else           { E+=ffl.evalLJQs_ng4_atom_omp( ia ); }
                     // else              { E+=ffl.evalLJQs_ng4_atom_omp    ( ia ); }
                 }
@@ -2263,6 +2292,7 @@ double eval_no_omp(){
         double F2max = ffl.FmaxNonBonded*ffl.FmaxNonBonded;
 
         ffl.bNonBonded=bNonBonded; ffl.setNonBondStrategy( bNonBondNeighs*2-1, bExclusion2 );
+        validatePNActiveForEval();
         // pi-vectors are unit-norm manifold DOFs (see eval_no_omp fix); tangent forces keep |pi|~1 per step
         ffl.normalizePis();
 
@@ -2303,7 +2333,7 @@ double eval_no_omp(){
                     if(bNonBondNeighs)[[likely]]{
                         if(bPBC)[[likely]]{ E+=ffl.evalLJQs_ng4_PBC_atom_omp( ia ); }
                         else              { 
-                            if(bExclusion2){ E+=ffl.evalLJQs_ex2_atom    ( ia ); }
+                            if(bExclusion2){ E += (ffl.sr_model!=0) ? ffl.evalPNNonBond_ex2_atom( ia ) : ffl.evalLJQs_ex2_atom( ia ); }
                             else           { E+=ffl.evalLJQs_ng4_atom_omp( ia ); }
                         } 
                     }else{
@@ -2478,6 +2508,7 @@ double eval_no_omp(){
         double F2max = ffl.FmaxNonBonded*ffl.FmaxNonBonded;
 
         ffl.bNonBonded=bNonBonded; ffl.setNonBondStrategy( bNonBondNeighs*2-1, bExclusion2 );
+        validatePNActiveForEval();
         //printf( "MolWorld_sp3::run_no_omp() bNonBonded=%i bNonBondNeighs=%i bSubtractBondNonBond=%i bSubtractAngleNonBond=%i bClampNonBonded=%i\n", bNonBonded, bNonBondNeighs, ffl.bSubtractBondNonBond, ffl.bSubtractAngleNonBond, ffl.bClampNonBonded );
 
 
@@ -2514,7 +2545,7 @@ double eval_no_omp(){
                     if(bNonBondNeighs)[[likely]]{
                         if(bPBC)[[likely]]{ E+=ffl.evalLJQs_ng4_PBC_atom_omp( ia ); }
                         else { 
-                            if(bExclusion2){ E+=ffl.evalLJQs_ex2_atom    ( ia ); }
+                            if(bExclusion2){ E += (ffl.sr_model!=0) ? ffl.evalPNNonBond_ex2_atom( ia ) : ffl.evalLJQs_ex2_atom( ia ); }
                             else           { E+=ffl.evalLJQs_ng4_atom_omp( ia ); }
                         } 
                     }else{
