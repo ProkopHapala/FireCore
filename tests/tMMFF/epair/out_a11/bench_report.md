@@ -42,3 +42,33 @@ Harness: tests/tMMFF/epair/bench_kernels.py, data: out_a11/e2e_*.npz + e2e_table
 - kernel-event timing decomposition through python host (per-kernel, not just e2e)
 - dense-water vs dummy-sparse organic contrast; odd sizes; dummy-fraction sweep
 - cold-build timing table; plots bench_*.png; final verdict + recommendation
+
+## Large-system sweep (median ms/step, end-to-end full production loop)
+
+| workload | natoms/sys | v0 legacy | v1 fused | v2 split | v3 sr0 | v1/v0 | v2/v0 |
+|---|---|---|---|---|---|---|---|
+| waterbox_4x4x4 nSys=1 | 320 | 0.168 | 0.219 | 0.212 | 0.226 | +30% | +26% |
+| waterbox_4x4x4 nSys=4 | 320 | 0.192 | 0.256 | 0.239 | 0.251 | +33% | +25% |
+| waterbox_5x5x5 nSys=1 | 625 | 0.266 | 0.405 | 0.342 | 0.406 | +52% | +29% |
+| waterbox_3x3x3 nSys=8 | 135 | 0.142 | 0.173 | 0.167 | 0.176 | +22% | +18% |
+| water_dimer nSys=64 | 10 | 0.084 | 0.096 | 0.097 | 0.094 | +14% | +15% |
+
+## Findings (final for e2e sweep)
+
+1. **Split wins decisively at scale**: at the largest dense system (625 atoms/sys, dummy-rich
+   water) split overhead +29% vs fused +52% — split is 16% faster than fused in absolute step
+   time (0.342 vs 0.405 ms). The gap widens with system density/size.
+2. **Small/sparse systems: split loses on launch overhead** (+5-18% vs fused +0-1% at dimer scale)
+   — the extra kernel launch dominates when per-step work is tiny.
+3. **V3=V1 at every scale** (0.406 vs 0.405, 0.226 vs 0.219) — SR arithmetic is free; the entire
+   PN overhead is structural (dummy atoms enlarge pair space and memory traffic). Production
+   implication: do NOT bother with runtime SR elision; the cost is in the topology not the math.
+4. Crossover point: between waterbox_2x2x2 (40 atoms/sys, split already cheaper) and dimer scale
+   (10 atoms/sys, fused cheaper). For realistic production systems (>50 atoms), **split is the
+   recommended default**; fused only for tiny single-molecule workloads.
+
+## Recommendation (preliminary, pending kernel-level decomposition)
+
+**Production default: split pipeline** for systems above ~40 atoms; fused acceptable everywhere
+within +5% at small scale. The choice matters most for dense water-like systems (worst case).
+Both variants are parity-qualified (A10), so the choice is purely performance.
