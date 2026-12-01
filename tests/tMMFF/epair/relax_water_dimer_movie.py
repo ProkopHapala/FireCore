@@ -18,6 +18,32 @@ os.makedirs(out_dir, exist_ok=True)
 MOL2 = os.path.join(this_dir, "out_a6", "water_dimer_close.mol2")
 
 
+def oriented_water_dimer_positions(d0=2.6, tilt_deg=40.0):
+    """Pre-oriented H-bonded water dimer: donor O-H points along +y at the acceptor's lone-pair side.
+
+    mol2 atom order is (O,H,H | O,H,H): atoms 0-2 donor water, atoms 3-5 acceptor.
+    Donor at origin with H1 pointing straight along +y (H-bond axis); acceptor at (0,d0,0)
+    with its HOH bisector pointing AWAY (+y) so its lone pairs face the donor, HOH plane
+    tilted about the y axis to avoid the perfectly planar saddle. Ideal water geometry:
+    rOH=0.9572 A, angle HOH=104.52 deg.
+    """
+    rOH = 0.9572; aHOH = np.radians(104.52)
+    pos = np.zeros((6, 3))
+    # donor: H1 along +y, H2 rotated by aHOH from H1 in the xy-plane (toward +x, away side)
+    pos[1] = [0.0, rOH, 0.0]
+    pos[2] = [rOH * np.sin(aHOH), rOH * np.cos(aHOH), 0.0]
+    # acceptor: H's symmetric about +y at half-angle, then HOH plane tilted about y
+    ha = aHOH / 2.0
+    v1 = np.array([np.sin(ha), np.cos(ha), 0.0])
+    v2 = np.array([-np.sin(ha), np.cos(ha), 0.0])
+    phi = np.radians(tilt_deg); c, s = np.cos(phi), np.sin(phi)
+    Ry = np.array([[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]])
+    pos[3] = [0.0, d0, 0.0]
+    pos[4] = pos[3] + rOH * (Ry @ v1)
+    pos[5] = pos[3] + rOH * (Ry @ v2)
+    return pos
+
+
 def main(nsteps=400, frame_every=5, mode='split'):
     sys.path.insert(0, os.path.abspath(os.path.join(this_dir, "../../..")))
     import pyopencl as cl
@@ -27,6 +53,12 @@ def main(nsteps=400, frame_every=5, mode='split'):
 
     print(f"=== relax_water_dimer_movie nsteps={nsteps} frame_every={frame_every} mode={mode}", flush=True)
     mol = AtomicSystem(fname=MOL2)
+    # override positions with a pre-oriented H-bonded start: donor O-H points at the acceptor's
+    # lone-pair side (the mol2 stock geometry has both waters oriented the same way, so the
+    # H-bond donor-acceptor arrangement could only form by slow rotational diffusion)
+    d0 = 2.6
+    mol.apos[:, :3] = oriented_water_dimer_positions(d0=d0)
+    print(f"start geometry: pre-oriented H-bonded dimer, initial O-O = {d0} A", flush=True)
     mm = MMFF_pyocl(bTorsion=False, verbosity=0)
     mm.nPBC = (0, 0, 0)
     mm.toMMFFsp3_loc_PN(mol=mol, atom_types=mm.atom_types)
@@ -104,7 +136,7 @@ def main(nsteps=400, frame_every=5, mode='split'):
                                         v2 = pos[ioa] - pos[iod]
                                         c = float(np.dot(v1, v2) / (np.linalg.norm(v1) * np.linalg.norm(v2)))
                                         a = float(np.degrees(np.arccos(np.clip(c, -1, 1))))
-                                        if best is None or a > best: best = a
+                                        if best is None or a < best: best = a   # smallest donor-O angle = the H-bonded H (linear: ~0 deg)
                     if best is not None: ang = best
                 flog.write(f"{istep} {E:.6f} {Fmax:.6f} {doo:.4f} {ang:.2f}\n"); flog.flush()
                 fmovie.write(f"{natoms}\nstep {istep} Enonbond={E:.5f} Fmax={Fmax:.4f} O-O={doo:.3f} ang={ang:.1f}\n")
