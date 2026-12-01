@@ -400,6 +400,62 @@ def scenario_multi_image():
     return 0 if ok else 1
 
 
+def scenario_chain_1_3():
+    """Boundary-crossing 1-3 chain (explicit acceptance item): atoms 0-1-2 where bond 0-1 crosses the
+    x-boundary and bond 1-2 is intra-cell. The 1-3 exclusion (0,2) must carry the COMPOSED image
+    translation T02 = T01 + T12. Validates composed-image exclusion semantics kernel-vs-oracle."""
+    sys.path.insert(0, os.path.abspath(os.path.join(this_dir, "../../..")))
+    import pyopencl as cl
+    from pyBall.OCL.MolecularDynamics import MolecularDynamics
+
+    nPBC = (1, 0, 0)
+    L = 6.0
+    lvec = np.array([[L, 0, 0], [0, 30.0, 0], [0, 0, 30.0]], dtype=np.float64)
+    # chain: atom0 at 5.2, atom1 at 0.8 (bond crosses x-boundary, image distance 1.6 at T=+1),
+    # atom2 at 2.2 (intra-cell bond to atom1, distance 1.4)
+    pos = np.array([[5.2, 15.0, 15.0], [0.8, 15.0, 15.0], [2.2, 15.0, 15.0]])
+    req = np.array([[1.4, 0.2, 0.0, 0.0]] * 3)  # neutral pure Morse
+    srp = np.zeros((3, 4))
+    n = 3; idum0 = 3
+    fx = type("Fx", (), {})()
+    fx.n = n; fx.idum0 = idum0; fx.req = req; fx.srp = srp
+    fx.SRcut = 1.5; fx.sEpairs = 1.0; fx.alpha = 1.7; fx.Rdamp = 1.0
+
+    def kk(T, atom):
+        return (image_key(T, nPBC) << 24) | atom
+    rows = np.full((n, 16), -1, dtype=np.int32)
+    # 1-2 bond 0-1 crosses at T=+1 (atom1 seen from atom0); reciprocal T=-1
+    # 1-2 bond 1-2 intra-cell T=0
+    # 1-3 pair 0-2 at composed image T=+1 (T01 + T12); reciprocal T=-1
+    rows[0, :2] = sorted([kk((1, 0, 0), 1), kk((1, 0, 0), 2)])   # atom0 excludes atom1@+1 (1-2) and atom2@+1 (1-3 composed)
+    rows[1, :2] = sorted([kk((-1, 0, 0), 0), kk((0, 0, 0), 2)])  # atom1 excludes atom0@-1 and atom2@T0
+    rows[2, :2] = sorted([kk((0, 0, 0), 1), kk((-1, 0, 0), 0)])  # atom2 excludes atom1@T0 and atom0@-1 (reciprocal 1-3)
+    excl_or = {0: set(rows[0][:2]), 1: set(rows[1][:2]), 2: set(rows[2][:2])}
+    print(f"=== chain_1_3: boundary-crossing chain with composed 1-3 exclusion keys")
+
+    ok = True
+    for tag, rows_use, eo in [("composed-keys", rows, excl_or), ("no-exclusion", np.full((n, 16), -1, dtype=np.int32), {})]:
+        Eo, _, _, Fo, npairs = oracle_pbc(pos, req, srp, eo, lvec, nPBC, idum0, 1.5, 1.0, 1.7, 1.0)
+        mm = make_pbc_carrier(fx, pos, lvec, nPBC, rows_use)
+        md = MolecularDynamics(nloc=32, enable_nonbond=True)
+        md.realloc(mm, nSystems=1)
+        md.setup_kernels()
+        md.init_PN(sr_model=4, SRcut=1.5, sEpairs=1.0, mode='fused', idum0=idum0, ndum=0, Rdamp=1.0, alphaMorse=1.7)
+        md.pack_system(0, mm)
+        md.run_cleanForceMMFFf4()
+        md.run_nonbondPN()
+        buf = np.empty((int(mm.nvecs), 4), dtype=np.float32)
+        cl.enqueue_copy(md.queue, buf, md.buffer_dict['aforce']); md.queue.finish()
+        Ek = float(buf[:n, 3].sum())
+        Fk = buf[:n, :3].astype(np.float64)
+        dE = abs(Ek - Eo); dF = np.abs(Fk - Fo).max()
+        print(f"    [{tag}] oracle E={Eo:.8e} kernel E={Ek:.8e} |dE|={dE:.3e} max|dF|={dF:.3e}")
+        if dE > 2e-4: print(f"FAIL[{tag}]: energy mismatch"); ok = False
+        if dF > 5e-3: print(f"FAIL[{tag}]: force mismatch"); ok = False
+    print(f"CHAIN_1_3 {'PASS' if ok else 'FAIL'}")
+    return 0 if ok else 1
+
+
 def scenario_translate():
     """Translation equivalence through the kernel: shifting all positions by one lattice vector must
     leave energy/forces invariant (positions re-wrapped into cell remain identical physics)."""
@@ -520,4 +576,6 @@ if __name__ == "__main__":
         sys.exit(scenario_triclinic())
     if sc == "multi_image":
         sys.exit(scenario_multi_image())
+    if sc == "chain_1_3":
+        sys.exit(scenario_chain_1_3())
     print(f"unknown scenario {sc}"); sys.exit(2)
