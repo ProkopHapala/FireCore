@@ -537,7 +537,7 @@ int loadDOFSelection( const char* fname ){
     initAllTypes();
     printf("loadDOFSelection() fname=%s\n", fname);
     FILE* fin = fopen( fname, "r" );
-    if(fin==0){ printf("cannot open '%s' \n", fname ); exit(0);}
+    if(fin==0){ printf("cannot open '%s' \n", fname ); exit(1);}
     const int nline=1024;
     char line[1024];
     char at_name[8];
@@ -555,9 +555,9 @@ int loadDOFSelection( const char* fname ){
         int comp;
         double xmin, xmax, xlo, xhi, klo, khi, K0, xstart, invMass;
         int nw = sscanf( line, "%s %i %lf %lf %lf %lf %lf %lf %lf %lf %lf",  at_name, &comp, &xmin, &xmax, &xlo, &xhi, &klo, &khi, &K0, &xstart, &invMass );
-        if(nw < nw_min){ printf("ERROR in loadDOFSelection(): expected min. %i words, got %i in line '%s'\n", nw_min, nw, line); exit(0); }
+        if(nw < nw_min){ printf("ERROR in loadDOFSelection(): expected min. %i words, got %i in line '%s'\n", nw_min, nw, line); exit(1); }
         int ityp = params->getAtomType(at_name);
-        if(ityp < 0){  printf("ERROR in loadDOFSelection(): unknown atom type %s\n", at_name); exit(0); }
+        if(ityp < 0){  printf("ERROR in loadDOFSelection(): unknown atom type %s\n", at_name); exit(1); }
         // Add new DOF
         fittedTypes[ityp] = 1;
         if(nw<nw_xstart){ 
@@ -723,7 +723,7 @@ void printDOFregularization(){
 int loadXYZ( const char* fname, bool bAddEpairs=false, bool bOutXYZ=false, char* OutXYZ_fname="", bool bAppend=false, bool bBoltzPop=false ){
     printf( "FitREQ_PN::loadXYZ(%s) bAddEpairs=%i bOutXYZ=%i OutXYZ_fname=%s bAppend=%i bBoltzPop=%i\n", fname, bAddEpairs, bOutXYZ, OutXYZ_fname, bAppend, bBoltzPop );
     FILE* fin = fopen( fname, "r" );
-    if(fin==0){ printf("cannot open '%s' \n", fname ); exit(0);}
+    if(fin==0){ printf("cannot open '%s' \n", fname ); exit(1);}
     const int nline=1024;
     char line[1024];
     char at_name[8];
@@ -751,7 +751,7 @@ int loadXYZ( const char* fname, bool bAddEpairs=false, bool bOutXYZ=false, char*
             sscanf( line, "%i", &na );
             if( (na>0)&&(na<10000) ){
                 atoms = new Atoms(na);
-            }else{ printf( "ERROR in FitREQ_PN::loadXYZ() Suspicious number of atoms (%i) while reading `%s`  => Exit() \n", na, fname ); exit(0); }
+            }else{ printf( "ERROR in FitREQ_PN::loadXYZ() Suspicious number of atoms (%i) while reading `%s`  => Exit() \n", na, fname ); exit(1); }
         }else if( il==1 ){               // --- Read comment line ( read reference energy )
             if (bBoltzPop){
                 sscanf( line, "%*s %*s %i %*s %lf %*s %*s %*s %*s %*s %*s %lf %*s %lf %*s %lf %*s %lf", &(atoms->n0), &(atoms->Energy), &(atoms->Emin), &(atoms->T), &(atoms->Z), &(atoms->pop) );
@@ -789,7 +789,7 @@ printf("nread=%d n0=%d E=%g Emin=%g T=%g Z=%g pop=%g\n",
             if( nbad>0 ){ 
                 printf("ERROR in FitREQ_PN::loadXYZ() samples[%5i]->checkTypeInRange() return nbad=%i => exit()\n", nbatch, nbad ); 
                 params->printTypesOfAtoms(atoms->natoms, atoms->atypes);
-                exit(0); 
+                exit(1); 
             }
             samples.push_back( atoms );
             //if(bEvalOnlyCorrections){ printFittedAdata( samples.size()-1 ); }
@@ -956,7 +956,7 @@ void addAndReorderEpairs(Atoms*& atoms, FILE* fout=nullptr) {
         printf("ERROR in FitREQ_PN::addAndReorderEpairs() samples[%5i]->checkTypeInRange() return nbad=%i => exit()\n", nbatch, nbad ); 
         params->printTypesOfAtoms(atoms->natoms, atoms->atypes);
         params->printTypesOfAtoms(bak->natoms,   bak->atypes);
-        exit(0); 
+        exit(1); 
     }
 
     delete bak;
@@ -1873,8 +1873,8 @@ void printStepDOFinfo( int istep, double Err, const char* label="" ){
         if(bPrintDOFs ){ printf("%s step: %5i |E|: %8.3e |F|: %8.3e  DOFs: ",label, istep, Err, F); for(int j=0; j<nDOFs; j++){ printf("%10.2e ", DOFs[j]); }; printf("\n"); }
         if(bPrintfDOFs){ printf("%s step: %5i |E|: %8.3e |F|: %8.3e fDOFs: ",label, istep, Err, F); for(int j=0; j<nDOFs; j++){ printf("%10.2e ",fDOFs[j]); }; printf("\n"); }
     }
-    if( isnan(Err)                   ){ printf( "ERROR in %s step: %i Err= %g \n"        , label, istep, Err ); exit(0); }
-    if ( bd.x < -1e+50 || bd.y > 1e+50 ){ printf( "ERROR in %s step: %i Fmin,max= %g %g \n", label, istep, bd.x, bd.y ); exit(0); }
+    if( isnan(Err)                   ){ printf( "ERROR in %s step: %i Err= %g \n"        , label, istep, Err ); exit(1); }
+    if ( bd.x < -1e+50 || bd.y > 1e+50 ){ printf( "ERROR in %s step: %i Fmin,max= %g %g \n", label, istep, bd.x, bd.y ); exit(1); }
 }
 
 void printDOFs() const {
