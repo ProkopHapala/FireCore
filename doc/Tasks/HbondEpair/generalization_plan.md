@@ -45,6 +45,46 @@ site actually declared by the type.
 
 ## Work breakdown
 
+## Implementation status (2026-12-03, session update)
+
+- **G1 DONE** — `tests/tMMFF/epair/Paolos_Data/EpairTypes.dat` versioned bundle (19 fitted types,
+  values verified exact against `Paolos_email_2.md` — provenance re-checked post-implementation);
+  `paolo_sr.py` rewritten: `load_epair_bundle()` + strict loader (exact counts, finite values,
+  no duplicates, positive radii, KeyError on unknown/missing-coefficient types, exact-zero lanes
+  for correction-inactive generic types C_1/C_2/C_R/H_); email scrape removed. Gate passed:
+  water scan regression exact (0.0077 meV RMS vs oracle), relaxation endpoint exact (+0.084302 eV).
+- **G2 DONE** — `epair_system.py` (`load_fragment`, `build_system`, `inject_bundle`),
+  `test_build_monomers.py` **10/10 PASS** (all Paolo monomers build, inject, sites at exactly
+  Lepair=1.2, chemically correct lone-pair geometry), `run_epair_system.py` generic driver.
+  `MMFF.py` fixes: epair directions normalized before placement (reference `addAndReorderEpairs`
+  parity — `_getSomeOrtho` returned non-unit vectors), typing-driven donor-H capping exemption
+  (opt-in flag `epair_typed_donor_nodes`, zero legacy impact). CAVEAT documented: planar-N (N7)
+  lone pairs are constructed perpendicular (pi-type, chemically correct) but the per-node angular
+  equilibrium (~120° sp2) pulls them toward the plane — restraint-vs-construction conflict;
+  rigid scans unaffected (epairs frozen at construction = fit geometry), relaxation of such
+  species questionable pending Paolo's answer on N lone-pair geometry.
+- **G4.1/G4.4 partial DONE** — `epair_scan.py` generalized harness: automatic species identity via
+  **charge fingerprints** (scan frames carry reference labels; mapping to Paolo types derived
+  automatically, verified correct on 8 species: carbonyl O→O3/O4, amide N→N7, acid H→H8, nitrile
+  N→N2, pyridine N→N3, sp-H→H2, carbonyl-H correctly inactive). `eval_scan_pairs.py` per-pair
+  driver, `eval_scan_matrix.py` batch driver (consolidated CSV to `out_scan/matrix_summary_*.csv`),
+  `eval_scan_angular.py` angular-slice sweep. z00-scan results so far (model min vs wb97m min,
+  eV @ A): H2O-H2O −0.1914/−0.1927 @2.00/2.00 (regression exact); H2O-NH3 −0.0955/−0.0978;
+  NH3-NH3 −0.1161/−0.1345; H2O-HCN −0.2547/−0.2626 @2.00/2.00; HCN-H2O −0.1439/−0.1470
+  (RMS 6.9 meV — best pair); C5H5N-H2O −0.2442/−0.2338 @2.05/2.05 (large acceptor works);
+  H2O-HCONH2 −0.2216/−0.2178; HCONH2-H2O −0.1068/−0.1438 (37 meV underbind — open);
+  H2O-HCOOH −0.3618/−0.3519; NH3-HCOOH −0.4994/−0.4686; **HCOOH-HCOOH −0.3852/−0.5601 — major
+  outlier (175 meV underbind), possibly cyclic double-H-bond geometry; needs fitref-oracle
+  separation (G4.2) and/or Paolo question**. Water angular sweep (19 slices): perfect ±angle
+  symmetry (implementation consistency), minimum positions track DFT within 0.05-0.15 A at all
+  angles, angular binding falloff correct qualitatively; systematic — model angular dependence
+  weaker than DFT at perpendicular approach (y±90: −0.0999 vs −0.1355). Plots:
+  `tests/tMMFF/epair/out_scan/angular_*.png` (regenerable).
+- **NOT DONE**: G4.2 fitref-oracle generalization (water-hardcoded in eval_scan_fitref.py —
+  injection table keyed by reference labels, needs mapping-driven injection); G4.3 float64
+  oracle tolerances; G3 intramolecular characterization; G5 relaxation validation beyond water
+  (blocked partly by planar-N conflict); full 198-pair matrix run.
+
 ### G1 — Machine-readable parameter bundle [foundation, everything depends on it]
 
 - **G1.1** Convert Paolo's fitted values into a versioned datafile. Preferred home: extend the
