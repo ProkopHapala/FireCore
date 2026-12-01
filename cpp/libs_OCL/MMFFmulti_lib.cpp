@@ -48,6 +48,8 @@ void init_buffers(){
         fbuffers.insert( { "gpu_constr",   (float*)W.constr  } );
 
         fbuffers.insert( { "gpu_REQs",     (float*)W.REQs   } );
+        fbuffers.insert( { "gpu_srParams", (float*)W.srParams } );
+        ibuffers.insert( { "gpu_excl",     (int*)W.excl     } );
         fbuffers.insert( { "gpu_MMpars",   (float*)W.MMpars } );
         fbuffers.insert( { "gpu_BLs",      (float*)W.BLs    } );
         fbuffers.insert( { "gpu_BKs",      (float*)W.BKs    } );
@@ -148,6 +150,36 @@ void print_setup(){
 }
 
 // int loadmol(char* fname_mol ){ return W.loadmol(fname_mol ); }
+
+/// 0=keep, >0 enable 1-2+1-3 exclusions, <0 disable. Mirrors MMFF_lib.cpp::setExclusion2; for PN layout the exclusion rows are prebuilt at export time.
+void setExclusion2( int i ){
+    if(i==0) return;
+    const bool b = (i>0);
+    W.bExclusion2 = b;
+    W.ffl.bExclusion2 = b;
+    if(W.ffls){ for(int isys=0; isys<W.nSystems; isys++){ W.ffls[isys].bExclusion2 = b; } }
+    if(b){
+        if(W.bPNLayout){
+            // Exclusion rows are prebuilt during the PN export inside init(); before init there is nothing to check.
+            // After init they must exist — validatePNActiveForEval() independently rejects active PN without them.
+            if( (W.ffl.natoms>0) && (!W.ffl.excl) ){ printf("ERROR MMFFmulti_lib::setExclusion2(): PN layout requires prebuilt direct exclusions => Exit()\n"); exit(1); }
+        }else if(W.ffl.natoms>0){ W.ffl.makeSecondNeighs(); }
+    }
+    printf( "MMFFmulti_lib::setExclusion2() bExclusion2=%i excl=%p\n", (int)W.bExclusion2, (void*)W.ffl.excl );
+}
+
+/// Explicit control of bonded/angle nonbond subtraction flags. PN direct exclusions require both false (validatePNActiveForEval rejects otherwise).
+void setSubtractNonBond( int bond, int ang ){
+    W.ffl.bSubtractBondNonBond  = (bond>0);
+    W.ffl.bSubtractAngleNonBond = (ang>0);
+    if(W.ffls){ for(int isys=0; isys<W.nSystems; isys++){ W.ffls[isys].bSubtractBondNonBond=(bond>0); W.ffls[isys].bSubtractAngleNonBond=(ang>0); } }
+    printf( "MMFFmulti_lib::setSubtractNonBond(bond=%i,ang=%i)\n", (int)W.ffl.bSubtractBondNonBond, (int)W.ffl.bSubtractAngleNonBond );
+}
+
+// ---- PN (epair/short-range) configuration — must be called BEFORE init() because the topology layout and D4 charge handling are decided at build time
+void setPNLayout( bool b ){ W.bPNLayout=b; printf("MMFFmulti_lib::setPNLayout(%i)\n", (int)b); }
+void setPNConfig( int sr_model, double SRcut, double sEpairs ){ W.setPNConfig(sr_model,SRcut,sEpairs); }
+void setPnGpuMode( int mode ){ if( (mode!=1)&&(mode!=2) ){ printf("ERROR MMFFmulti_lib::setPnGpuMode(%i): unsupported mode (1=fused,2=split) => Exit()\n", mode); exit(1); } W.iPnGpuMode=mode; printf("MMFFmulti_lib::setPnGpuMode(%i)\n", mode); }
 
 void* init( int nSys, char* xyz_name, char* surf_name, char* smile_name, bool bMMFF, bool bEpairs, bool bUFF, bool b141, bool bSimple, bool bConj, bool bCumulene, int* nPBC, double gridStep, char* sElementTypes, char* sAtomTypes, char* sBondTypes, char* sAngleTypes, char* sDihedralTypes ){
     printf( "MMFFmulti_lib::init() nSys=%i xyz_name(%s) surf_name(%s) bMMFF=%i bEpairs=%i bUFF=%i \n", nSys, xyz_name, surf_name, bMMFF, bEpairs, bUFF );

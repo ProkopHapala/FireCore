@@ -192,6 +192,11 @@ class MolWorld_sp3_multi : public MolWorld_sp3, public MultiSolverInterface { pu
     OCLtask* task_cleanF=0;
     OCLtask* task_NBFF=0;
     OCLtask* task_NBFF_ex2=0;
+    OCLtask* task_NBFF_pn=0;    // fused PN kernel getNonBondPN_ex2 (replaces task_NBFF_ex2 when PN active, fused mode)
+    OCLtask* task_NBFF_real=0;  // real-only pass getNonBondReal_ex2 (split mode, must enqueue before task_epair_sr)
+    OCLtask* task_epair_sr=0;   // split SR gather addEpairPN_ex2 (split mode, additive +=)
+    int      iPnGpuMode=1;      // PN GPU dispatch mode when ffl.sr_model!=0: 1=fused, 2=split
+    Quat4f*  srParams=0;        // host packing array for PN SR records [nSystems*nAtoms], uploaded to ibuff_srParams
     OCLtask* task_NBFF_Grid=0;
     OCLtask* task_NBFF_Grid_Bspline=0;
     OCLtask* task_NBFF_Grid_Bspline_tex=0;
@@ -311,6 +316,7 @@ void realloc( int nSystems_ ){
         _realloc( bkNeighs,    ocl.nvecs*nSystems );
         _realloc( bkNeighs_new,ocl.nvecs*nSystems );
         _realloc( REQs,      ocl.nAtoms*nSystems );
+        _realloc0( srParams, ocl.nAtoms*nSystems, Quat4fZero );
         _realloc( MMpars,    ocl.nnode*nSystems  );
         _realloc( BLs,       ocl.nnode*nSystems  );
         _realloc( BKs,       ocl.nnode*nSystems  );
@@ -670,6 +676,13 @@ void pack_system( int isys, MMFFsp3_loc& ff, bool bParams=0, bool bForces=false,
         pack    ( ff.nnode , ff.Ksp,        Ksp      +i0n );
         pack    ( ff.nnode , ff.Kpp,        Kpp      +i0n );
         pack    ( nbmol.natoms, nbmol.REQs, REQs     +i0a );
+        // PN SR records: nbmol.REQs aliases ff.REQs (same memory, validated ordering); srParams live only on ff — pack per-replica distinct records
+        if(ff.srParams){
+            for(int i=0; i<ff.natoms; i++){
+                const Quat4d s = ff.srParams[i];
+                srParams[i0a+i] = (Quat4f){ (float)s.x, (float)s.y, (float)s.z, (float)s.w };
+            }
+        }
     }
 
     //if(isys==5)
@@ -729,6 +742,7 @@ void upload_sys( int isys, bool bParams=false, bool bForces=0, bool bVel=true, b
         err|= ocl.upload( ocl.ibuff_bkNeighs_new, bkNeighs_new, ocl.nvecs, i0v  );
         //err|= ocl.upload( ocl.ibuff_neighForce, neighForce  );
         err|= ocl.upload( ocl.ibuff_REQs,   REQs,  ocl.nAtoms, i0a  );
+        err|= ocl.upload( ocl.ibuff_srParams, srParams, ocl.nAtoms, i0a );
         err|= ocl.upload( ocl.ibuff_MMpars, MMpars, ocl.nnode, i0n );
         err|= ocl.upload( ocl.ibuff_BLs, BLs, ocl.nnode, i0n );
         err|= ocl.upload( ocl.ibuff_BKs, BKs, ocl.nnode, i0n );
@@ -763,6 +777,7 @@ void upload_mmff(  bool bParams, bool bForces, bool bVel, bool blvec ){
         err|= ocl.upload( ocl.ibuff_bkNeighs_new,   bkNeighs_new  );
         //err|= ocl.upload( ocl.ibuff_neighForce, neighForce  );
         err|= ocl.upload( ocl.ibuff_REQs,   REQs   );
+        err|= ocl.upload( ocl.ibuff_srParams, srParams );
         err|= ocl.upload( ocl.ibuff_MMpars, MMpars );
         err|= ocl.upload( ocl.ibuff_BLs, BLs );
         err|= ocl.upload( ocl.ibuff_BKs, BKs );
@@ -1785,6 +1800,30 @@ void setup_MMFFf4_ocl(){
     if(!task_NBFF    ){  task_NBFF      = ocl.setup_getNonBond    ( ffl.natoms, ffl.nnode, nPBC_ );  }
     if(!task_NBFF_ex2){  task_NBFF_ex2  = ocl.setup_getNonBond_ex2( ffl.natoms, ffl.nnode, nPBC_ );  }
 
+    // ---- PN (epair/short-range) nonbonded setup — additive opt-in, active only when ffl.sr_model!=0
+    if( ffl.sr_model!=0 ){
+        validatePNActiveForEval();  // fails loud: no UFF/PBC/surface/GridFF, requires bPNLayout+bNonBondNeighs+bExclusion2, no subtraction flags
+        // Validate homogeneous rectangle: all replicas must share natoms/nnode/idum0 (they are clones, but verify loudly)
+        for(int isys=0; isys<nSystems; isys++){
+            if( (ffls[isys].natoms!=ffl.natoms) || (ffls[isys].nnode!=ffl.nnode) || (ffls[isys].idum0!=ffl.idum0) ){
+                printf( "ERROR in MolWorld_sp3_multi::setup_MMFFf4_ocl(): heterogeneous replica[%i] natoms(%i!=%i) nnode(%i!=%i) idum0(%i!=%i) => Exit()\n", isys, ffls[isys].natoms, ffl.natoms, ffls[isys].nnode, ffl.nnode, ffls[isys].idum0, ffl.idum0 );
+                exit(0);
+            }
+        }
+        if( ocl.program_nonbond_pn==0 ){ ocl.makeKernels_PN( "common_resources/cl", ffl.sr_model ); }
+        // Bind D5 damping/exponent from the same configuration as CPU (ffl), never a divergent hardcoded constant
+        ocl.GFFparams_pn = (float4){ (float)ffl.Rdamp, (float)ffl.alphaMorse, 0.f, 0.f };
+        float iSRcut2 = (float)( 1.0/(ffl.SRcut*ffl.SRcut) );
+        if( iPnGpuMode==2 ){
+            if(!task_NBFF_real) task_NBFF_real = ocl.setup_getNonBondReal_ex2( ffl.natoms, ffl.nnode, nPBC_, ffl.idum0 );
+            if(!task_epair_sr ) task_epair_sr  = ocl.setup_addEpairPN_ex2    ( ffl.natoms, ffl.nnode, nPBC_, ffl.idum0, iSRcut2, (float)ffl.sEpairs );
+        }else if( iPnGpuMode==1 ){
+            if(!task_NBFF_pn  ) task_NBFF_pn   = ocl.setup_getNonBondPN_ex2  ( ffl.natoms, ffl.nnode, nPBC_, ffl.idum0, iSRcut2, (float)ffl.sEpairs );
+        }else{
+            printf( "ERROR in MolWorld_sp3_multi::setup_MMFFf4_ocl(): unsupported iPnGpuMode=%i (1=fused,2=split) => Exit()\n", iPnGpuMode ); exit(0);
+        }
+    }
+
     // OCLtask* getSurfMorse(  Vec3i nPBC_, int na=0, float4* atoms=0, float4* REQs=0, int na_s=0, float4* atoms_s=0, float4* REQs_s=0,  bool bRun=true, OCLtask* task=0 ){
     if(!task_SurfAtoms && bSurfAtoms ){
         if( bDONE_surf2ocl==false ){ printf("ERROR in MolWorld_sp3_multi::setup_MMFFf4_ocl() must call MolWorld_sp3_multi::surf2ocl() first\n"); exit(0); }
@@ -2196,7 +2235,16 @@ int run_ocl_opt( int niter, double Fconv=1e-6 ){
                         }
                     }else{
                         if(bExclusion2){
-                            err |= task_NBFF_ex2->enque_raw();
+                            if( ffl.sr_model!=0 ){  // PN active: fused kernel replaces ex2; split = real-only pass then additive SR gather (in-order queue guarantees ordering)
+                                if( iPnGpuMode==2 ){
+                                    err |= task_NBFF_real->enque_raw();
+                                    err |= task_epair_sr ->enque_raw();
+                                }else{
+                                    err |= task_NBFF_pn  ->enque_raw();
+                                }
+                            }else{
+                                err |= task_NBFF_ex2->enque_raw();
+                            }
                         }else{
                             err |= task_NBFF      ->enque_raw();     //OCL_checkError(err, "task_NBFF->enque_raw();");
                         }

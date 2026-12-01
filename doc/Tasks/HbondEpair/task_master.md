@@ -172,3 +172,6 @@ The coordinator records each handoff with changed files, exact commands, test ou
 
 - `python3 -u tests/tMMFF/epair/test_gpu_fused_vs_split.py` executed on the validation device (NVIDIA GeForce GTX 1650): **FUSED/SPLIT PARITY PASS**. All fixtures (mixed padded boundaries × 2 replicas, source-range exclusion seek, zero dummies), both execution orders (fused/split and split/fused), SR scales 0.0 and 0.7. Energies bit-identical (`max_abs_energy = 0.0` in every row); worst force ratio ≈ 4.4e-3, ~250× inside tolerance. The fused and split GPU paths are cross-validated on identical buffers; A10 must still confirm parity through both real host dispatch paths.
 - **Wave 2 verdict: COMPLETE.** All three backends validated — CPU at machine-precision golden parity with corrected D5 mixing, fused and split GPU at component level and mutually on-device.
+
+### Host-integration pitfalls reference (coordinator, A9)
+- Force-cleaning/ordering contract, useArg mechanics, buffer layout, topology-preparation and validation-decomposition pitfalls are documented in `doc/DevNotes/GPU_nonbonded_host_pitfalls.md`. A9/A10/A11 must read it before dispatch work.

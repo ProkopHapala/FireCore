@@ -358,6 +358,8 @@ class MMFF:
         if mol.qs     is not None: mol.qs     = mol.qs[perm_arr].copy()
         if mol.Rs     is not None: mol.Rs     = mol.Rs[perm_arr].copy()
         if mol.enames is not None: mol.enames = [mol.enames[i] for i in perm_arr]
+        at_mmff_perm = getattr(mol, 'atom_types_mmff', None)
+        if at_mmff_perm is not None: mol.atom_types_mmff = [at_mmff_perm[int(i)] for i in perm_arr]
         if mol.bonds  is not None:
             remapped_bonds = []
             for a, b in mol.bonds: remapped_bonds.append((int(inv_perm[int(a)]), int(inv_perm[int(b)])))
@@ -410,6 +412,7 @@ class MMFF:
             isNode = [1] * natom
             mol.isNode = list(isNode)
         
+        at_mmff = getattr(mol, 'atom_types_mmff', None)  # re-fetch: _ensure_node_first permutes in place, the capture above is a stale pre-permutation reference
         self.npi_list = mol.npi_list
         self.nep_list = mol.nep_list
         REQs     = getattr(mol, 'REQs', MMparams.generate_REQs_from_atom_types(mol, atom_types))

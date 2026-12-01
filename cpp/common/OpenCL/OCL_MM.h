@@ -54,6 +54,9 @@ void Mat3_from_cl( Mat3d& m, const cl_Mat3& clm ){
 
 class OCL_MM: public OCLsystem { public:
     cl_program program_relax=0;
+    cl_program program_nonbond_pn=0;   // composed EpairSR.cl+relax_nonbond_pn.cl (fused getNonBondPN_ex2 + getNonBondReal_ex2), -DSR_EVAL=getSR4_EF
+    cl_program program_epair_sr=0;     // composed EpairSR.cl+relax_epair.cl       (split addEpairPN_ex2),                    -DSR_EVAL=getSR4_EF
+    float4 GFFparams_pn{1.0f,1.5f,0.f,0.f}; // dedicated D5 parameters for PN kernels (Rdamp,alphaMorse,0,0), bound from ffl at setup — never share legacy GFFparams mutations
 
     // dimensions
     int nAtoms=0, nGroup=0, nGroupTot=0; 
@@ -78,6 +81,7 @@ class OCL_MM: public OCLsystem { public:
 
     // OpenCL buffers and textures ids
     int ibuff_atoms=-1,ibuff_aforces=-1,ibuff_neighs=-1,ibuff_neighCell=-1,ibuff_excl=-1;
+    int ibuff_srParams=-1;   // PN short-range records xyz=(eAmp0,eAmp1,realWeight),w=0, atom-stride float4, resident like REQs
     int ibuff_avel=-1,ibuff_cvf=-1, ibuff_neighForce=-1,  ibuff_bkNeighs=-1, ibuff_bkNeighs_new=-1;
     int ibuff_REQs=-1, ibuff_MMpars=-1, ibuff_BLs=-1,ibuff_BKs=-1,ibuff_Ksp=-1, ibuff_Kpp=-1;   // MMFFf4 params
     int ibuff_lvecs=-1, ibuff_ilvecs=-1,ibuff_MDpars=-1,ibuff_TDrive=-1, ibuff_pbcshifts=-1; 
@@ -197,8 +201,174 @@ class OCL_MM: public OCLsystem { public:
 
         newTask( "getShortRangeBuckets"    ,program_relax, 1); 
 
-        //newTask( "write_toImg"     ,program_relax, 3,{0,0,0,0},{1,1,1,0} ); 
+        //newTask( "write_toImg"     ,program_relax, 3,{0,0,0,0},{1,1,1,0} );
         printf( "... makeKrenels_MM() DONE \n" );
+    }
+
+    // ================= PN (epair/short-range) kernels — Agent_9 host integration
+    // Composition follows the A2 recipe byte-exactly: exact bytes of EpairSR.cl concatenated with the kernel source,
+    // built with "-cl-std=CL2.0 -DSR_EVAL=getSR4_EF". No include preprocessing. SR_EVAL is a compile-time macro.
+
+    static unsigned long long fnv1a64( const char* data, size_t n, unsigned long long h=14695981039346656037ULL ){
+        for(size_t i=0;i<n;i++){ h ^= (unsigned char)data[i]; h *= 1099511628211ULL; }
+        return h;
+    }
+
+    /// Read whole file into memory (binary-exact). Caller frees.
+    static char* readFileBytes( const char* path, size_t& len ){
+        FILE* f=fopen(path,"rb");
+        if(!f){ printf("ERROR in OCL_MM::readFileBytes(): cannot open %s => Exit()\n", path); exit(0); }
+        fseek(f,0,SEEK_END); len=ftell(f); rewind(f);
+        char* buf=(char*)malloc(len);
+        if(fread(buf,1,len,f)!=(size_t)len){ printf("ERROR in OCL_MM::readFileBytes(): short read %s => Exit()\n", path); exit(0); }
+        fclose(f);
+        return buf;
+    }
+
+    /// Build OpenCL program from byte concatenation of two source files, cached on disk keyed by content+options hash.
+    /// The cache file is only a vehicle because clCreateProgramWithSource is fed through the file-based buildProgram path;
+    /// the hash keying guarantees rebuild whenever sources or options change. Returns CL error code.
+    int buildProgramComposed2( const char* srcA, const char* srcB, const char* build_options, cl_program& prog, const char* tag ){
+        size_t lenA,lenB;
+        char* bytesA=readFileBytes(srcA,lenA);
+        char* bytesB=readFileBytes(srcB,lenB);
+        // A2 recipe: byte concatenation; EpairSR.cl already ends with newline, add one only if missing
+        int needNL = (lenA>0 && bytesA[lenA-1]!='\n') ? 1 : 0;
+        size_t lenTot=lenA+needNL+lenB;
+        unsigned long long h=14695981039346656037ULL;
+        h=fnv1a64(bytesA,lenA,h);
+        h=fnv1a64(bytesB,lenB,h);
+        h=fnv1a64(build_options,strlen(build_options),h);
+        char cachepath[1024];
+        sprintf(cachepath,"/tmp/firecore_pn_cache_%s_%016llx.cl", tag, h );
+        FILE*ftest=fopen(cachepath,"rb");
+        bool bCacheHit=(ftest!=0);
+        if(ftest)fclose(ftest);
+        if(!bCacheHit){
+            FILE* fo=fopen(cachepath,"wb");
+            if(!fo){ printf("ERROR in OCL_MM::buildProgramComposed2(): cannot write cache %s => Exit()\n", cachepath); exit(0); }
+            fwrite(bytesA,1,lenA,fo);
+            if(needNL)fwrite("\n",1,1,fo);
+            fwrite(bytesB,1,lenB,fo);
+            fclose(fo);
+        }
+        printf( "OCL_MM::buildProgramComposed2(%s) bytes=%zu+%zu%s cache=%s hit=%i options(%s)\n", tag, lenA, lenB, needNL?"+1NL":"", cachepath, (int)bCacheHit, build_options );
+        int err = buildProgram( cachepath, prog, build_options );
+        free(bytesA); free(bytesB);
+        if(err!=CL_SUCCESS){ printf("ERROR in OCL_MM::buildProgramComposed2(%s): build failed => Exit()\n", tag); exit(0); }
+        return err;
+    }
+
+    /// Build the composed PN programs and create kernel tasks. sr_model is compile-time bound; v1 supports only SR4.
+    void makeKernels_PN( const char* cl_src_dir, int sr_model=4 ){
+        printf( "OCL_MM::makeKernels_PN(sr_model=%i)\n", sr_model );
+        if( sr_model!=4 ){ printf("ERROR in OCL_MM::makeKernels_PN(): unsupported sr_model=%i (v1 supports only 4=SR4) => Exit()\n", sr_model); exit(0); }
+        char srcEpair[1024], srcNonbond[1024], srcEpSR[1024];
+        sprintf( srcEpair,  "%s/EpairSR.cl",          cl_src_dir );
+        sprintf( srcNonbond,"%s/relax_nonbond_pn.cl", cl_src_dir );
+        sprintf( srcEpSR,   "%s/relax_epair.cl",      cl_src_dir );
+        const char* build_options="-cl-std=CL2.0 -DSR_EVAL=getSR4_EF";
+        if( program_nonbond_pn==0 ){
+            buildProgramComposed2( srcEpair, srcNonbond, build_options, program_nonbond_pn, "nonbond_pn" );
+        }
+        if( program_epair_sr==0 ){
+            buildProgramComposed2( srcEpair, srcEpSR,    build_options, program_epair_sr,   "epair_sr"   );
+        }
+        newTask( "getNonBondPN_ex2",   program_nonbond_pn, 2 );
+        newTask( "getNonBondReal_ex2", program_nonbond_pn, 2 );
+        newTask( "addEpairPN_ex2",     program_epair_sr,   2 );
+        printf( "... OCL_MM::makeKernels_PN() DONE \n" );
+    }
+
+    /// Fused PN kernel setup. Arguments in the exact C5 order; first 8 identical to setup_getNonBond_ex2.
+    /// Launch geometry: local (32,1), global x round_up(natoms,32), y=nSystems — validated by Agent_7.
+    OCLtask* setup_getNonBondPN_ex2( int na, int nNode, Vec3i nPBC_, int idum0, float iSRcut2, float sEpairs, OCLtask* task=0 ){
+        printf("setup_getNonBondPN_ex2(na=%i,nnode=%i,idum0=%i,iSRcut2=%g,sEpairs=%g)\n", na, nNode, idum0, iSRcut2, sEpairs );
+        if(task==0) task = getTask("getNonBondPN_ex2");
+        const int nloc = 32;
+        task->local.x  = nloc;
+        task->global.x = na + ((na % nloc) ? (nloc - (na % nloc)) : 0);
+        task->global.y = nSystems;
+        useKernel( task->ikernel );
+        nDOFs.x=na;
+        nDOFs.y=nNode;
+        v2i4( nPBC_, nPBC );
+        int err=0;
+        err |= _useArg   ( nDOFs      ); // 1  nDOFs
+        err |= useArgBuff( ibuff_atoms   ); // 2  apos
+        err |= useArgBuff( ibuff_aforces ); // 3  aforce
+        err |= useArgBuff( ibuff_REQs    ); // 4  REQs
+        err |= useArgBuff( ibuff_excl    ); // 5  excl
+        err |= useArgBuff( ibuff_lvecs   ); // 6  lvecs
+        err |= _useArg   ( nPBC          ); // 7  nPBC
+        err |= _useArg   ( GFFparams_pn  ); // 8  GFFParams (dedicated D5 value, C2)
+        err |= _useArg   ( idum0         ); // 9  idum0
+        err |= useArgBuff( ibuff_srParams); // 10 srParams
+        err |= _useArg   ( iSRcut2       ); // 11 iSRcut2
+        err |= _useArg   ( sEpairs       ); // 12 sEpairs
+        OCL_checkError(err, "setup_getNonBondPN_ex2");
+        return task;
+    }
+
+    /// Real-only pass setup. 9-argument ABI: common 8 + idum0. Launch geometry identical to fused kernel.
+    /// Writes (overwrites) aforce of real atoms; must run before addEpairPN_ex2 in split mode.
+    OCLtask* setup_getNonBondReal_ex2( int na, int nNode, Vec3i nPBC_, int idum0, OCLtask* task=0 ){
+        printf("setup_getNonBondReal_ex2(na=%i,nnode=%i,idum0=%i)\n", na, nNode, idum0 );
+        if(task==0) task = getTask("getNonBondReal_ex2");
+        const int nloc = 32;
+        task->local.x  = nloc;
+        task->global.x = na + ((na % nloc) ? (nloc - (na % nloc)) : 0);
+        task->global.y = nSystems;
+        useKernel( task->ikernel );
+        nDOFs.x=na;
+        nDOFs.y=nNode;
+        v2i4( nPBC_, nPBC );
+        int err=0;
+        err |= _useArg   ( nDOFs      ); // 1  nDOFs
+        err |= useArgBuff( ibuff_atoms   ); // 2  apos
+        err |= useArgBuff( ibuff_aforces ); // 3  aforce
+        err |= useArgBuff( ibuff_REQs    ); // 4  REQs
+        err |= useArgBuff( ibuff_excl    ); // 5  excl
+        err |= useArgBuff( ibuff_lvecs   ); // 6  lvecs
+        err |= _useArg   ( nPBC          ); // 7  nPBC
+        err |= _useArg   ( GFFparams_pn  ); // 8  GFFParams (dedicated D5 value, C2)
+        err |= _useArg   ( idum0         ); // 9  idum0
+        OCL_checkError(err, "setup_getNonBondReal_ex2");
+        return task;
+    }
+
+    /// Split SR gather kernel setup. 12-argument C5 ABI.
+    /// Launch geometry per Agent_8: global x = Rpad+Dpad where Rpad=round_up(idum0,32), Dpad=round_up(natoms-idum0,32);
+    /// local (32,1); y=nSystems. Two padded spans: real destinations [0,Rpad), dummy destinations [Rpad,Rpad+Dpad).
+    OCLtask* setup_addEpairPN_ex2( int na, int nNode, Vec3i nPBC_, int idum0, float iSRcut2, float sEpairs, OCLtask* task=0 ){
+        const int nloc = 32;
+        int ndum = na - idum0;
+        int Rpad = idum0 + ((idum0 % nloc) ? (nloc - (idum0 % nloc)) : 0);
+        int Dpad = ndum   + ((ndum   % nloc) ? (nloc - (ndum   % nloc)) : 0);
+        printf("setup_addEpairPN_ex2(na=%i,nnode=%i,idum0=%i,ndum=%i,Rpad=%i,Dpad=%i)\n", na, nNode, idum0, ndum, Rpad, Dpad );
+        if(task==0) task = getTask("addEpairPN_ex2");
+        task->local.x  = nloc;
+        task->global.x = Rpad + Dpad;
+        task->global.y = nSystems;
+        useKernel( task->ikernel );
+        nDOFs.x=na;
+        nDOFs.y=nNode;
+        v2i4( nPBC_, nPBC );
+        int err=0;
+        err |= _useArg   ( nDOFs      ); // 1  nDOFs
+        err |= useArgBuff( ibuff_atoms   ); // 2  apos
+        err |= useArgBuff( ibuff_aforces ); // 3  aforce  — ADDITIVE (+=), real-only pass must run first (in-order queue)
+        err |= useArgBuff( ibuff_REQs    ); // 4  REQs
+        err |= useArgBuff( ibuff_excl    ); // 5  excl
+        err |= useArgBuff( ibuff_lvecs   ); // 6  lvecs
+        err |= _useArg   ( nPBC          ); // 7  nPBC
+        err |= _useArg   ( GFFparams_pn  ); // 8  GFFParams (dedicated D5 value, C2)
+        err |= _useArg   ( idum0         ); // 9  idum0
+        err |= useArgBuff( ibuff_srParams); // 10 srParams
+        err |= _useArg   ( iSRcut2       ); // 11 iSRcut2
+        err |= _useArg   ( sEpairs       ); // 12 sEpairs
+        OCL_checkError(err, "setup_addEpairPN_ex2");
+        return task;
     }
 
     int initAtomsForces( int nSystems_, int nAtoms_, int nnode_, int npbc_ ){
@@ -217,6 +387,7 @@ class OCL_MM: public OCLsystem { public:
         ibuff_atoms      = newBuffer( "atoms",      nSystems*nvecs , sizeof(float4), 0, CL_MEM_READ_WRITE ); // atoms positions and velocities (x,y,z,m)
         ibuff_aforces    = newBuffer( "aforces",    nSystems*nvecs , sizeof(float4), 0, CL_MEM_READ_WRITE ); // atoms forces
         ibuff_REQs       = newBuffer( "REQs",       nSystems*nAtoms, sizeof(float4), 0, CL_MEM_READ_ONLY  ); // atoms parameters {R0,E0,Q}
+        ibuff_srParams   = newBuffer( "srParams",   nSystems*nAtoms, sizeof(float4), 0, CL_MEM_READ_ONLY  ); // PN SR records {eAmp0,eAmp1,realWeight,0}
         ibuff_neighs     = newBuffer( "neighs",     nSystems*nAtoms, sizeof(int4  ), 0, CL_MEM_READ_ONLY  );
         ibuff_neighCell  = newBuffer( "neighCell" , nSystems*nAtoms, sizeof(int4  ), 0, CL_MEM_READ_ONLY  );
         ibuff_excl       = newBuffer( "excl",       nSystems*nAtoms*EXCL_MAX, sizeof(int   ), 0, CL_MEM_READ_ONLY  );

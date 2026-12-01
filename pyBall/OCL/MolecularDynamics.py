@@ -250,6 +250,8 @@ class MolecularDynamics(OpenCLBase):
         # NOTE: kernel uses EXCL_MAX=16 ints per atom
         if self.enable_nonbond:
             self.create_buffer('excl', nSystems * natoms * 16 * int_size, mf.READ_ONLY)
+            # PN (epair/short-range) unmixed per-atom SR records (eAmp0,eAmp1,realWeight,0), atom stride — same layout as REQs
+            self.create_buffer('srParams', nSystems * natoms * 4 * float_size, mf.READ_ONLY)
         self.create_buffer('apars',    nSystems * nnode * 4 * float_size, mf.READ_ONLY)
         self.create_buffer('bLs',      nSystems * nnode * 4 * float_size, mf.READ_ONLY)
         self.create_buffer('bKs',      nSystems * nnode * 4 * float_size, mf.READ_ONLY)
@@ -757,6 +759,116 @@ class MolecularDynamics(OpenCLBase):
     def run_getNonBond_ex2(self):
         self.prg.getNonBond_ex2(self.queue, self.sz_na, self.sz_loc, *self.kernel_args_getNonBond_ex2)
         self.queue.finish()
+
+    # ------------------------------------------------------------------
+    # PN (epair/short-range) host integration — Agent_9
+    # Composition recipe (A2, frozen): byte concatenation of EpairSR.cl + kernel source,
+    # build options "-cl-std=CL2.0 -DSR_EVAL=getSR4_EF", no include preprocessing.
+    # Fused kernel getNonBondPN_ex2 / split pair getNonBondReal_ex2 + addEpairPN_ex2,
+    # validated standalone in out_a7/out_a8 and in the C++ host (see out_a9/driver_report.txt).
+    # ------------------------------------------------------------------
+    def init_PN(self, sr_model=4, SRcut=1.5, sEpairs=1.0, mode='fused', idum0=None, ndum=None, Rdamp=1.0, alphaMorse=1.5, cl_src_dir=None):
+        """Configure PN nonbonded evaluation. Composes and builds the PN programs into explicit separate
+        handles (self.prg_pn / self.prg_epair) — self.prg is never touched (load_program short-circuits once set).
+        Must be called after realloc() (needs natoms/nnode/nSystems) and before pack_system() (srParams upload).
+        idum0/ndum define the homogeneous-rectangle dummy layout; all replicas must share them (checked in pack_system)."""
+        print(f"MolecularDynamics::init_PN(sr_model={sr_model},SRcut={SRcut},sEpairs={sEpairs},mode={mode},idum0={idum0},ndum={ndum},Rdamp={Rdamp},alphaMorse={alphaMorse})")
+        if sr_model != 4:       raise ValueError(f"init_PN(): unsupported sr_model={sr_model} (v1 supports only 4=SR4)")
+        if mode not in ('fused', 'split'): raise ValueError(f"init_PN(): unsupported mode='{mode}' (use 'fused' or 'split')")
+        if tuple(self.nPBC) != (0, 0, 0): raise ValueError(f"init_PN(): periodic PN evaluation is unsupported in v1 (nPBC={self.nPBC}); use isolated nPBC=(0,0,0)")
+        if idum0 is None or ndum is None: raise ValueError("init_PN(): idum0 and ndum are required (from the PN layout export)")
+        if not (0 < idum0 <= self.natoms):  raise ValueError(f"init_PN(): idum0={idum0} out of range for natoms={self.natoms}")
+        if idum0 + ndum != self.natoms:     raise ValueError(f"init_PN(): idum0({idum0})+ndum({ndum}) != natoms({self.natoms}) — heterogeneous or non-contiguous dummy layout unsupported")
+        if cl_src_dir is None:
+            cl_src_dir = os.path.join(os.path.dirname(os.path.abspath(__file__), ), '..', '..', 'cpp', 'common_resources', 'cl')
+            cl_src_dir = os.path.abspath(cl_src_dir)
+            if not os.path.isdir(cl_src_dir):
+                cl_src_dir = os.path.abspath('common_resources/cl')   # tests run with a common_resources symlink in cwd
+        p_sr  = os.path.join(cl_src_dir, 'EpairSR.cl')
+        p_nb  = os.path.join(cl_src_dir, 'relax_nonbond_pn.cl')
+        p_ep  = os.path.join(cl_src_dir, 'relax_epair.cl')
+        for p in (p_sr, p_nb, p_ep):
+            if not os.path.exists(p): raise RuntimeError(f"init_PN(): missing kernel source {p}")
+        def compose(pa, pb):
+            a = open(pa, 'rb').read(); b = open(pb, 'rb').read()
+            return a + (b'' if a.endswith(b'\n') else b'\n') + b
+        opts = "-cl-std=CL2.0 -DSR_EVAL=getSR4_EF"
+        src_fused = compose(p_sr, p_nb)
+        self.prg_pn = cl.Program(self.ctx, src_fused.decode()).build(options=opts)   # pyOpenCL caches binaries keyed by source+options+device
+        self.prg_epair = None
+        if mode == 'split':
+            src_ep = compose(p_sr, p_ep)
+            self.prg_epair = cl.Program(self.ctx, src_ep.decode()).build(options=opts)
+        import hashlib
+        self.pn_config = {
+            'sr_model': sr_model, 'SRcut': float(SRcut), 'sEpairs': float(sEpairs), 'mode': mode,
+            'idum0': int(idum0), 'ndum': int(ndum), 'Rdamp': float(Rdamp), 'alphaMorse': float(alphaMorse),
+            'iSRcut2': float(np.float32(1.0 / (SRcut * SRcut))),
+            'sha_fused': hashlib.sha256(src_fused).hexdigest(),
+        }
+        print(f"init_PN(): composed program built mode={mode} sha_fused={self.pn_config['sha_fused'][:16]} iSRcut2={self.pn_config['iSRcut2']:.6f}")
+
+    def _pn_args_common(self):
+        """First 8 ABI arguments shared by all PN kernels (exact C5 order), plus idum0 (arg 9)."""
+        cfg = self.pn_config
+        return [
+            np.array([self.natoms, self.nnode, 0, 0], dtype=np.int32),   # 1 nDOFs
+            self.buffer_dict['apos'],                                    # 2 apos    (vector stride)
+            self.buffer_dict['aforce'],                                  # 3 aforce  (vector stride)
+            self.buffer_dict['REQs'],                                    # 4 REQs    (atom stride)
+            self.buffer_dict['excl'],                                    # 5 excl    (16/atom)
+            self.buffer_dict['lvecs'],                                   # 6 lvecs
+            np.array(list(self.nPBC) + [0], dtype=np.int32),             # 7 nPBC
+            np.array([cfg['Rdamp'], cfg['alphaMorse'], 0.0, 0.0], dtype=np.float32),  # 8 GFFParams (D5 damping/exponent, C2)
+            np.int32(cfg['idum0']),                                      # 9 idum0
+        ]
+
+    def run_getNonBondPN_fused(self):
+        """Fused PN nonbonded pass: single kernel replaces getNonBond_ex2. Launch geometry per A7:
+        global=(round_up(natoms,32), nSystems), local=(32,1). Writes (overwrite) aforce — must run
+        after cleanForce and before the bonded pass, exactly like the legacy ex2."""
+        cfg = getattr(self, 'pn_config', None)
+        if cfg is None:               raise RuntimeError("run_getNonBondPN_fused(): init_PN() not called")
+        if cfg['mode'] != 'fused':    raise RuntimeError(f"run_getNonBondPN_fused(): configured mode is '{cfg['mode']}'")
+        if self.buffer_dict.get('excl') is None or self.buffer_dict.get('srParams') is None:
+            raise RuntimeError("run_getNonBondPN_fused(): excl/srParams buffers missing — enable_nonbond=True required")
+        args = self._pn_args_common() + [
+            self.buffer_dict['srParams'],                                # 10 srParams (atom stride, unmixed)
+            np.float32(cfg['iSRcut2']),                                  # 11 iSRcut2
+            np.float32(cfg['sEpairs']),                                  # 12 sEpairs
+        ]
+        self.prg_pn.getNonBondPN_ex2(self.queue, self.sz_na, self.sz_loc, *args)
+        self.queue.finish()
+
+    def run_getNonBondPN_split(self):
+        """Split PN nonbonded pass: real-only pass first, then the additive (+=) SR gather — ordering is a hard
+        contract (A8); the in-order queue plus finish() guarantees it. The gather launch geometry is the two-span
+        destination mapping: global.x = round_up(idum0,32) + round_up(ndum,32)."""
+        cfg = getattr(self, 'pn_config', None)
+        if cfg is None:               raise RuntimeError("run_getNonBondPN_split(): init_PN() not called")
+        if cfg['mode'] != 'split':    raise RuntimeError(f"run_getNonBondPN_split(): configured mode is '{cfg['mode']}'")
+        if self.prg_epair is None:    raise RuntimeError("run_getNonBondPN_split(): prg_epair missing — init_PN(mode='split') required")
+        if self.buffer_dict.get('excl') is None or self.buffer_dict.get('srParams') is None:
+            raise RuntimeError("run_getNonBondPN_split(): excl/srParams buffers missing — enable_nonbond=True required")
+        base = self._pn_args_common()
+        self.prg_pn.getNonBondReal_ex2(self.queue, self.sz_na, self.sz_loc, *base)     # real-only pass (overwrite)
+        self.queue.finish()
+        Rpad = ((cfg['idum0'] + self.nloc - 1) // self.nloc) * self.nloc
+        Dpad = ((cfg['ndum']  + self.nloc - 1) // self.nloc) * self.nloc
+        args = base + [
+            self.buffer_dict['srParams'],                                # 10 srParams
+            np.float32(cfg['iSRcut2']),                                  # 11 iSRcut2
+            np.float32(cfg['sEpairs']),                                  # 12 sEpairs
+        ]
+        self.prg_epair.addEpairPN_ex2(self.queue, (Rpad + Dpad, self.nSystems), self.sz_loc, *args)   # additive SR gather (+=)
+        self.queue.finish()
+
+    def run_nonbondPN(self):
+        """Mode-selecting dispatch helper for use in the canonical relaxation loop in place of run_getNonBond_ex2()."""
+        cfg = getattr(self, 'pn_config', None)
+        if cfg is None: raise RuntimeError("run_nonbondPN(): init_PN() not called")
+        if cfg['mode'] == 'fused': self.run_getNonBondPN_fused()
+        else:                      self.run_getNonBondPN_split()
     
     def run_getNonBond_GridFF_Bspline(self):
         self.ensure_queue()
@@ -1678,6 +1790,11 @@ class MolecularDynamics(OpenCLBase):
     def pack_system(self, iSys, mmff):
         """Packs data from an MMFF instance into GPU buffers for a specific system index."""
         #print("pack_system() iSys=%d" % iSys)
+        # Homogeneous rectangle contract: all replicas share natoms/nvecs/nnode. Packing a heterogeneous
+        # replica would silently corrupt per-system buffer offsets -> fail loud instead.
+        if hasattr(self, 'natoms') and self.natoms is not None:
+            if int(mmff.natoms) != int(self.natoms) or int(mmff.nvecs) != int(self.nvecs) or int(mmff.nnode) != int(self.nnode):
+                raise ValueError(f"pack_system() heterogeneous replica rejected: system nvecs/natoms/nnode=({mmff.nvecs},{mmff.natoms},{mmff.nnode}) does not match homogeneous rectangle ({self.nvecs},{self.natoms},{self.nnode}); heterogeneous multi-replica is unsupported by design")
         nvecs       = mmff.nvecs
         natoms      = mmff.natoms
         nnode       = mmff.nnode
@@ -1722,6 +1839,14 @@ class MolecularDynamics(OpenCLBase):
                 raise ValueError("enable_nonbond=True but mmff.excl is None; build exclusions before pack_system()")
             offset_excl = iSys * natoms * 16 * np.int32().itemsize
             self.toGPU('excl', self._int32(mmff.excl), byte_offset=offset_excl)
+        # PN SR records (atom stride float4); required when PN dispatch is configured — zero-filled otherwise
+        if self.buffer_dict.get('srParams') is not None:
+            srp = getattr(mmff, 'srParams', None)
+            if srp is None:
+                if getattr(self, 'pn_config', None) is not None:
+                    raise ValueError("pack_system(): PN dispatch configured but mmff.srParams is None — build the system with toMMFFsp3_loc_PN()")
+                srp = np.zeros((natoms, 4), dtype=np.float32)
+            self.toGPU('srParams', self._flat32(srp), byte_offset=offset_REQs)
         self.toGPU('apars',     self._flat32(mmff.apars),   byte_offset=offset_apars)
         self.toGPU('bLs',       self._flat32(mmff.bLs),     byte_offset=offset_apars)
         self.toGPU('bKs',       self._flat32(mmff.bKs),     byte_offset=offset_apars)

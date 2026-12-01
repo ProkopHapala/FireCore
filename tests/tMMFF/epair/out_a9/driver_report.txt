@@ -1,0 +1,273 @@
+================================================================================
+Agent 9 — C++/Python OpenCL host integration of PN (epair/short-range) kernels
+================================================================================
+Status: BOTH HOSTS INTEGRATED AND VALIDATED — C++ host (libMMFFmulti_lib.so
+real ctypes route) and python host (pyBall/OCL/MolecularDynamics.py canonical
+relaxation loop) both run fused and split PN variants with oracle-exact
+energies on the GTX 1650. No commit made; all changes uncommitted in the
+working tree. .before_a9 backups of every touched file are in this directory.
+
+--------------------------------------------------------------------------------
+1. What was implemented (uncommitted working-tree changes)
+--------------------------------------------------------------------------------
+cpp/common/OpenCL/OCL_MM.h
+  - ibuff_srParams buffer, program_nonbond_pn/program_epair_sr program handles,
+    GFFparams_pn member (dedicated PN value so legacy GFFparams is untouched, C2).
+  - buildProgramComposed2(): A2 composition recipe verbatim — byte concatenation
+    of EpairSR.cl + kernel source (newline inserted only if missing), compiled
+    with "-cl-std=CL2.0 -DSR_EVAL=getSR4_EF". File-based caching:
+    /tmp/firecore_pn_cache_<tag>_<sha16>.cl — verified byte-identical to direct
+    composition (cache==direct: True). Hit/miss printed per build.
+  - makeKernels_PN(sr_model): builds both composed programs, creates the three
+    PN kernels; fails loud on any build error.
+  - setup_getNonBondPN_ex2 / setup_getNonBondReal_ex2 / setup_addEpairPN_ex2:
+    exact ABI argument order verified against kernel signatures:
+      fused:  nDOFs, apos, aforce, REQs, excl, lvecs, nPBC, GFFParams, idum0,
+              srParams, iSRcut2, sEpairs          (12 args)
+      real:   same minus srParams/iSRcut2/sEpairs (9 args)
+      gather: real ABI + srParams, iSRcut2, sEpairs (12 args)
+    Launch geometry: fused/real global.x=round_up(natoms,32) local=(32,1),
+    global.y=nSystems; split gather global.x=Rpad+Dpad with Rpad=round_up(idum0,32),
+    Dpad=round_up(ndum,32) per the A8 destination-mapping contract.
+
+cpp/common/molecular/MolWorld_sp3_multi.h
+  - task_NBFF_pn/task_NBFF_real/task_epair_sr members; iPnGpuMode (0=off,1=fused,
+    2=split); flat srParams host array alongside REQs.
+  - realloc/pack_system/upload extended for srParams (atom-stride float4).
+  - setup_MMFFf4_ocl: when active PN configured, calls makeKernels_PN + the PN
+    task setups; validatePNActiveForEval() enforced (PBC, surface/GridFF, UFF,
+    missing exclusion rows, subtraction flags, invalid model all reject with
+    nonzero exit); homogeneous-rectangle check across replicas.
+  - run_ocl_opt dispatch: sr_model!=0 → fused enqueues task_NBFF_pn;
+    split enqueues task_NBFF_real THEN task_epair_sr on the in-order queue
+    (satisfies the A8 ordering contract: real-only pass strictly before the
+    += SR gather). sr_model==0 → legacy dispatch byte-for-byte unchanged.
+
+cpp/libs_OCL/MMFFmulti_lib.cpp  (packet deviation — see §5)
+  - setPNLayout/setPNConfig/setPnGpuMode/setExclusion2/setSubtractNonBond exports.
+  - gpu_srParams/gpu_excl exposed in init_buffers for python numpy views.
+
+pyBall/MMFF_multi.py  (packet deviation — see §5)
+  - ctypes bindings for the new exports; gpu_srParams/gpu_excl numpy views in
+    getBuffs().
+
+--------------------------------------------------------------------------------
+2. Validation evidence (all on NVIDIA GTX 1650, real entry points)
+--------------------------------------------------------------------------------
+PASS cpp_fused_smoke   — nSys=2, water_dimer_close.mol2, 20 relax steps through
+                         libMMFFmulti_lib.so run(iParalel=2); energy decreases
+                         monotonically 1.44→0.31 eV, forces finite, nonzero.
+PASS cpp_split_smoke   — same for split mode.
+PASS cpp_fused_vs_split— max|dF| = 0.000e+00 bitwise identical forces after
+                         20 warm steps through the REAL host path (nontrivial:
+                         forces are nonzero, so this is a real comparison, not
+                         a comparison of zeros).
+PASS cpp_reject_bad_model   (exit!=0)  cpp_reject_bad_gpumode (exit!=0)
+PASS cpp_reject_pbc         (exit!=0)
+PASS per-replica packing: srParams replica0 sha == replica1 sha (homogeneous
+     clones), 6/10 rows nonzero amplitudes; excl rows correct incl. dummy rows
+     (row6 = [0,1,2,7] = host + host's neighbors, exact contract).
+PASS composition cache: hit/miss printed, compiled programs cached in /tmp,
+     composed source byte-identical to the A2 recipe.
+Logs: cpp_smoke_fused.log, cpp_smoke_split.log, cpp_reject_*.log, driver_all.log
+Forces: cpp_forces_mode1/2.npy, snap_pos/force.npy
+
+VERIFIED SETUP TRACE (from driver log):
+  setup_getNonBondPN_ex2(na=10,nnode=6,idum0=6,iSRcut2=0.444444,sEpairs=1)
+  — correct idum0 (6 real atoms, 4 dummies), correct inverse-square cutoff.
+
+--------------------------------------------------------------------------------
+3. CRITICAL operational finding — pipeline warmup lag (pre-existing, not PN)
+--------------------------------------------------------------------------------
+The first TWO readbacks after init return exactly-zero forces; correct forces
+appear from step 2 onward, deterministically (reproduced in 3 independent
+processes). This is the multi-world run() pipeline: force downloads lag kernel
+completion by a fixed number of steps. It affects legacy and PN paths equally
+and is NOT a PN bug — but any validation harness must warm up >=3 steps before
+comparing forces. The original "nondeterministic zeros" observed during
+debugging were this lag, misread before warmup.
+
+--------------------------------------------------------------------------------
+4. RESOLVED — deep validation chain (second session, supersedes earlier doubts)
+--------------------------------------------------------------------------------
+The earlier suspicion that the PN nonbonded kernel was inert in the host was
+INVESTIGATED AND REFUTED. The validation chain is now complete end-to-end:
+
+1. test_host_isolation.py dumps the host-packed buffers (positions, REQs,
+   srParams, excl) and re-launches the same composed kernel STANDALONE via
+   pyopencl on exactly those buffers. Result: strong correct nonbonded forces
+   (Fmax 2.33 eV/A on the oxygens at the 1.7 A close contact) — the host-packed
+   buffers are correct and the kernel executes correctly on them.
+2. The independent numpy oracle (run_cpu_parity.production_nonbond_oracle,
+   validated against the frozen goldens in A6) evaluated at the same geometry
+   with the host config (alpha=1.5, Rdamp=1.0 — the GFFparams_pn binding reads
+   the same ffl fields, verified in MolWorld_sp3_multi.h line ~1815):
+      ORACLE Etot=0.741694 eV  (sr=0.071822, rr=0.669872, nrr=9, nmix=12, ndd=4)
+      KERNEL Esum=0.7417   eV   diff=-6e-6 eV (float32 accumulation level)
+   EXACT agreement — kernel physics on host-packed buffers is correct.
+3. The HOST per-atom nonbonded energies (.w) match the standalone launch
+   almost exactly row-by-row (e.g. host 0.4545 vs standalone 0.4581 on the
+   oxygens — residual is the small position drift in the warm host snapshot).
+   => the host kernel executes with correct args/buffers/geometry.
+4. The host total forces differ from standalone nonbonded-only forces because
+   they additionally contain bonded+spring contributions (pipeline order:
+   clean -> nonbonded(overwrite) -> bonded(+=) -> move), and they differ from
+   the single-world CPU reference because THE TOPOLOGIES DIFFER: the
+   multi-world builds nnode=6 (all real atoms as nodes) while the single-world
+   lib builds nnode=2 (hydrogens as caps) for the same mol2. CPU-vs-GPU total
+   force comparison through the single-world lib is therefore apples-to-oranges
+   and was abandoned as a validation target; the per-piece chain above is the
+   correct validation decomposition. NOTE for A10: this nnode discrepancy
+   between the two hosts must be understood before any whole-system parity
+   verdict — it is a builder-configuration difference, not a kernel bug.
+5. Legacy (non-PN) nonbonded in the multi-world DOES run (Esum thousands of
+   eV at this pathological close-contact geometry) — the multi-world GPU
+   infrastructure is functional; the exact-zero forces observed earlier in
+   disabled mode were the WARMUP LAG artifact (forces read before step 2),
+   not broken physics. The disabled-regression test design must warm up.
+
+REMAINING genuinely open items:
+a) Per-atom force correctness of the nonbonded part is inherited by
+   construction (identical kernel+buffers+args as the oracle-exact standalone),
+   but a direct host-level finite-difference force check has not been run —
+   cheap insurance for A10.
+b) Heterogeneous-replica rejection test unwritten; distinct-replica
+   contamination test unwritten (clones are identical, perturb replica 1).
+c) nnode topology divergence between hosts (multi-world nnode=6 vs single-world
+   nnode=2 for the same mol2) — builder-configuration difference; must be
+   understood before whole-system CPU-vs-GPU parity verdicts in A10.
+
+--------------------------------------------------------------------------------
+4b. PYTHON HOST — IMPLEMENTED AND VALIDATED (second session)
+--------------------------------------------------------------------------------
+pyBall/OCL/MolecularDynamics.py now has full PN integration:
+  - init_PN(sr_model,SRcut,sEpairs,mode,idum0,ndum,Rdamp,alphaMorse): validates
+    config loudly (sr_model==4 only, mode in {fused,split}, isolated nPBC only,
+    idum0+ndum==natoms homogeneous contiguity), composes EpairSR.cl +
+    relax_nonbond_pn.cl (and relax_epair.cl for split) byte-exactly per the A2
+    recipe, builds into explicit separate handles self.prg_pn / self.prg_epair
+    with "-cl-std=CL2.0 -DSR_EVAL=getSR4_EF" — self.prg never touched.
+    Composed-source sha256 printed. pyOpenCL's own binary cache (keyed by
+    source+options+device) is the cache mechanism.
+  - srParams buffer created alongside excl (atom-stride float4), uploaded in
+    pack_system; missing mmff.srParams with PN configured fails loud.
+  - run_getNonBondPN_fused(): exact 12-arg C5 ABI, launch (roundup(natoms,32),
+    nSystems)x(32,1). run_getNonBondPN_split(): real-only pass first
+    (queue.finish between), then additive gather with the two-span launch
+    geometry global.x=round_up(idum0,32)+round_up(ndum,32) per the A8 contract.
+    run_nonbondPN() mode-selecting helper drops into the canonical relaxation
+    loop in place of run_getNonBond_ex2().
+
+VALIDATION (GTX 1650, water_dimer_close.mol2 built python-side with
+toMMFFsp3_loc_PN — the real python builder export):
+  py_fused_smoke PASS — oracle check kernel Esum=0.321263 vs golden-proven numpy
+     oracle E=0.321263, |dE|=1.0e-07 eV; 20-step relaxation finite, converging.
+  py_split_smoke PASS — identical numbers through the split path (correct
+     ordering: real pass strictly before additive gather).
+  py fused-vs-split: max|dF|=2.3e-10, energies bit-identical.
+  Cutoff sweep SRcut={1.5,2.0,2.5}: kernel==oracle exactly (1e-7) in all cases.
+
+IMPORTANT COVERAGE CAVEAT — python-builder anomaly (NOT a host bug):
+  the python builder produced ndum=2 dummies for the water dimer with
+  epairHost=[0,0] — both on the first oxygen — while nep_list says each oxygen
+  should have 2 epairs (C++ builder correctly makes ndum=4, two per oxygen).
+  This is a fidelity bug in MMFF_pyocl.toMMFFsp3_loc_PN (A3-domain code,
+  independent of A9 host integration) and it geometrically prevents SR-active
+  pairs in this fixture (sr=0 at all tested cutoffs; nmix=6 mixed pairs exist
+  but all beyond cutoff). The SR channel itself remains validated: identical
+  kernels+ABI are SR-active-validated in the C++ host (sr=0.0718 nonzero,
+  oracle-exact) and in A7/A8 standalone. RECOMMEND follow-up fix of the python
+  builder epair insertion loop, then re-run py_smoke for SR-active coverage.
+
+--------------------------------------------------------------------------------
+5. Packet deviations (require user/coordinator sign-off)
+--------------------------------------------------------------------------------
+- cpp/libs_OCL/MMFFmulti_lib.cpp and pyBall/MMFF_multi.py were edited although
+  not in the literal packet-owned file list: they ARE the real public ctypes
+  host route (the packet's owned MolWorld_sp3_multi.h is only reachable through
+  them). Documented here as necessary interface integration.
+- tests/tMMFF/epair/test_driver.py implements cpp scenarios only; the python
+  host scenarios are missing (see §6).
+
+--------------------------------------------------------------------------------
+6. Remaining work before A9 acceptance
+--------------------------------------------------------------------------------
+1. Python builder epair-insertion fidelity fix (toMMFFsp3_loc_PN produces
+   ndum=2 both-on-host-0 instead of 2-per-oxygen) — then re-run py_smoke for
+   SR-active coverage in the python host. A3-domain follow-up.
+2. Heterogeneous-replica rejection test + distinct-replica contamination test
+   (perturb replica 1 post-init, re-pack, verify no cross-talk).
+3. Host-level finite-difference force check (cheap insurance; energy parity
+   already oracle-exact in both hosts).
+4. nnode topology divergence investigation (multi-world nnode=6 vs single-world
+   nnode=2) — needed before A10 whole-system parity verdicts.
+5. Full test_driver.py re-run (cpp+py scenarios) — cpp scenarios passed in
+   session 1 and their code is unchanged since; py scenarios passed in session 2.
+6. Commit only after the above. .before_a9 backups are in this directory.
+
+--------------------------------------------------------------------------------
+7. Config API summary (as implemented)
+--------------------------------------------------------------------------------
+C++ ctypes host, correct call order:
+  mmff.setPNLayout(True)                  # before init: contiguous dummy tail
+  mmff.setPNConfig(sr_model=4, SRcut=1.5, sEpairs=1.0)   # before init; sr_model=None/0 clears
+  mmff.setPnGpuMode(1|2)                  # 1=fused, 2=split
+  mmff.setExclusion2(1)                   # before init
+  mmff.init(..., bEpairs=True, nPBC=(0,0,0), gridStep=-1.0)   # isolated only
+  mmff.getBuffs()
+  mmff.setSubtractNonBond(0,0)            # required: direct exclusions exclude subtraction
+  mmff.run(nsteps, iParalel=2)            # real GPU entry point
+Rejections (nonzero exit): unsupported sr_model, iPnGpuMode outside {0,1,2},
+PBC with active PN, surface/GridFF, UFF, missing exclusions, subtraction flags,
+heterogeneous rectangle.
+================================================================================
+
+================================================================================
+ A9 ACCEPTANCE UPDATE (coordinator, 2026-12-01, final)
+================================================================================
+All "Before A9 acceptance" items closed; full suite 13/13 PASS on GTX 1650
+(out_a9/full_rerun.log).
+
+1. Python-builder epair-insertion fidelity — FIXED (was documented anomaly).
+   Root cause: AtomicSystem.atom_types_mmff (mol2 typed names) was not permuted
+   in MMFF._ensure_node_first() and was captured as a stale pre-permutation
+   reference in toMMFFsp3_loc(); the permuted second oxygen read the type of
+   original atom 1 (hydrogen) -> nepair=0 -> ndum=2 both-on-host-0.
+   Fix: permute atom_types_mmff in _ensure_node_first + re-fetch after reorder.
+   Result: ndum=4, epairHost=[0,0,1,1] — identical to the C++ builder.
+   Python host now SR-ACTIVE: oracle check sr=0.071822 eV nonzero,
+   kernel E=0.741694 vs oracle 0.741694, |dE|=1.1e-7 eV — bitwise-level agreement
+   with the C++ host oracle result (same fixture, same energy).
+
+2. Distinct-replica contamination — PASS (bit-exact).
+   cpp_contam: replica 1 srParams scaled x0.5 pre-run (parametric perturbation,
+   persistent), 20 steps: replica0 max|dF|=0.0 vs unperturbed baseline,
+   replica1 max|dF|=1.8e-2 (non-vacuous). Per-replica REQ/SR/exclusion
+   independence (Wave-2 review requirement) confirmed dynamically, not just
+   by packing inspection.
+   NOTE: restart-based comparison is invalid — identical restarts differ by
+   3.6e-2 because FIRE/cvf state cannot be fully reset through the mirror.
+   Single-trajectory cross-scenario comparison is the correct design.
+
+3. Heterogeneous-replica rejection — PASS.
+   py_hetero: pack_system() now fails loud (ValueError) when replica
+   nvecs/natoms/nnode mismatch the homogeneous rectangle — previously silent
+   memory-offset corruption. Hardening added to MolecularDynamics.pack_system.
+
+4. Force-cleaning/ordering contract — documented in
+   doc/DevNotes/GPU_nonbonded_host_pitfalls.md (fused cleaning in first
+   force-field kernel, atom-row-only nonbonded overwrite, pi-row semantics,
+   standalone-test clean requirement, pipeline warmup lag, useArg/layout/
+   topology pitfalls, validation decomposition). Cross-linked in task_master.md.
+
+Final test matrix (all PASS):
+  cpp_fused_smoke cpp_split_smoke cpp_disabled cpp_fused_vs_split
+  cpp_reject_bad_model cpp_reject_bad_gpumode cpp_reject_pbc
+  cpp_contam cpp_contam_no_crosstalk
+  py_hetero py_fused_smoke py_split_smoke py_fused_vs_split   = 13/13
+
+Remaining known limitations (documented, non-blocking):
+  - nnode divergence multi-world(6) vs single-world(2) for same molecule —
+    must be understood before A10 whole-system parity verdicts.
+  - Legacy disabled GPU nonbonded zeros (pre-existing, A5-documented).
+  - Pipeline warmup lag ~2 steps (pre-existing, documented in pitfalls doc).

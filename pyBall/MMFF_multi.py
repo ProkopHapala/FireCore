@@ -268,6 +268,11 @@ def getBuffs( NEIGH_MAX=4 ):
     gpu_ilvecs    = getfBuff ( "gpu_ilvecs",    (nSys,3,4)    )
     #gpu_pbcshifts = getfBuff ( "gpu_pbcshifts", (nSys,npi,4)    )
 
+    # --- PN (epair/short-range) buffers
+    global gpu_srParams, gpu_excl
+    gpu_srParams  = getfBuff ( "gpu_srParams",  (nSys,natoms,4)  )
+    gpu_excl      = getIBuff ( "gpu_excl",      (nSys,natoms,16) )
+
 
 
 def getBuffs_UFF( NEIGH_MAX=4 ):
@@ -431,6 +436,32 @@ lib.setVerbosity.argtypes  = [c_int, c_int]
 lib.setVerbosity.restype   =  None
 def setVerbosity( verbosity=1, idebug=0 ):
     return lib.setVerbosity( verbosity, idebug )
+
+# ---- PN (epair/short-range) configuration — must be called BEFORE init() (layout and D4 charge handling decided at build time)
+lib.setPNLayout.argtypes = [c_bool]
+lib.setPNLayout.restype  = None
+def setPNLayout(b=True):
+    return lib.setPNLayout(b)
+
+lib.setPNConfig.argtypes = [c_int, c_double, c_double]
+lib.setPNConfig.restype  = None
+def setPNConfig(sr_model=4, SRcut=1.5, sEpairs=1.0):
+    return lib.setPNConfig(sr_model, SRcut, sEpairs)
+
+lib.setPnGpuMode.argtypes = [c_int]
+lib.setPnGpuMode.restype  = None
+def setPnGpuMode(mode=1):
+    return lib.setPnGpuMode(mode)
+
+lib.setExclusion2.argtypes = [c_int]
+lib.setExclusion2.restype  = None
+def setExclusion2(i=1):
+    return lib.setExclusion2(i)
+
+lib.setSubtractNonBond.argtypes = [c_int, c_int]
+lib.setSubtractNonBond.restype  = None
+def setSubtractNonBond(bond=0, ang=0):
+    return lib.setSubtractNonBond(bond, ang)
 
 #  void init( char* xyz_name, char* surf_name, char* smile_name, bool bMMFF=false, int* nPBC, double gridStep, char* sAtomTypes, char* sBondTypes, char* sAngleTypes ){
 lib.init.argtypes  = [ c_int, c_char_p, c_char_p, c_char_p, c_bool, c_bool, c_bool, c_bool, c_bool, c_bool, c_bool, array1i, c_double, c_char_p, c_char_p, c_char_p, c_char_p, c_char_p] 
