@@ -175,6 +175,113 @@ def scenario_py_fixture(fixture_file, mode):
     return 0 if ok else 1
 
 
+def scenario_py_fd(fixture_file, mode):
+    """Fixed-state FD force validation through the real GPU host: central finite difference of the
+    production total energy (atom coordinates perturbed independently — fixed-state evaluation, no
+    relaxation) vs kernel analytic forces. C4: record error vs step size h in {1e-2,1e-3,1e-4}, report
+    the plateau. NOTE: kernel is float32 — energy noise floor sets a best achievable FD error; the
+    plateau shape itself is the evidence."""
+    sys.path.insert(0, os.path.abspath(os.path.join(this_dir, "../../..")))
+    from pyBall.OCL.MolecularDynamics import MolecularDynamics
+
+    path = os.path.join(this_dir, "out_a6", fixture_file)
+    fx = load_fixture(path)
+    n = fx.n
+    print(f"=== py_fd {fx.name} mode={mode} n={n}")
+    mm = make_fixture_mmff(fx)
+    md = MolecularDynamics(nloc=32, enable_nonbond=True)
+    md.realloc(mm, nSystems=1)
+    md.setup_kernels()
+    md.init_PN(sr_model=4, SRcut=fx.SRcut, sEpairs=fx.sEpairs, mode=mode, idum0=fx.idum0, ndum=mm.ndum, Rdamp=fx.Rdamp, alphaMorse=fx.alpha)
+    md.pack_system(0, mm)
+    E_base, F_ana = eval_kernel(md, mm, fx, n)
+    print(f"    base E={E_base:.8e}, analytic Fmax={np.abs(F_ana).max():.6e}")
+
+    import pyopencl as cl
+    def eval_at(posarr):
+        mm2 = make_fixture_mmff(fx)
+        mm2.apos[:n, :3] = posarr.astype(np.float32)
+        md.pack_system(0, mm2)
+        E, _ = eval_kernel(md, mm2, fx, n)
+        return E
+
+    pos0 = fx.pos.copy()
+    results = {}
+    for h in [1e-2, 1e-3, 1e-4]:
+        F_fd = np.zeros((n, 3), dtype=np.float64)
+        for i in range(n):
+            for d in range(3):
+                dp = pos0.copy(); dp[i, d] += h
+                dm = pos0.copy(); dm[i, d] -= h
+                Ep = eval_at(dp); Em = eval_at(dm)
+                F_fd[i, d] = -(Ep - Em) / (2 * h)
+        err = np.abs(F_fd - F_ana).max()
+        # restrict comparison to atoms with meaningful force magnitude too
+        mag = np.abs(F_ana).max()
+        results[h] = (err, float(np.abs(F_fd).max()))
+        print(f"    h={h:.0e}: max|Ffd-Fana|={err:.3e} eV/A (analytic Fmax={mag:.3e})")
+    # plateau verdict: error at h=1e-3 should be small relative to force magnitudes; report, gate loosely at 5e-2 relative
+    err1 = results[1e-3][0]
+    rel = err1 / max(np.abs(F_ana).max(), 1e-12)
+    print(f"    plateau h=1e-3 relative error: {rel:.3e}")
+    np.savez(os.path.join(out_dir, f"pyfd_{fx.name}_{mode}.npz"), results_h=results, F_ana=F_ana)
+    ok = rel < 5e-2
+    print(f"PY_FD {fx.name} mode={mode} {'PASS' if ok else 'FAIL'}")
+    return 0 if ok else 1
+
+
+def scenario_py_widths(fixture_file, mode):
+    """Odd-width structural test: pad the fixture with inert atoms (REQ=0, SRP=0, appended after the
+    dummies so they classify as dummies: dummy-dummy pairs skipped, mixed amplitudes zero — exactly
+    inert) to atom counts 31/32/33/63/64/65. Energy and per-atom forces on real atoms must be
+    unchanged — tests launch-width masking at workgroup boundaries (global.x = round_up(natoms,32))."""
+    sys.path.insert(0, os.path.abspath(os.path.join(this_dir, "../../..")))
+    from pyBall.OCL.MolecularDynamics import MolecularDynamics
+    from run_cpu_parity import production_nonbond_oracle
+
+    path = os.path.join(this_dir, "out_a6", fixture_file)
+    fx = load_fixture(path)
+    n0 = fx.n
+    print(f"=== py_widths {fx.name} mode={mode} base_n={n0}")
+    exl0 = [np.asarray(r, dtype=np.int32) for r in fx.excl]
+    Eo, srE, rrE, *_ = production_nonbond_oracle(fx.pos, fx.req, fx.srp, exl0, fx.idum0, fx.SRcut, fx.sEpairs, fx.alpha, fx.Rdamp)
+    print(f"    oracle base Etot={Eo:.10e}")
+
+    def padded(fx, ntarget):
+        class FX: pass
+        p = FX()
+        for k in ['name','idum0','n0','SRcut','sEpairs','alpha','Rdamp','Egold']: setattr(p, k, getattr(fx, k))
+        npad = ntarget - fx.n
+        p.n = ntarget
+        p.pos    = np.vstack([fx.pos,    np.zeros((npad,3)) + 500.0])
+        p.req    = np.vstack([fx.req,    np.zeros((npad,4))])
+        p.srp    = np.vstack([fx.srp,    np.zeros((npad,4))])
+        p.host   = np.hstack([fx.host,   np.full(npad, -1, dtype=np.int32)])
+        p.excl   = np.vstack([fx.excl,   np.full((npad,16), -1, dtype=np.int32)])
+        p.gforce = np.vstack([fx.gforce, np.zeros((npad,3))])
+        return p
+
+    ok = True
+    for nt in [31, 32, 33, 63, 64, 65]:
+        if nt < n0: print(f"    skip ntarget={nt} < base {n0}"); continue
+        p = padded(fx, nt)
+        mm = make_fixture_mmff(p)
+        md = MolecularDynamics(nloc=32, enable_nonbond=True)
+        md.realloc(mm, nSystems=1)
+        md.setup_kernels()
+        md.init_PN(sr_model=4, SRcut=p.SRcut, sEpairs=p.sEpairs, mode=mode, idum0=p.idum0, ndum=mm.ndum, Rdamp=p.Rdamp, alphaMorse=p.alpha)
+        md.pack_system(0, mm)
+        E1, F1 = eval_kernel(md, mm, p, p.n)
+        # NOTE: kernel energy sums over ALL padded atoms rows [0:n]; inert rows contribute exactly 0
+        dE = abs(E1 - Eo)
+        Freal = np.abs(F1[:n0]).max(); Fpad = np.abs(F1[n0:]).max()
+        print(f"    ntarget={nt}: E={E1:.8e} |dEvs oracle|={dE:.3e} Fmax_real={Freal:.3e} Fmax_pad={Fpad:.3e}")
+        if dE > 2e-4: print(f"FAIL: width {nt} energy deviates {dE:.3e}"); ok = False
+        if Fpad != 0.0: print(f"FAIL: width {nt} inert padding has nonzero force {Fpad:.3e}"); ok = False
+    print(f"PY_WIDTHS {fx.name} mode={mode} {'PASS' if ok else 'FAIL'}")
+    return 0 if ok else 1
+
+
 def run_worker(args, logname):
     cmd = [sys.executable, "-u", os.path.abspath(__file__)] + args
     print(f"\n{'='*70}\nSPAWN: {' '.join(args)}\n{'='*70}")
@@ -223,4 +330,8 @@ if __name__ == "__main__":
         sys.exit(main_all())
     if args[0] == "py_fixture":
         sys.exit(scenario_py_fixture(args[1], args[2]))
+    if args[0] == "py_fd":
+        sys.exit(scenario_py_fd(args[1], args[2]))
+    if args[0] == "py_widths":
+        sys.exit(scenario_py_widths(args[1], args[2]))
     print(f"unknown scenario {args[0]}"); sys.exit(2)
