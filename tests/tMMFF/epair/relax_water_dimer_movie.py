@@ -93,10 +93,12 @@ def main(nsteps=400, frame_every=5, mode='split'):
     ndum = int(mm.ndum); idum0 = int(mm.idum0)
     species = []
     for ia in range(natoms):
-        if ia >= idum0: species.append('X')
+        if ia >= idum0:
+            host = int(mm.epairHost[ia - idum0])
+            species.append('He' if enames[int(mm.atom2orig[host])] == 'H' else 'X')   # sigma holes (H-hosted) as He so viewers color them differently from lone pairs (X)
         else:           species.append(enames[int(mm.atom2orig[ia])])
-    nX = sum(1 for s in species if s == 'X')
-    print(f"species line: {' '.join(species)}  (dummies X={nX})", flush=True)
+    nX = sum(1 for s in species if s == 'X'); nHe = sum(1 for s in species if s == 'He')
+    print(f"species line: {' '.join(species)}  (lone pairs X={nX}, sigma holes He={nHe})", flush=True)
 
     # inject Paolo's fitted SR parameters from the email table — types now keyed exactly via atom2orig
     realH, ep = load_paolo_params()
