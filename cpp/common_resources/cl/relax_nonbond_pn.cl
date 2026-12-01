@@ -109,7 +109,10 @@ inline float4 getRealRealD5_pn( float3 dp, float4 REQ, float4 GFFParams ){
                     for(int iz=0; iz<nzim; iz++){ \
                         for(int iy=0; iy<nyim; iy++){ \
                             for(int ix=0; ix<nxim; ix++){ \
-                                const int jac = (ipbc<<24)|ja; \
+                                const int jac = ((ipbc+1)<<24)|ja; \
+                                while((jex!=-1) && ((jex&0xFFFFFF)==ja) && (jex<jac)){ \
+                                    if(iex<iex_end){ iex++; jex=excl[iex]; }else{ jex=-1; break; } \
+                                } \
                                 if((jex!=jac) && !((ja==iG) && (ipbc==ipbc0))){ \
                                     float4 fij = PAIR_EVAL( dp, REQK, GFFParams ); \
                                     fij.w *= energyScale; \
@@ -268,7 +271,10 @@ __kernel void getNonBondPN_ex2(
                     for(int iz=0; iz<nzim; iz++){
                         for(int iy=0; iy<nyim; iy++){
                             for(int ix=0; ix<nxim; ix++){
-                                const int jac = (ipbc<<24)|ja;
+                                const int jac = ((ipbc+1)<<24)|ja;
+                                while((jex!=-1) && ((jex&0xFFFFFF)==ja) && (jex<jac)){
+                                    if(iex<iex_end){ iex++; jex=excl[iex]; }else{ jex=-1; break; }
+                                }
                                 if((jex!=jac) && !((ja==iG) && (ipbc==ipbc0))){
                                     fe += evalPNPairImage_pn( dp, REQj, REQKi, srDest, bDestDummy, bSrcDummy, srParams, jaa, GFFParams, iSRcut2, sEpairs );
                                 }

@@ -117,3 +117,56 @@ compare energies/forces bitwise-tolerance against kernels. Test matrix per packe
 Owner note: coordinator self-assigns kernel+host+oracle files per the follow-up approval.
 Kernels are no longer read-only for this workstream but nPBC=0 bitwise regression (W7) is the
 hard gate for any shared-machinery edit.
+
+## 5. VALIDATION RESULTS (2026-12-01, GTX 1650 + CPU float64) — all items PASS
+
+Implementation completed per worklist W1–W7 plus discoveries made during validation:
+
+### Deviations/additions beyond the original worklist
+1. **+1 key encoding** (design change forced by discovery): exclusion keys are
+   `((ipbc+1)<<24)|atom`, NOT `(ipbc<<24)|atom`. The corner image T=(-nx,-ny,-nz) has traversal
+   index 0, so plain encoding makes its key numerically identical to a bare atom id — the host
+   plain-key upgrade destroyed corner-image keys (found by the multi_image test: kernel excluded
+   self-image but not corner image). The +1 offset makes every image key nonzero in its high byte,
+   unambiguously distinguishable from plain ids. Kernel, both hosts, and oracle share this encoding.
+2. **Merge-walk exclusion cursor**: acceptance item "preserve multiple valid image keys for one
+   partner" required advancing the cursor inside the image loop (keys sorted atom-major/image-minor,
+   ipbc monotonic) — implemented in all three kernel traversal sites.
+3. **Oracle accounting**: directed enumeration (full forces, half energies, no reactions) — exactly
+   the kernel's accounting. Canonical single-counting was proven inconsistent for forces: cross-image
+   mirror pairs are DISTINCT physical interactions (not the same pair twice), and self-image
+   displacements are position-independent lattice constants (zero logical force). Oracle FD
+   self-consistency 8e-10.
+4. **CPU evaluator** evalPNNonBond_ex2_atom generalized to the same image traversal — nPBC=(0,0,0)
+   reduces exactly to legacy behavior (A6 non-PBC regression PASS).
+
+### Test matrix results (tests/tMMFF/epair/test_pbc_oracle.py, artifacts out_a12/)
+| test | result | evidence |
+|---|---|---|
+| oracle selftest (wrap equivalence, net force) | PASS | wrap 4e-13, Fnet 6e-14 (neutral exact tests) |
+| kernel_pbc fused nPBC=(1,1,1) water-dimer 12A cell | PASS | \|dE\|=5.2e-6, max\|dF\|=3.3e-6 vs oracle |
+| kernel_pbc split nPBC=(1,1,1) | PASS | identical to fused |
+| kernel_pbc fused nPBC=(2,1,0) asymmetric extents | PASS | \|dE\|=3.0e-6, max\|dF\|=4.3e-6 |
+| triclinic cell (tilted b,c) | PASS | \|dE\|=4.1e-7, max\|dF\|=3.4e-6 |
+| translate (+a,+b,-c,+a+b-c lattice shifts, neutral) | PASS | two bit-identical, two at 2.4e-6 (float32 rounding) |
+| excl_image cross-boundary bond reciprocity | PASS | exclusion suppresses 8.0 eV -> ~0; kernel=oracle 1.3e-13 |
+| multi_image (two in-range images of one pair, both keys) | PASS | progression 5.48/1.67/-0.078 monotonic; both-images 9.3e-10 |
+| CPU_PBC_PARITY (production CPU evaluator vs oracle) | PASS | \|dE\|=1.7e-9, max\|dF\|=3.5e-9 — float64 exact |
+| W7 regression: A10 fixture suite nPBC=0 | PASS | 15/15 unchanged after all kernel edits |
+| CPU non-PBC regression (run_cpu_parity) | PASS | all fixtures + pairmask + D5 checks |
+
+CPU/OpenCL parity under PBC is established transitively through the shared oracle:
+CPU float64 matches oracle at 1e-9, OpenCL matches oracle at float32 noise level (3-5e-6).
+
+### Remaining documented limitations (out of follow-up scope)
+- No topology builder composes boundary-crossing 1-3 keys automatically yet: neighCell
+  nearest-image info exists (makeNeighCells), but _make_excl_pn uses plain keys; the host
+  pack-time upgrade maps them to self-image keys, correct for intra-cell molecular topology.
+  Covalent crystals/boundary-crossing chains need composed keys — mechanics validated by
+  multi_image/excl_image with synthetic keys; builder composition is future work.
+- Signed-key headroom: +1-encoded image indices up to 127 safe for signed int32 compare
+  (extents up to ~(5,5,5)-ish); larger extents need encoding redesign.
+- Electrostatics: lattice-sum truncation for charged systems is window-dependent
+  (conditionally convergent); production convention per design doc — exact neutrality and
+  finite truncation; wrap/translation exactness tests must use neutral systems.
+- addEpairPN_direct_ex2 (diagnostic kernel) still rejects PBC with NaN evidence — intentional.

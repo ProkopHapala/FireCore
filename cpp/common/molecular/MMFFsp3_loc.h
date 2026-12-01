@@ -1090,31 +1090,53 @@ double evalPNNonBond_ex2_atom( int ia ){
     const int* exclRow=excl+ia*EXCL_MAX;
     Vec3d fi=Vec3dZero;
     double E=0.0;
+    // PBC image traversal mirroring the OpenCL kernels: x-inner/y-mid/z-outer enumeration over
+    // symmetric extents [-nPBC,+nPBC] per dimension; nPBC=(0,0,0) reduces to the single self-image
+    // (non-PBC behavior). Exclusion keys are +1-encoded image keys ((idx+1)<<24)|atom; plain entries
+    // (high bits zero) mean the self-image exclusion — same semantics the GPU host pack-time transform produces.
+    const int nxim = 2*nPBC.x+1;
+    const int nyim = 2*nPBC.y+1;
+    const int nzim = 2*nPBC.z+1;
+    const int ipbc0 = nPBC.x + nxim*( nPBC.y + nyim*nPBC.z );  // zero-shift traversal index
     for(int ja=0; ja<natoms; ja++){
-        if(ja==ia) continue;
-        bool bskip=false;
-        for(int k=0; k<EXCL_MAX; k++){
-            const int jx=exclRow[k];
-            if(jx<0 || jx>ja) break;
-            if(jx==ja){ bskip=true; break; }
-        }
-        if(bskip) continue;
         const bool jdum=(ja>=idum0);
         if(idum && jdum) continue;
-        Vec3d fij=Vec3dZero;
-        const Vec3d dp=apos[ja]-pi;
-        if(idum != jdum){
-            const int ie=idum?ia:ja;
-            const int ir=idum?ja:ia;
-            const Quat4d sre=srParams[ie];
-            const double rw=srParams[ir].z;
-            const double A=sEpairs*sre.x*rw;
-            const double B=sEpairs*sre.y*rw;
-            E += getSR4_EF( dp, fij, A, B, SRcut );
-        }else{
-            E += getMorseQ_PN( dp, fij, REQi, REQs[ja], alphaMorse, R2damp );
+        // decode this row's exclusions for atom ja into a per-image mask (indexed by traversal idx)
+        bool exclimg[512]; for(int q=0;q<512;q++) exclimg[q]=false;
+        bool bPlainSelf = false;
+        for(int k=0; k<EXCL_MAX; k++){
+            const int jx=exclRow[k];
+            if(jx<0) break;
+            const int jax = jx & 0xFFFFFF;
+            if(jax!=ja) continue;
+            const int imgbits = (int)(((unsigned int)jx)>>24);
+            if(imgbits==0){ bPlainSelf=true; }      // plain atom id -> self-image exclusion
+            else{ const int idx=imgbits-1; if(idx<512) exclimg[idx]=true; }
         }
-        fi.add(fij);
+        for(int iz=-nPBC.z; iz<=nPBC.z; iz++){
+            for(int iy=-nPBC.y; iy<=nPBC.y; iy++){
+                for(int ix=-nPBC.x; ix<=nPBC.x; ix++){
+                    const int ipbc = (ix+nPBC.x) + nxim*( (iy+nPBC.y) + nyim*(iz+nPBC.z) );
+                    if( (ja==ia) && (ipbc==ipbc0) ) continue;   // self-interaction skip (only the zero-shift image)
+                    const bool bexcl = exclimg[ipbc<512?ipbc:0] || ( bPlainSelf && (ipbc==ipbc0) );
+                    if( bexcl ) continue;
+                    Vec3d fij=Vec3dZero;
+                    const Vec3d dp = apos[ja] + lvec.a*ix + lvec.b*iy + lvec.c*iz - pi;
+                    if(idum != jdum){
+                        const int ie=idum?ia:ja;
+                        const int ir=idum?ja:ia;
+                        const Quat4d sre=srParams[ie];
+                        const double rw=srParams[ir].z;
+                        const double A=sEpairs*sre.x*rw;
+                        const double B=sEpairs*sre.y*rw;
+                        E += getSR4_EF( dp, fij, A, B, SRcut );
+                    }else{
+                        E += getMorseQ_PN( dp, fij, REQi, REQs[ja], alphaMorse, R2damp );
+                    }
+                    fi.add(fij);
+                }
+            }
+        }
     }
     fapos[ia].add(fi);
     return E*0.5;

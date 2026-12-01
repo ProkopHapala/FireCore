@@ -127,7 +127,10 @@ __kernel void addEpairPN_ex2(
                         for(int iz=0; iz<nzim; iz++){
                             for(int iy=0; iy<nyim; iy++){
                                 for(int ix=0; ix<nxim; ix++){
-                                    const int jac = (ipbc<<24)|ja;
+                                    const int jac = ((ipbc+1)<<24)|ja;
+                                    while((jex!=-1) && ((jex&0xFFFFFF)==ja) && (jex<jac)){
+                                        if(iex<iex_end){ iex++; jex=excl[iex]; }else{ jex=-1; break; }
+                                    }
                                     if(jex!=jac){
                                         float4 fij  = SR_EVAL( dp, A, B, iSRcut2 );
                                         fij.w      *= 0.5f;  // half per directed visit; force lanes remain full endpoint contributions

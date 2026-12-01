@@ -24,8 +24,11 @@ COULOMB_CONST = 14.399644730092272  # eV*A/e^2
 
 
 def image_key(T, nPBC):
+    """Image-key index for the exclusion encoding ((key<<24)|atom). Returns the traversal index +1:
+    the +1 offset matches the kernel jac=((ipbc+1)<<24)|ja encoding and avoids collision between the
+    corner image (traversal index 0) and bare atom ids."""
     nx, ny, nz = nPBC
-    return (T[0] + nx) + (2 * nx + 1) * ((T[1] + ny) + (2 * ny + 1) * (T[2] + nz))
+    return 1 + (T[0] + nx) + (2 * nx + 1) * ((T[1] + ny) + (2 * ny + 1) * (T[2] + nz))
 
 
 def image_list(nPBC):
@@ -226,9 +229,8 @@ def make_pbc_carrier(fx, pos, lvec, nPBC, excl_rows):
 
 
 def keys_image_aware(excl_plain, nPBC):
-    """Replicates the host pack-time transform: plain atom keys -> self-image-aware keys."""
-    nx, ny, nz = nPBC
-    ipbc0 = nx + (2 * nx + 1) * (ny + (2 * ny + 1) * nz)
+    """Replicates the host pack-time transform: plain atom keys -> self-image-aware keys (+1-encoded)."""
+    key0 = image_key((0, 0, 0), nPBC)  # zero-shift image key, +1-encoded
     out = {}
     rows = np.asarray(excl_plain, dtype=np.int32)
     for i in range(rows.shape[0]):
@@ -236,24 +238,23 @@ def keys_image_aware(excl_plain, nPBC):
         for v in rows[i]:
             if v == -1:
                 continue
-            s.add((ipbc0 << 24) | int(v))
+            s.add((key0 << 24) | int(v))
         if s:
             out[i] = s
     return out
 
 
-def scenario_kernel_pbc(mode):
+def scenario_kernel_pbc(mode, nPBC=(1, 1, 1), L=12.0):
     """Water-dimer fixture in a periodic cubic cell through the real python host vs explicit-image oracle.
-    Validates: total energy + per-atom forces, fused or split, nPBC=(1,1,1)."""
+    Validates: total energy + per-atom forces, fused or split, configurable extents."""
     sys.path.insert(0, os.path.abspath(os.path.join(this_dir, "../../..")))
     import pyopencl as cl
     from pyBall.OCL.MolecularDynamics import MolecularDynamics
 
     fx = load_fixture(os.path.join(this_dir, "out_a6", "fixture_F1_water_dimer.dat"))
     n = fx.n
-    L = 12.0
     lvec = np.array([[L, 0, 0], [0, L, 0], [0, 0, L]], dtype=np.float64)
-    nPBC = (1, 1, 1)
+    nPBC = tuple(int(v) for v in nPBC)
     # center the molecule in the cell (positions span ~4A)
     pos = fx.pos - fx.pos.min(axis=0) + 4.0
     print(f"=== kernel_pbc mode={mode} n={n} idum0={fx.idum0} cell={L}A nPBC={nPBC}")
@@ -283,8 +284,165 @@ def scenario_kernel_pbc(mode):
     ok = True
     if dE > 2e-4: print(f"FAIL: energy mismatch {dE:.3e}"); ok = False
     if dF > 5e-3: print(f"FAIL: force mismatch {dF:.3e}"); ok = False
-    np.savez(os.path.join(out_dir, f"pbc_kernel_{mode}.npz"), Ek=Ek, Eo=Eo, Fk=Fk, Fo=Fo, pos=pos, dE=dE, dF=dF)
-    print(f"KERNEL_PBC mode={mode} {'PASS' if ok else 'FAIL'}")
+    np.savez(os.path.join(out_dir, f"pbc_kernel_{mode}_{nPBC[0]}{nPBC[1]}{nPBC[2]}.npz"), Ek=Ek, Eo=Eo, Fk=Fk, Fo=Fo, pos=pos, dE=dE, dF=dF)
+    print(f"KERNEL_PBC mode={mode} nPBC={nPBC} {'PASS' if ok else 'FAIL'}")
+    return 0 if ok else 1
+
+
+def scenario_triclinic():
+    """Non-orthogonal lattice: validates the shift0/shift_a/shift_b lattice arithmetic for general cells.
+    Water-dimer fixture in a triclinic cell, oracle shares the same lvec."""
+    sys.path.insert(0, os.path.abspath(os.path.join(this_dir, "../../..")))
+    import pyopencl as cl
+    from pyBall.OCL.MolecularDynamics import MolecularDynamics
+
+    fx = load_fixture(os.path.join(this_dir, "out_a6", "fixture_F1_water_dimer.dat"))
+    n = fx.n
+    # triclinic cell: tilted b and c vectors, large enough that molecule images are noninteracting-ish
+    lvec = np.array([[12.0, 0.0, 0.0],
+                     [2.5, 11.5, 0.0],
+                     [1.0, 3.0, 11.0]], dtype=np.float64)
+    nPBC = (1, 1, 1)
+    pos = fx.pos - fx.pos.min(axis=0) + 4.0
+    print(f"=== triclinic: tilted cell nPBC={nPBC}")
+    excl_oracle = keys_image_aware(fx.excl, nPBC)
+    Eo, Err, Esr, Fo, npairs = oracle_pbc(pos, fx.req, fx.srp, excl_oracle, lvec, nPBC, fx.idum0, fx.SRcut, fx.sEpairs, fx.alpha, fx.Rdamp)
+    print(f"    oracle: Etot={Eo:.10e} rr={Err:.10e} sr={Esr:.10e} npairs={npairs}")
+
+    mm = make_pbc_carrier(fx, pos, lvec, nPBC, fx.excl)
+    md = MolecularDynamics(nloc=32, enable_nonbond=True)
+    md.realloc(mm, nSystems=1)
+    md.setup_kernels()
+    md.init_PN(sr_model=4, SRcut=fx.SRcut, sEpairs=fx.sEpairs, mode='fused', idum0=fx.idum0, ndum=mm.ndum, Rdamp=fx.Rdamp, alphaMorse=fx.alpha)
+    md.pack_system(0, mm)
+    md.run_cleanForceMMFFf4()
+    md.run_nonbondPN()
+    buf = np.empty((int(mm.nvecs), 4), dtype=np.float32)
+    cl.enqueue_copy(md.queue, buf, md.buffer_dict['aforce']); md.queue.finish()
+    Ek = float(buf[:n, 3].sum())
+    Fk = buf[:n, :3].astype(np.float64)
+    dE = abs(Ek - Eo)
+    dF = np.abs(Fk - Fo).max()
+    print(f"    kernel: E={Ek:.10e}  PARITY |dE|={dE:.3e} max|dF|={dF:.3e}")
+    ok = True
+    if dE > 2e-4: print(f"FAIL: energy mismatch {dE:.3e}"); ok = False
+    if dF > 5e-3: print(f"FAIL: force mismatch {dF:.3e}"); ok = False
+    print(f"TRICLINIC {'PASS' if ok else 'FAIL'}")
+    return 0 if ok else 1
+
+
+def scenario_multi_image():
+    """Multiple valid image keys for one partner (acceptance item): tiny cell where the SAME atom pair
+    is within interaction range in TWO different images. Exclusion rows carry both image keys; the
+    kernel merge-walk must suppress both. Also covers the boundary-crossing 1-3 chain composition:
+    exclusions at composed image translations."""
+    sys.path.insert(0, os.path.abspath(os.path.join(this_dir, "../../..")))
+    import pyopencl as cl
+    from pyBall.OCL.MolecularDynamics import MolecularDynamics
+
+    nPBC = (1, 0, 0)  # 1D periodic in x — simplest multi-image case
+    L = 3.0
+    lvec = np.array([[L, 0, 0], [0, 30.0, 0], [0, 0, 30.0]], dtype=np.float64)
+    # atoms at x=1.0 and x=2.4: direct distance 1.4 (T=0), image T=-1 distance |2.4-3-1.0|=1.6 — both in Morse range
+    pos = np.array([[1.0, 15.0, 15.0], [2.4, 15.0, 15.0]])
+    req = np.array([[1.4, 0.2, 0.0, 0.0], [1.4, 0.2, 0.0, 0.0]])  # neutral pure Morse
+    srp = np.zeros((2, 4))
+    n = 2; idum0 = 2
+    fx = type("Fx", (), {})()
+    fx.n = n; fx.idum0 = idum0; fx.req = req; fx.srp = srp
+    fx.SRcut = 1.5; fx.sEpairs = 1.0; fx.alpha = 1.7; fx.Rdamp = 1.0
+
+    k0  = (image_key((0, 0, 0), nPBC) << 24) | 1   # row0: atom1 at self-image
+    km1 = (image_key((-1, 0, 0), nPBC) << 24) | 1  # row0: atom1 at image (-1,0,0)
+    # reciprocal keys for row1: atom0 at self-image and at (+1,0,0)
+    k0r  = (image_key((0, 0, 0), nPBC) << 24) | 0
+    kp1r = (image_key((+1, 0, 0), nPBC) << 24) | 0
+
+    print(f"=== multi_image: L={L} pair in range at two images")
+    ok = True
+    cases = [
+        ("no-exclusion",   np.full((n, 16), -1, dtype=np.int32), {}),
+        ("self-image-only", None, None),  # filled below
+        ("both-images",    None, None),
+    ]
+    rows_self = np.full((n, 16), -1, dtype=np.int32); rows_self[0, 0] = k0;  rows_self[1, 0] = k0r
+    rows_both = np.full((n, 16), -1, dtype=np.int32)
+    # sorted row order required: keys ascending by full value (atom-major then image-minor)
+    rows_both[0, :2] = sorted([k0, km1]); rows_both[1, :2] = sorted([k0r, kp1r])
+    cases[1] = ("self-image-only", rows_self, {0: {k0}, 1: {k0r}})
+    cases[2] = ("both-images", rows_both, {0: {k0, km1}, 1: {k0r, kp1r}})
+
+    Eref = {}
+    for tag, rows_use, excl_or in cases:
+        Eo, _, _, Fo, npairs = oracle_pbc(pos, req, srp, excl_or, lvec, nPBC, idum0, 1.5, 1.0, 1.7, 1.0)
+        mm = make_pbc_carrier(fx, pos, lvec, nPBC, rows_use)
+        md = MolecularDynamics(nloc=32, enable_nonbond=True)
+        md.realloc(mm, nSystems=1)
+        md.setup_kernels()
+        md.init_PN(sr_model=4, SRcut=1.5, sEpairs=1.0, mode='fused', idum0=idum0, ndum=0, Rdamp=1.0, alphaMorse=1.7)
+        md.pack_system(0, mm)
+        md.run_cleanForceMMFFf4()
+        md.run_nonbondPN()
+        buf = np.empty((int(mm.nvecs), 4), dtype=np.float32)
+        cl.enqueue_copy(md.queue, buf, md.buffer_dict['aforce']); md.queue.finish()
+        Ek = float(buf[:n, 3].sum())
+        Fk = buf[:n, :3].astype(np.float64)
+        dE = abs(Ek - Eo); dF = np.abs(Fk - Fo).max()
+        Eref[tag] = Eo
+        print(f"    [{tag}] oracle E={Eo:.8e} kernel E={Ek:.8e} |dE|={dE:.3e} max|dF|={dF:.3e}")
+        if dE > 2e-4: print(f"FAIL[{tag}]: energy mismatch"); ok = False
+        if dF > 5e-3: print(f"FAIL[{tag}]: force mismatch"); ok = False
+    # physics sanity: excluding more images must reduce the interaction magnitude monotonically
+    print(f"    energy progression: none={Eref['no-exclusion']:.4f} self-only={Eref['self-image-only']:.4f} both={Eref['both-images']:.4f}")
+    if not (abs(Eref['both-images']) < abs(Eref['self-image-only']) and abs(Eref['self-image-only']) < abs(Eref['no-exclusion'])):
+        print("FAIL: exclusion progression not monotonic — multi-image keys not effective"); ok = False
+    print(f"MULTI_IMAGE {'PASS' if ok else 'FAIL'}")
+    return 0 if ok else 1
+
+
+def scenario_translate():
+    """Translation equivalence through the kernel: shifting all positions by one lattice vector must
+    leave energy/forces invariant (positions re-wrapped into cell remain identical physics)."""
+    sys.path.insert(0, os.path.abspath(os.path.join(this_dir, "../../..")))
+    import pyopencl as cl
+    from pyBall.OCL.MolecularDynamics import MolecularDynamics
+
+    fx = load_fixture(os.path.join(this_dir, "out_a6", "fixture_F1_water_dimer.dat"))
+    n = fx.n
+    L = 12.0
+    lvec = np.array([[L, 0, 0], [0, L, 0], [0, 0, L]], dtype=np.float64)
+    nPBC = (1, 1, 1)
+    pos0 = fx.pos - fx.pos.min(axis=0) + 4.0
+    # zero charges: exact translation invariance holds only for short-ranged interactions —
+    # Coulomb lattice sums are window-dependent at enumeration edges (design doc electrostatics)
+    fx.req = fx.req.copy(); fx.req[:, 2] = 0.0
+    print(f"=== translate: whole-system shift by lattice vectors (neutral), nPBC={nPBC}")
+
+    def eval_shifted(pos):
+        mm = make_pbc_carrier(fx, pos, lvec, nPBC, fx.excl)
+        md = MolecularDynamics(nloc=32, enable_nonbond=True)
+        md.realloc(mm, nSystems=1)
+        md.setup_kernels()
+        md.init_PN(sr_model=4, SRcut=fx.SRcut, sEpairs=fx.sEpairs, mode='fused', idum0=fx.idum0, ndum=mm.ndum, Rdamp=fx.Rdamp, alphaMorse=fx.alpha)
+        md.pack_system(0, mm)
+        md.run_cleanForceMMFFf4()
+        md.run_nonbondPN()
+        buf = np.empty((int(mm.nvecs), 4), dtype=np.float32)
+        cl.enqueue_copy(md.queue, buf, md.buffer_dict['aforce']); md.queue.finish()
+        return float(buf[:n, 3].sum()), buf[:n, :3].astype(np.float64)
+
+    E0, F0 = eval_shifted(pos0)
+    print(f"    base:    E={E0:.10e}")
+    ok = True
+    for tag, shift in [("+a", lvec[0]), ("+b", lvec[1]), ("-c", -lvec[2]), ("+a+b-c", lvec[0] + lvec[1] - lvec[2])]:
+        Es, Fs = eval_shifted(pos0 + shift)
+        dE = abs(Es - E0)
+        dF = np.abs(Fs - F0).max()
+        print(f"    [{tag}] E={Es:.10e} |dE|={dE:.3e} max|dF|={dF:.3e}")
+        # NOTE: finite-extent window edge effects are negligible here (molecule compact, images far)
+        if dE > 2e-4: print(f"FAIL[{tag}]: energy not translation invariant"); ok = False
+        if dF > 5e-3: print(f"FAIL[{tag}]: forces not translation invariant"); ok = False
+    print(f"TRANSLATE {'PASS' if ok else 'FAIL'}")
     return 0 if ok else 1
 
 
@@ -351,7 +509,15 @@ if __name__ == "__main__":
     if sc == "selftest":
         sys.exit(scenario_selftest())
     if sc == "kernel_pbc":
-        sys.exit(scenario_kernel_pbc(args[1] if len(args) > 1 else "fused"))
+        mode = args[1] if len(args) > 1 else "fused"
+        nPBC = tuple(int(v) for v in args[2].split(",")) if len(args) > 2 else (1, 1, 1)
+        sys.exit(scenario_kernel_pbc(mode, nPBC))
     if sc == "excl_image":
         sys.exit(scenario_excl_image())
+    if sc == "translate":
+        sys.exit(scenario_translate())
+    if sc == "triclinic":
+        sys.exit(scenario_triclinic())
+    if sc == "multi_image":
+        sys.exit(scenario_multi_image())
     print(f"unknown scenario {sc}"); sys.exit(2)

@@ -657,6 +657,21 @@ void pack_system( int isys, MMFFsp3_loc& ff, bool bParams=0, bool bForces=false,
         copy    ( ff.natoms, ff.neighs,    neighs   +i0a );
         if(bExclusion2 && ff.excl){
             copy( ff.natoms*EXCL_MAX, ff.excl, excl + i0a*EXCL_MAX );
+            // PBC image-aware exclusion keys: PN kernels compare jac=((ipbc+1)<<24)|ja per image (the +1
+            // offset avoids collision between the corner image index 0 and bare atom ids). Plain atom-id
+            // keys are upgraded to the zero-shift image (x-inner/z-outer enumeration matching the kernel
+            // traversal); entries already carrying image bits pass through unchanged. Mirrors the python
+            // host pack_system transform. Identity when nPBC is zero.
+            if( nPBC.x || nPBC.y || nPBC.z ){
+                const int nxim  = 2*nPBC.x+1;
+                const int nyim  = 2*nPBC.y+1;
+                const int ipbc0 = nPBC.x + nxim*( nPBC.y + nyim*nPBC.z );
+                int* dstex = excl + i0a*EXCL_MAX;
+                for(int iv=0; iv<ff.natoms*EXCL_MAX; iv++){
+                    const int v = dstex[iv];
+                    if( (v!=-1) && ((v & 0xFF000000)==0) ){ dstex[iv] = ((ipbc0+1)<<24) | v; }
+                }
+            }
         }else{
             int* dst = excl + i0a*EXCL_MAX;
             const int nrow = ff.natoms;
