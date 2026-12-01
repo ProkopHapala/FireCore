@@ -132,10 +132,10 @@ The coordinator owns contract changes, dispatch state and acceptance. Workers se
 | 0 — decisions | DONE 2026-12-01 | User decisions in C1, corrected exponential D5 in contract v4, and exclusions-only eligibility |
 | 1 — components | Partial evidence reviewed | A1 CPU rerun passed. A2 and A5 archived GPU results match current source hashes. A4 SR archive independently cross-checked. A3 handoff pending. |
 | 2 — backends | COMPLETE 2026-12-01 | A6 corrected and retested; A7/A8 accepted; fused-vs-split same-buffer device run PASS on GTX 1650 |
-| 3 — hosts | Pending | A9 real entry-point smoke checks |
-| 4 — parity | Pending | A10 per-variant verdict |
-| 5 — benchmark | Pending | A11 parity-qualified timings |
-| Final | Pending | Approved support scope and transfer evidence |
+| 3 — hosts | COMPLETE 2026-12-01 | A9 accepted, 13/13 driver tests, both hosts oracle-exact |
+| 4 — parity | COMPLETE 2026-12-01 | A10 verdict PASS both python variants, C++ transitive closure |
+| 5 — benchmark | COMPLETE 2026-12-01 | A11 sweep 44/44; split wins at scale; kernel decomposition |
+| Final | v1 CLOSED; PBC follow-up COMPLETE 2026-12-01 | PBC validation matrix all PASS — see pbc_followup_design.md §5 |
 
 ## Agent reports
 
@@ -221,4 +221,17 @@ The coordinator records each handoff with changed files, exact commands, test ou
    whole-system CPU/GPU cross-validation beyond the nonbonded channel.
 
 **v1 workstream status: CLOSED** — all waves accepted, evidence in out_a1..out_a11,
+
+**PBC follow-up status: COMPLETE (2026-12-01)** — all acceptance items validated, commits after v1 closeout.
+Kernels generalized to true 3D image enumeration (legacy fixed 3x3 xy-only traversal replaced; even legacy
+never iterated z). +1-encoded image-aware exclusion keys ((ipbc+1)<<24)|atom across kernels/hosts/oracle —
+plain encoding collided corner image with bare atom ids. Merge-walk cursor preserves multiple image keys
+per partner. CPU evaluator generalized identically. Validation matrix (test_pbc_oracle.py, out_a12/):
+kernel fused+split vs explicit-image oracle 5.2e-6/3.3e-6 under nPBC=(1,1,1); asymmetric (2,1,0) PASS;
+triclinic PASS; translation equivalence PASS; cross-boundary exclusion reciprocity 1.3e-13; multi-image
+keys 9.3e-10; boundary-crossing 1-3 chain composed keys 5.3e-9; CPU-vs-oracle float64 exact 1.7e-9;
+non-PBC regressions unchanged (15/15 e2e + full CPU suite). Documented limitations: no builder composes
+boundary-crossing 1-3 keys automatically yet (mechanics validated with synthetic keys); charged-system
+lattice sums window-dependent (neutrality convention); image indices up to 127 signed-safe.
+Full evidence and deviation rationale in doc/Tasks/HbondEpair/pbc_followup_design.md section 5.
 pitfalls documented in doc/DevNotes/GPU_nonbonded_host_pitfalls.md.
