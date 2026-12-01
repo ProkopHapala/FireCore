@@ -109,6 +109,10 @@ site actually declared by the type.
   scan harness validates full frames (acceptor exactly fixed, donor rigidly translating, constant
   labels/charges/n0, finite coordinates — enforced per frame); matrix driver exits nonzero on any
   pair failure; per-pair curve files carry the slice tag.
+- **Post-fix pair matrix additions** (z00): CH2O–H2O −0.1268/−0.1270 eV — **RMS 2.0 meV, best pair
+  of the entire matrix** (pure carbonyl-acceptor test); NH3–HCONH2 −0.2923/−0.2919 nearly exact;
+  H2O–HCONH2 −0.2206/−0.2178. H2O–CH2O correctly fails loud (no such scan file — formaldehyde
+  has no donor H; matrix exits nonzero as designed).
 - **Remaining review items**: GPU context reuse across pairs (each `evaluate_pair` still creates
   its own — costs time but not correctness); atom-map bijection check against monomer graphs;
   G4.2 compiled-reference standing test (the adapter exists in gen_goldens.py — the review used
