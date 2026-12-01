@@ -137,6 +137,104 @@ def scenario_cpp_e2e(variant, nSys, mol2_path, nsteps=50, nwarm=10):
     return 0
 
 
+def scenario_py_kevents(variant, nSys, mol2_path, nsteps=50, nwarm=10):
+    """Per-kernel OpenCL event timing through the real python host: exact production launches
+    (same args, same geometry via the host's own helpers), profiling-enabled queue.
+    Decomposes the full pipeline: cleanForce, nonbonded (variant), bonded getMMFFf4, move.
+    NOTE: python-side dispatch overhead is NOT production-representative — kernel event times
+    are device-true; use C++ host e2e numbers for production step cost."""
+    sys.path.insert(0, os.path.abspath(os.path.join(this_dir, "../../..")))
+    import pyopencl as cl
+    from pyBall.AtomicSystem import AtomicSystem
+    from pyBall.OCL.MMFF import MMFF as MMFF_pyocl
+    from pyBall.OCL.MolecularDynamics import MolecularDynamics
+
+    print(f"=== py_kevents variant={variant} nSys={nSys} mol2={os.path.basename(mol2_path)}")
+    print(f"device: {device_info()}")
+    mol = AtomicSystem(fname=mol2_path)
+    mm = MMFF_pyocl(bTorsion=False, verbosity=0)
+    mm.nPBC = (0, 0, 0)
+    mm.toMMFFsp3_loc_PN(mol=mol, atom_types=mm.atom_types)
+    mm.make_back_neighs(b_cap_neighs=False)
+
+    md = MolecularDynamics(nloc=32, enable_nonbond=True)
+    md.realloc(mm, nSystems=nSys)
+    md.setup_kernels()
+    # replace with profiling queue (same context) — kernel events need profiling enabled
+    md.queue = cl.CommandQueue(md.ctx, properties=cl.command_queue_properties.PROFILING_ENABLE)
+    sEp = 0.0 if variant == "v3" else 1.0
+    if variant != "v0":
+        md.init_PN(sr_model=4, SRcut=1.5, sEpairs=sEp, mode=('split' if variant == 'v2' else 'fused'),
+                   idum0=int(mm.idum0), ndum=int(mm.ndum))
+    for iS in range(nSys):
+        md.pack_system(iS, mm)
+    print(f"packed: natoms={mm.natoms} nnode={mm.nnode} ndum={mm.ndum} nSys={nSys}")
+
+    cfg = getattr(md, 'pn_config', None)
+    names = ["cleanF", "nonbond", "nonbond_sr", "bonded", "move"]
+    times = {k: [] for k in names}
+
+    def timed(ev_list, key):
+        ev_list.wait()
+        times[key].append((ev_list.profile.end - ev_list.profile.start) * 1e-6)  # ns -> ms
+
+    def one_step():
+        sz_v = (int(md.nvecs), int(nSys))
+        ev = md.prg.cleanForceMMFFf4(md.queue, sz_v, None, *md.kernel_args_cleanForceMMFFf4)
+        ev2 = ev  # fneigh fill omitted in timing (tiny constant cost)
+        timed(ev, "cleanF")
+        if variant == "v0":
+            ev = md.prg.getNonBond_ex2(md.queue, md.sz_na, md.sz_loc, *md.kernel_args_getNonBond_ex2)
+            timed(ev, "nonbond")
+        elif variant == "v0s":
+            # corrected legacy comparator: same LJ pair law as production legacy, same tile machinery
+            # as PN kernels, pair set = ALL atoms incl. dummies. First 8 ABI args only (no idum0/sr).
+            base = md._pn_args_common()[:8]
+            ev = md.prg_pn.getNonBondSafe_ex2(md.queue, md.sz_na, md.sz_loc, *base)
+            timed(ev, "nonbond")
+        elif variant == "v2":
+            base = md._pn_args_common()
+            ev = md.prg_pn.getNonBondReal_ex2(md.queue, md.sz_na, md.sz_loc, *base)
+            timed(ev, "nonbond")
+            Rpad = ((cfg['idum0'] + md.nloc - 1) // md.nloc) * md.nloc
+            Dpad = ((cfg['ndum'] + md.nloc - 1) // md.nloc) * md.nloc
+            args = base + [md.buffer_dict['srParams'], np.float32(cfg['iSRcut2']), np.float32(cfg['sEpairs'])]
+            ev = md.prg_epair.addEpairPN_ex2(md.queue, (Rpad + Dpad, nSys), md.sz_loc, *args)
+            timed(ev, "nonbond_sr")
+        else:  # v1 fused / v3 fused-sr0
+            args = md._pn_args_common() + [md.buffer_dict['srParams'], np.float32(cfg['iSRcut2']), np.float32(cfg['sEpairs'])]
+            ev = md.prg_pn.getNonBondPN_ex2(md.queue, md.sz_na, md.sz_loc, *args)
+            timed(ev, "nonbond")
+        ev = md.prg.getMMFFf4(md.queue, md.sz_node, md.sz_loc, *md.kernel_args_getMMFFf4)
+        timed(ev, "bonded")
+        ev = md.prg.updateAtomsMMFFf4(md.queue, sz_v, None, *md.kernel_args_updateAtomsMMFFf4)
+        timed(ev, "move")
+        md.queue.finish()
+
+    for _ in range(nwarm):
+        for k in times: times[k] = []
+        one_step()
+    for k in times: times[k] = []
+    for _ in range(nsteps):
+        one_step()
+    print("per-kernel event times (median ms, device-true):")
+    tot = 0.0
+    meds = {}
+    for k in names:
+        arr = np.array(times[k])
+        if arr.size == 0: continue
+        med = float(np.median(arr)); p10 = float(np.percentile(arr, 10)); p90 = float(np.percentile(arr, 90))
+        meds[k] = med
+        tot += med
+        print(f"  {k:<10s} median={med:.5f} ms  p10={p10:.5f} p90={p90:.5f}  n={arr.size}")
+    print(f"  TOTAL kernel time per step: {tot:.5f} ms")
+    out = os.path.join(out_dir, f"kevents_{variant}_{os.path.basename(mol2_path).replace('.mol2','')}_nSys{nSys}.npz")
+    np.savez(out, **{k: np.array(v) for k, v in times.items()}, total=tot)
+    print(f"saved {out}")
+    print(f"PY_KEVENTS {variant} nSys={nSys} PASS")
+    return 0
+
+
 def run_worker(args, logname):
     cmd = [sys.executable, "-u", os.path.abspath(__file__)] + args
     print(f"SPAWN: {' '.join(args)}")
@@ -221,4 +319,6 @@ if __name__ == "__main__":
         sys.exit(scenario_gen_systems())
     if args[0] == "cpp_e2e":
         sys.exit(scenario_cpp_e2e(args[1], int(args[2]), args[3]))
+    if args[0] == "py_kevents":
+        sys.exit(scenario_py_kevents(args[1], int(args[2]), args[3]))
     print(f"unknown scenario {args[0]}"); sys.exit(2)
