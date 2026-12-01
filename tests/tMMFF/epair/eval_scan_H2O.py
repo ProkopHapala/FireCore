@@ -114,17 +114,57 @@ def main():
     Em = rows[:, 1] - rows[imax, 1]
     Er = rows[:, 2] - rows[imax, 2]
     x = rows[:, 0]
-    # compare in the physically relevant window x0 < 5 A (beyond that both are flat ~0)
-    w = x < 5.0
-    rms = float(np.sqrt(np.mean((Em[w] - Er[w]) ** 2)))
-    im_m, im_r = int(np.argmin(Em)), int(np.argmin(Er))
-    print(f"\n=== SCAN VERDICT (z00 slice, energies shifted to 0 at x0={x[imax]:.1f} A)", flush=True)
-    print(f"model minimum:    E={Em[im_m]:+.4f} eV at x0={x[im_m]:.2f} A", flush=True)
-    print(f"reference minimum: E={Er[im_r]:+.4f} eV at x0={x[im_r]:.2f} A", flush=True)
-    print(f"RMS deviation over x0<5A: {rms:.4f} eV", flush=True)
     np.savetxt(os.path.join(out_dir, "scan_z00_comparison.dat"), np.column_stack([x, Em, Er]), header="x0  E_model_eV  E_ref_eV  (both shifted to zero at dissociation)")
     print(f"curve written: {os.path.join(out_dir, 'scan_z00_comparison.dat')}", flush=True)
-    print(f"SCAN_H2O {'PASS' if np.isfinite(rms) else 'FAIL'}", flush=True)
+
+    # ---- R0.2 predeclared acceptance gates ----
+    # two residual classes, never conflated:
+    #   PORT residual  = production GPU vs Paolo's fitref evaluator (implementation correctness) — hard gate
+    #   MODEL residual = either evaluator vs wb97m DFT (fit quality)                        — informational only
+    PORT_RMS_TOL_meV = 0.02   # water z00, x0<5A, curves aligned at x0=20A — validated value 0.0077 meV
+    PORT_MAX_TOL_meV = 0.05   # per-frame absolute bound — validated max 0.0147 meV
+    XWINDOW = 5.0
+
+    fails = []
+    if not np.all(np.isfinite(Em)): fails.append("production curve contains NaN/inf")
+    if not np.all(np.isfinite(Er)): fails.append("wb97m reference curve contains NaN/inf")
+
+    # load the fitref oracle curve (regenerate via eval_scan_fitref.py if missing)
+    fitref_dat = os.path.join(out_dir, "scan_z00_fitref.dat")
+    if not os.path.exists(fitref_dat):
+        print(f"fitref curve missing — running eval_scan_fitref.py to generate it ...", flush=True)
+        import subprocess
+        r = subprocess.run([sys.executable, os.path.join(this_dir, "eval_scan_fitref.py")], cwd=this_dir)
+        if r.returncode != 0 or not os.path.exists(fitref_dat):
+            print("SCAN_H2O FAIL: cannot produce fitref oracle curve (eval_scan_fitref.py failed)", flush=True)
+            return 1
+    fitr = np.loadtxt(fitref_dat)   # x0, E_fitref(raw), E_wb97m(raw)
+    if fitr.shape[0] != x.shape[0] or not np.allclose(fitr[:, 0], x, atol=1e-6):
+        print(f"SCAN_H2O FAIL: frame mismatch production {x.shape[0]} vs fitref {fitr.shape[0]} frames (or x0 coordinates differ)", flush=True)
+        return 1
+    Ef = fitr[:, 1] - fitr[imax, 1]   # shift at the SAME x0=20 reference point (imax is argmax x0 — identical frames verified above)
+    if not np.all(np.isfinite(Ef)): fails.append("fitref curve contains NaN/inf")
+
+    w = x < XWINDOW
+    if w.sum() < 5: fails.append(f"comparison window x0<{XWINDOW}A nearly empty ({w.sum()} frames)")
+    else:
+        dport = (Em - Ef)[w] * 1000.0    # meV
+        port_rms = float(np.sqrt((dport**2).mean())); port_max = float(np.abs(dport).max())
+        dmod   = (Ef - Er)[w] * 1000.0   # model error of the fit itself (fitref vs DFT), meV
+        mod_rms = float(np.sqrt((dmod**2).mean()));  mod_max = float(np.abs(dmod).max())
+        im_m, im_r = int(np.argmin(Em)), int(np.argmin(Er))
+        print(f"\n=== SCAN VERDICT (z00 slice, all curves shifted to 0 at x0={x[imax]:.1f} A)", flush=True)
+        print(f"production minimum: E={Em[im_m]:+.4f} eV at x0={x[im_m]:.2f} A   (wb97m: {Er[im_r]:+.4f} eV at x0={x[im_r]:.2f} A)", flush=True)
+        print(f"PORT  residual (GPU vs fitref, implementation): RMS {port_rms:.5f} meV  max {port_max:.5f} meV   [gate: RMS<={PORT_RMS_TOL_meV}, max<={PORT_MAX_TOL_meV}]", flush=True)
+        print(f"MODEL residual (fitref vs wb97m, fit quality):  RMS {mod_rms:.2f} meV  max {mod_max:.2f} meV   [informational — not gated]", flush=True)
+        if port_rms > PORT_RMS_TOL_meV: fails.append(f"port RMS {port_rms:.5f} meV exceeds tolerance {PORT_RMS_TOL_meV}")
+        if port_max > PORT_MAX_TOL_meV: fails.append(f"port max frame error {port_max:.5f} meV exceeds tolerance {PORT_MAX_TOL_meV}")
+
+    if fails:
+        print(f"\nSCAN_H2O FAIL ({len(fails)}):", flush=True)
+        for f_ in fails: print(f"  - {f_}", flush=True)
+        return 1
+    print("\nSCAN_H2O PASS", flush=True)
     return 0
 
 

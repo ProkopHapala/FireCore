@@ -22,10 +22,19 @@ review by an agent with no prior context on the campaign.
 | test | result | reference |
 |---|---|---|
 | rigid scan z00 minimum (production GPU) | −0.1914 eV @ x0=2.00 Å | wb97m −0.1927 eV @ 2.00 Å |
-| production vs Paolo's fitting evaluator | RMS 0.68 meV over x0<5 Å | (fitref reproduces wb97m almost exactly: −0.1917 vs −0.1930) |
+| **port residual: production vs Paolo's fitref** | **RMS 0.0077 meV, max 0.0147 meV over x0<5 Å** | recomputed 2026-12-02 from the archived curves, aligned at the identical x0=20 Å point — see note below |
+| model error: fitref vs wb97m (same window) | RMS 34.8 meV, max 134.2 meV | fit quality, NOT implementation — concentrated at short range/tail, shared identically by both evaluators |
 | relaxation | E=−0.1946 eV, O–O 3.003 Å, Fmax 0.003 | experiment −0.22 eV, 2.98 Å |
 | sigma-hole geometry after relaxation | e–H–O = 179.8–180.0° | (fit assumes exactly linear) |
 | lone-pair geometry | X–O–X = 109.5–109.8°, X–O–H = 109.7–109.9° | tetrahedral |
+
+> **Correction (R0.1, per the production QC review):** this table previously quoted "RMS 0.68 meV"
+> for the port residual — an artifact of the imprecise shift alignment in `plot_scan_comparison.py`.
+> Recomputed from `out_scan/scan_z00_comparison.dat` and `out_scan/scan_z00_fitref.dat` with exact
+> frame matching (37 identical x0 coordinates) and each curve shifted by its own value at the
+> identical x0=20 Å point, the true port residual is **0.0077 meV RMS** — float32-level agreement.
+> The two residual classes must be reported separately: port residual (implementation correctness,
+> ~0.008 meV) vs model error (fit quality vs DFT, ~35 meV, identical in both evaluators).
 
 Review evidence (regenerable, gitignored): `tests/tMMFF/epair/out_scan/scan_z00_final.png`
 (three-way curve + meV residual panel), `out_relax/water_dimer_relax_split.xyz` (81-frame movie,
@@ -110,6 +119,15 @@ Nothing maintained the linear geometry the fit assumes.
    stiffness is nonzero. Fixed two ways: the angular evaluation is skipped entirely when stiffness
    is exactly zero (exact no-op, line 558 guard), and the division is epsilon-regularized
    (`+1e-8`, line 131).
+
+   **Precision note (R0.3, per the QC review):** the epsilon regularization modifies the force
+   denominator at finite angles too — negligibly (~1e-8 relative against an O(1) denominator)
+   but strictly nonzero — and the zero-stiffness guard covers only the guarded call site in
+   `getMMFFf4` (other callers of the shared helper, e.g. the `_bak` kernel, are unguarded).
+   Legacy systems with Kss=0 are unaffected only because they never enter the evaluation at all.
+   A measured legacy-force comparison on relevant paths is required before claiming preservation —
+   this is tracked as part of QC-response R5.2/R2, which also evaluates replacing the
+   regularization by direct differentiation of the simplified half-angle energy for linear equilibria.
 
 ### Fix
 
@@ -218,13 +236,18 @@ Ordered by importance. Items marked [VERIFY] are unverified suspicions, not conf
    not production physics, but it blocks the standard parity workflow.
 3. **Intramolecular epair exclusion policy undefined beyond 1-3** (plan item P6, deferred) —
    for molecules larger than water, intramolecular dummy interactions beyond 1-3 are active in
-   production but absent in fitting. Needs either a molecule-ID exclusion policy or an explicit
-   decision that they are part of the model (would require refitting). For water the effect is
+   production but absent in fitting. **Policy note:** this is NOT an open decision — the master
+   contract D3 (`doc/Tasks/HbondEpair/task_master.md`) already approved it: intramolecular SR is
+   allowed with exactly the standard 1-2/1-3 exclusion mechanism, no molecule-ID machinery
+   anywhere in the ABI. What remains open is *characterization* — quantifying the magnitude and
+   effect of these terms on larger monomers (generalization plan G3). For water the effect is
    +0.0157 eV, small but not zero.
-4. **Scan tail discrepancy is fit quality, not implementation** — beyond ~4 Å the production/fitref
-   curves go slightly positive (~+2 meV at 10–20 Å) while wb97m stays slightly negative. Both
-   evaluators agree exactly, so this is the fit's own error in the long-range tail. Not urgent
-   (meV scale) but relevant if the model is refit.
+4. **Scan model error is fit quality, not implementation** — quantified 2026-12-02: fitref vs
+   wb97m RMS 34.8 meV, max 134.2 meV over x0<5 Å, concentrated at short range; additionally the
+   tail beyond ~4 Å goes slightly positive (~+2 meV at 10–20 Å) while wb97m stays slightly
+   negative. Both evaluators share these residuals identically (port residual is only 0.0077 meV),
+   so this is purely the fit's own error vs DFT. Relevant if the model is refit — NOT a production
+   implementation issue.
 5. **Bonded energy never written** (sec 3.3) — consider writing `E` into `fapos[iav].w` (or a
    dedicated energy buffer) so bonded energy validation and total-energy reporting become possible.
    Currently total-energy printouts in relaxation are nonbonded-only plus whatever other kernels add.
