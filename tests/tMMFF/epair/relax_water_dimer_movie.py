@@ -18,29 +18,35 @@ os.makedirs(out_dir, exist_ok=True)
 MOL2 = os.path.join(this_dir, "out_a6", "water_dimer_close.mol2")
 
 
-def oriented_water_dimer_positions(d0=2.6, tilt_deg=40.0):
-    """Pre-oriented H-bonded water dimer: donor O-H points along +y at the acceptor's lone-pair side.
+def oriented_water_dimer_positions(d0=2.6):
+    """Canonical asymmetric H-bonded water dimer: donor O-H points at ONE specific lone pair
+    of the acceptor (tetrahedral sp3 arrangement), NOT at the symmetric lone-pair bisector.
 
     mol2 atom order is (O,H,H | O,H,H): atoms 0-2 donor water, atoms 3-5 acceptor.
-    Donor at origin with H1 pointing straight along +y (H-bond axis); acceptor at (0,d0,0)
-    with its HOH bisector pointing AWAY (+y) so its lone pairs face the donor, HOH plane
-    tilted about the y axis to avoid the perfectly planar saddle. Ideal water geometry:
-    rOH=0.9572 A, angle HOH=104.52 deg.
+    Acceptor tetrahedron is constructed explicitly: reference tetrahedron vertices are rotated
+    so lone-pair direction lp1 points along -y (toward donor at origin); acceptor H's are the
+    other two tetrahedral vertices. Donor H1 points exactly along +y at that lone pair.
     """
     rOH = 0.9572; aHOH = np.radians(104.52)
     pos = np.zeros((6, 3))
-    # donor: H1 along +y, H2 rotated by aHOH from H1 in the xy-plane (toward +x, away side)
+    # reference tetrahedron: a,b = lone pairs; c,d = O-H bond directions
+    a = np.array([1.0, 1.0, 1.0]) / np.sqrt(3.0)
+    c = np.array([-1.0, 1.0, -1.0]) / np.sqrt(3.0)
+    d = np.array([-1.0, -1.0, 1.0]) / np.sqrt(3.0)
+    # Rodrigues rotation aligning lp1=a with -y (toward the donor)
+    t = np.array([0.0, -1.0, 0.0])
+    v = np.cross(a, t); s = np.linalg.norm(v); ca = float(np.dot(a, t))
+    v /= s
+    ang = np.arccos(np.clip(ca, -1.0, 1.0))
+    K = np.array([[0.0, -v[2], v[1]], [v[2], 0.0, -v[0]], [-v[1], v[0], 0.0]])
+    R = np.eye(3) + np.sin(ang) * K + (1.0 - np.cos(ang)) * (K @ K)
+    # acceptor at (0,d0,0), H's along rotated tetrahedral bond directions
+    pos[3] = [0.0, d0, 0.0]
+    pos[4] = pos[3] + rOH * (R @ c)
+    pos[5] = pos[3] + rOH * (R @ d)
+    # donor at origin: H1 exactly along +y (at the acceptor lone pair lp1), H2 at HOH in the xy-plane
     pos[1] = [0.0, rOH, 0.0]
     pos[2] = [rOH * np.sin(aHOH), rOH * np.cos(aHOH), 0.0]
-    # acceptor: H's symmetric about +y at half-angle, then HOH plane tilted about y
-    ha = aHOH / 2.0
-    v1 = np.array([np.sin(ha), np.cos(ha), 0.0])
-    v2 = np.array([-np.sin(ha), np.cos(ha), 0.0])
-    phi = np.radians(tilt_deg); c, s = np.cos(phi), np.sin(phi)
-    Ry = np.array([[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]])
-    pos[3] = [0.0, d0, 0.0]
-    pos[4] = pos[3] + rOH * (Ry @ v1)
-    pos[5] = pos[3] + rOH * (Ry @ v2)
     return pos
 
 
@@ -79,6 +85,22 @@ def main(nsteps=400, frame_every=5, mode='split'):
         else:                    species.append('H')
     nX = sum(1 for s in species if s == 'X')
     print(f"species line: {' '.join(species)}  (dummies X={nX})", flush=True)
+
+    # inject Paolo's fitted SR4 parameters (provisional typing: water O->O1, H->H8 by sigma-hole
+    # strength, to be confirmed with Paolo). Replaces the synthetic placeholder table values.
+    sys.path.insert(0, this_dir)
+    from paolo_sr import load_paolo_params, apply_paolo_sr_params
+    realH, ep = load_paolo_params()
+    OTYPE, HTYPE = 'O1', 'H8'   # PROVISIONAL — H8 = strongest sigma hole; confirm with Paolo
+    type_of_atom = lambda ia: OTYPE if ia < int(mm.nnode) else HTYPE      # water: nodes are O, caps are H
+    epair_type_of_host = lambda host: OTYPE                               # all dummies are oxygen lone pairs (no sigma holes on cap-H yet)
+    apply_paolo_sr_params(mm, type_of_atom, epair_type_of_host, realH, ep)
+    print(f"Paolo SR4 params injected: real {OTYPE}.H={realH[OTYPE]:.4f} {HTYPE}.H={realH[HTYPE]:.4f}; epair E_{OTYPE}.R={ep[OTYPE]['R']:.4f} E_{OTYPE}.H={ep[OTYPE]['H']:.4f}", flush=True)
+    # verify the dummy-charge-zero contract loudly
+    qdum = np.abs(np.asarray(mm.REQs)[idum0:, 2]).max() if ndum > 0 else 0.0
+    print(f"dummy charge max|Q| = {qdum:.3e}  (must be 0)", flush=True)
+    if qdum != 0.0:
+        raise RuntimeError("dummy charges must be ZERO")
 
     md = MolecularDynamics(nloc=32, debug_build_options='-DDBG_UFF=0', enable_nonbond=True)
     md.realloc(mm, nSystems=1)
