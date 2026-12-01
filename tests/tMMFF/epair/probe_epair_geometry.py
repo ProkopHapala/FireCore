@@ -12,7 +12,7 @@ sys.path.insert(0, this_dir)
 from eval_scan_H2O import parse_scan, SCAN, ETYPE
 from pyBall.AtomicSystem import AtomicSystem
 from pyBall.OCL.MMFF import MMFF as MMFF_pyocl
-from paolo_sr import load_paolo_params, apply_paolo_sr_params, load_paolo_atom_types
+from paolo_sr import load_paolo_atom_types
 
 # ---- reference epair positions (extracted from fitREQH getSampleGeom, x0=2.0 z00) ----
 REF = {  # label: position

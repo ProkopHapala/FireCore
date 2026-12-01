@@ -52,7 +52,7 @@ def main():
     from pyBall.AtomicSystem import AtomicSystem
     from pyBall.OCL.MMFF import MMFF as MMFF_pyocl
     from pyBall.OCL.MolecularDynamics import MolecularDynamics
-    from paolo_sr import load_paolo_params, apply_paolo_sr_params, load_paolo_atom_types
+    from paolo_sr import load_epair_bundle, apply_epair_bundle, load_paolo_atom_types
 
     frames = parse_scan(SCAN)
     print(f"scan: {len(frames)} frames, x0 {frames[0][0]:.2f}..{frames[-1][0]:.2f} A (H...O distance)", flush=True)
@@ -74,14 +74,14 @@ def main():
     natoms = int(mm.natoms); nvecs = int(mm.nvecs); idum0 = int(mm.idum0); ndum = int(mm.ndum)
     print(f"topology: natoms={natoms} nnode={mm.nnode} ndum={ndum}", flush=True)
 
-    realH, ep = load_paolo_params()
-    apply_paolo_sr_params(mm, lambda ia: types2[int(mm.atom2orig[ia])], lambda h: types2[int(mm.atom2orig[h])], realH, ep)
+    bconfig, eptypes = load_epair_bundle()
+    apply_epair_bundle(mm, lambda ia: types2[int(mm.atom2orig[ia])], lambda h: types2[int(mm.atom2orig[h])], eptypes, paolo_at)
 
     md = MolecularDynamics(nloc=32, enable_nonbond=True)
     md.realloc(mm, nSystems=1)
     md.setup_kernels()
     sEpairs = float(sys.argv[1]) if len(sys.argv) > 1 else 1.0   # channel-isolation experiments: 0.0 disables SR epairs
-    md.init_PN(sr_model=3, SRcut=4.0, sEpairs=sEpairs, mode='split', idum0=idum0, ndum=ndum, alphaMorse=1.6, Rdamp=0.0)
+    md.init_PN(sr_model=int(bconfig['sr_model']), SRcut=bconfig['SRcut'], sEpairs=sEpairs, mode='split', idum0=idum0, ndum=ndum, alphaMorse=bconfig['kMorse'], Rdamp=bconfig['Rdamp'])   # global fit config from the bundle (G1) — no hardcoded model constants
 
     # donor atoms (input 3,4,5) in builder order + donor-hosted dummies: the rigidly translated set
     donor_builder = set(int(mm.orig2atom[o]) for o in (3, 4, 5))

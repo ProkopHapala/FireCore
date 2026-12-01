@@ -13,7 +13,7 @@ import pyopencl as cl
 from pyBall.AtomicSystem import AtomicSystem
 from pyBall.OCL.MMFF import MMFF as MMFF_pyocl
 from pyBall.OCL.MolecularDynamics import MolecularDynamics
-from paolo_sr import load_paolo_xyz, load_paolo_atom_types, load_paolo_params, apply_paolo_sr_params
+from paolo_sr import load_paolo_xyz, load_paolo_atom_types, load_epair_bundle, apply_epair_bundle
 
 print("probe_sigma_angle_force: starting", flush=True)
 wtypes, wpos, wqs = load_paolo_xyz(os.path.join(this_dir, 'Paolos_Data/mol_xyzs/H2O.xyz'))
@@ -33,8 +33,8 @@ mm.toMMFFsp3_loc_PN(mol=mol, atom_types=paolo_at)
 mm.make_back_neighs(b_cap_neighs=False)
 natoms = int(mm.natoms); nvecs = int(mm.nvecs); idum0 = int(mm.idum0); ndum = int(mm.ndum)
 
-realH, ep = load_paolo_params()
-apply_paolo_sr_params(mm, lambda ia: types2[int(mm.atom2orig[ia])], lambda h: types2[int(mm.atom2orig[h])], realH, ep)
+bconfig, eptypes = load_epair_bundle()
+apply_epair_bundle(mm, lambda ia: types2[int(mm.atom2orig[ia])], lambda h: types2[int(mm.atom2orig[h])], eptypes, paolo_at)
 
 md = MolecularDynamics(nloc=32, enable_nonbond=True)
 md.realloc(mm, nSystems=1)

@@ -1,18 +1,22 @@
 #!/usr/bin/env python3
-"""Paolo's fitted FitREQH SR4 parameter bundle — loader and injection helpers.
+"""FitREQ_PN H-bond correction bundle — loader and injection helpers (G1: machine-readable bundle).
 
-Provenance: tests/tMMFF/epair/Paolos_Data/Paolos_email.md (Paolo's email, fitREQH branch,
-"best parameter set for the big set of atom types"), with AtomTypes.dat/ElementTypes.dat
-in the same directory. Units: energies eV, distances implicit in the global SRcut=1.5 A
-SR4 polynomial scaling (R/H are both energy amplitudes for SR4 per the reference mixing rules).
+Canonical parameter source: Paolos_Data/EpairTypes.dat (versioned datafile; the email is provenance
+only and is NEVER parsed at runtime — G1.4). Type eligibility semantics (user directive, see
+generalization_plan.md):
+  - type present in the bundle                       => correction-ACTIVE, fitted coefficients
+  - type absent but declaring an epair in AtomTypes.dat (ePairType>=0) => active type missing
+    coefficients => hard error (omission is NOT zero)
+  - type absent with no epair declaration (C_1, C_R, H_, ...) => correction-INACTIVE by design:
+    typed base parameters + input RESP charges retained, exactly zero H2/SR lanes, no sites
+  - type in neither table                            => unknown label => hard error
 
-Semantics (decoded against FitREQH reference review doc/DevNotes/Hbond_epair_implementation_review.md
-and kernel mixing in cpp/common_resources/cl/relax_epair.cl):
-  SR4 pair amplitudes for epair e interacting with REAL atom a:
-      A = sEpairs * R_SR[e] * H_SR[a]     (kernel: sEpairs*e0*wreal)
-      B = sEpairs * H_SR[e] * H_SR[a]     (kernel: sEpairs*e1*wreal)
-  => srParams layout per atom: x = R_SR (epairs only), y = H_SR (epairs only), z = H_SR (real atoms only)
-  Dummy charges are ZERO — always. SR is the only dummy interaction channel (plus LJ placeholders).
+Mixing semantics (validated numerically against the FitREQH reference,
+doc/DevNotes/Hbond_epair_implementation_review.md), epair e vs real atom a:
+    A = sEpairs * R_epair[e] * H_real[a]     (kernel: sEpairs*e0*wreal)
+    B = sEpairs * H_epair[e] * H_real[a]     (kernel: sEpairs*e1*wreal)
+srParams layout: x = R_SR (epairs only), y = H_SR (epairs only), z = H_SR (real atoms only).
+Dummy charges are ZERO — always. SR is the only dummy interaction channel.
 
 H1-H8 typing is PROVISIONAL (user will confirm with Paolo): assigned by sigma-hole strength.
 """
@@ -20,7 +24,9 @@ import os
 import numpy as np
 
 DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "Paolos_Data")
-EMAIL = os.path.join(DATA, "Paolos_email.md")
+BUNDLE = os.path.join(DATA, "EpairTypes.dat")
+
+REQUIRED_CONFIG = ('sr_model', 'SRcut', 'Lepairs', 'kMorse', 'Rdamp', 'ihbond', 'sEpairs')
 
 
 def load_paolo_xyz(fname):
@@ -63,64 +69,98 @@ def load_paolo_atom_types(repo_root):
     return at
 
 
-def load_paolo_params(fname=EMAIL):
-    """Parse Paolo's email table -> (realH, epair) dicts.
-    realH[type]  = H_SR of the real atom type (positive for H donors, negative for acceptors)
-    epair[type]  = {'R': R_SR, 'H': H_SR} of the epair type belonging to that parent type
-    """
-    params = {}
+def load_epair_bundle(fname=BUNDLE):
+    """Parse and strictly validate the machine-readable epair bundle (G1.1/G1.2).
+    Returns (config, types): config = dict of global fit scalars (sr_model, SRcut, ...),
+    types[name] = {'H_real', 'R_epair', 'H_epair'} for each correction-active fitted type.
+    All validation happens BEFORE anything else can consume the values; malformed records
+    fail loudly with file/line provenance."""
+    config = {}; types = {}
     with open(fname) as f:
         for iline, line in enumerate(f):
+            line = line.split('#', 1)[0].strip()   # trailing comments allowed on any line
+            if not line: continue
             tk = line.split()
-            if len(tk) == 2:
-                try:
-                    v = float(tk[1])
-                except ValueError:
-                    continue
-                if not np.isfinite(v): raise ValueError(f"load_paolo_params: non-finite value at line {iline+1}: '{line.strip()}'")   # R4.1: reject NaN/inf coefficients
-                if tk[0] in params:    raise ValueError(f"load_paolo_params: duplicate key '{tk[0]}' (line {iline+1}) — ambiguous coefficient table")   # R4.1: silent last-wins overwrite forbidden
-                params[tk[0]] = v
-    realH = {}; ep = {}
-    for k, v in params.items():
-        if k.startswith('E_'):
-            base = k[2:-2]
-            ep.setdefault(base, {})
-            if k.endswith('.R'):   ep[base]['R'] = v
-            elif k.endswith('.H'): ep[base]['H'] = v
-        elif k.endswith('.H'):
-            realH[k[:-2]] = v
-    for t in realH:
-        if t not in ep or 'R' not in ep[t] or 'H' not in ep[t]:
-            raise KeyError(f"Paolo bundle incomplete for type {t}: {ep.get(t)}")
-        if ep[t]['R'] <= 0: raise ValueError(f"load_paolo_params: epair radius R must be positive for SR3 (negative/zero overflows sech); got {ep[t]['R']} for E_{t}")   # R4.1
-    return realH, ep
+            if tk[0].startswith('@'):
+                if len(tk) != 2: raise ValueError(f"{fname}:{iline+1}: malformed metadata line (need '@key value'): '{line}'")
+                key = tk[0][1:]
+                try: v = float(tk[1])
+                except ValueError: raise ValueError(f"{fname}:{iline+1}: non-numeric metadata value: '{line}'")
+                if not np.isfinite(v): raise ValueError(f"{fname}:{iline+1}: non-finite metadata value: '{line}'")
+                if key in config: raise ValueError(f"{fname}:{iline+1}: duplicate metadata key '@{key}'")
+                config[key] = v
+                continue
+            if len(tk) != 4: raise ValueError(f"{fname}:{iline+1}: malformed type record (need 'name H_real R_epair H_epair'): '{line}'")
+            name = tk[0]
+            try: vals = [float(x) for x in tk[1:]]
+            except ValueError: raise ValueError(f"{fname}:{iline+1}: non-numeric coefficient: '{line}'")
+            if not all(np.isfinite(vals)): raise ValueError(f"{fname}:{iline+1}: non-finite coefficient in record: '{line}'")
+            if name in types: raise ValueError(f"{fname}:{iline+1}: duplicate type record '{name}' — ambiguous coefficient table")
+            if vals[1] <= 0: raise ValueError(f"{fname}:{iline+1}: R_epair must be positive for SR3 (negative/zero overflows sech); got {vals[1]} for '{name}'")
+            types[name] = {'H_real': vals[0], 'R_epair': vals[1], 'H_epair': vals[2]}
+    for key in REQUIRED_CONFIG:
+        if key not in config: raise ValueError(f"{fname}: required global config '@{key}' missing (need {REQUIRED_CONFIG})")
+    if int(config['sr_model']) != 3: raise ValueError(f"{fname}: this bundle is fitted for sr_model=3 (SR3 sech); got {config['sr_model']} — do not silently substitute models")
+    if not types: raise ValueError(f"{fname}: no type records parsed — empty or corrupt bundle")
+    return config, types
 
 
-def apply_paolo_sr_params(mm, type_of_atom, epair_type_of_host, realH, ep):
-    """Inject Paolo's SR parameters into mm.srParams in-place, overriding the synthetic table.
+def bundle_revision(fname=BUNDLE):
+    """Short content hash of the bundle file for recording in validation outputs (G1.4)."""
+    import hashlib
+    with open(fname, 'rb') as f:
+        return hashlib.sha256(f.read()).hexdigest()[:12]
+
+
+def check_type_eligibility(type_names, atom_types, bundle_types):
+    """Classify each type as active/inactive or fail loudly — the three-way semantics (G1.3).
+    Returns dict name -> bool (True=active). Validation is pure: no state mutated anywhere."""
+    eligibility = {}
+    for t in sorted(set(type_names)):
+        in_bundle = t in bundle_types
+        in_table  = t in atom_types
+        declares  = in_table and getattr(atom_types[t], 'ePairType', -1) >= 0
+        if in_bundle:
+            if not declares: raise RuntimeError(f"bundle/type-table inconsistency: '{t}' has fitted coefficients but declares no epair in AtomTypes.dat — tables out of sync")
+            eligibility[t] = True
+        elif not in_table:
+            raise KeyError(f"unknown type label '{t}' — present in neither EpairTypes.dat nor AtomTypes.dat; misspelled or unsupported type (no silent fallback to anything)")
+        elif declares:
+            raise KeyError(f"active type '{t}' declares epair E_{t} in AtomTypes.dat but has no fitted coefficients in the bundle — omission is NOT zero; extend the bundle (Paolo) or retype the input")
+        else:
+            eligibility[t] = False   # correction-inactive by design: zero lanes, no sites
+    return eligibility
+
+
+def apply_epair_bundle(mm, type_of_atom, epair_type_of_host, bundle_types, atom_types):
+    """Inject bundle SR parameters into mm.srParams/REQs in-place (G1.3 three-way semantics).
 
     mm: built MMFF object after toMMFFsp3_loc_PN (needs .srParams, .idum0, .natoms, .epairHost)
-    type_of_atom[ia] -> fitted type name for real atom ia (e.g. 'O1', 'H8')   [builder order]
-    epair_type_of_host[host_builder_index] -> parent type name whose epair params the dummy carries
+    type_of_atom(ia) -> type name for real atom ia (e.g. 'O1', 'C_1')   [builder order]
+    epair_type_of_host(host_builder_index) -> parent type name whose epair params the dummy carries
+    bundle_types: types dict from load_epair_bundle; atom_types: resolved type table (eligibility source)
     """
     natoms = int(mm.natoms); idum0 = int(mm.idum0)
     if mm.srParams is None or mm.srParams.shape[0] < natoms:
-        raise RuntimeError("apply_paolo_sr_params: mm.srParams missing/wrong shape")
+        raise RuntimeError("apply_epair_bundle: mm.srParams missing/wrong shape")
+    real_types = [type_of_atom(ia) for ia in range(idum0)]
+    check_type_eligibility(real_types, atom_types, bundle_types)   # fails BEFORE any mutation
     mm.srParams[:, :] = 0.0
     for ia in range(idum0):
-        t = type_of_atom(ia)
-        if t not in realH:
-            raise KeyError(f"no Paolo H_SR for real atom type '{t}' (atom {ia})")
-        mm.srParams[ia, 2] = realH[t]           # real atoms: only z (wreal)
-        mm.REQs[ia, 3] = realH[t]               # H_SR IS Hb (FitREQ reference: one parameter, two roles — epair SR mixing
-                                                # weight AND H2 H-bond correction amplitude). REQ.w is the reference REQH.w
-                                                # channel; type tables carry Hb=0, the fitted values live in the email table.
+        t = real_types[ia]
+        if t not in bundle_types:
+            mm.REQs[ia, 3] = 0.0   # correction-inactive: explicit zero lanes (H2 amplitude + SR weight)
+            continue               # srParams already zeroed — no correction for this atom by design
+        h = bundle_types[t]['H_real']
+        mm.srParams[ia, 2] = h                # real atoms: z lane (wreal — SR mixing weight)
+        mm.REQs[ia, 3]     = h                # H_SR IS Hb (FitREQ reference: one parameter, two roles —
+                                              # epair SR mixing weight AND H2 correction amplitude; REQ.w is the reference REQH.w channel)
     # dummies keep REQs.w = 0 => H2 correction automatically absent for any pair involving a dummy
     for idum in range(natoms - idum0):
         host = int(mm.epairHost[idum])
         t = epair_type_of_host(host)
-        if t not in ep:
-            raise KeyError(f"no Paolo epair params for host type '{t}' (host {host})")
-        mm.srParams[idum0 + idum, 0] = ep[t]['R']   # dummies: x = R_SR
-        mm.srParams[idum0 + idum, 1] = ep[t]['H']   # dummies: y = H_SR
+        if t not in bundle_types:
+            raise KeyError(f"no bundle epair params for host type '{t}' (host {host}) — a site-creating host type must be correction-active; inactive types must not create sites (builder bug if reached)")
+        mm.srParams[idum0 + idum, 0] = bundle_types[t]['R_epair']   # dummies: x = R_SR
+        mm.srParams[idum0 + idum, 1] = bundle_types[t]['H_epair']   # dummies: y = H_SR
     return mm.srParams

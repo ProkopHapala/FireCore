@@ -59,7 +59,7 @@ def main(nsteps=400, frame_every=5, mode='split'):
 
     print(f"=== relax_water_dimer_movie nsteps={nsteps} frame_every={frame_every} mode={mode}", flush=True)
     sys.path.insert(0, this_dir)
-    from paolo_sr import load_paolo_params, apply_paolo_sr_params, load_paolo_xyz, load_paolo_atom_types
+    from paolo_sr import load_epair_bundle, apply_epair_bundle, load_paolo_xyz, load_paolo_atom_types
 
     # --- native input pipeline (S2): types+charges from Paolo's typed xyz, type table from his AtomTypes.dat ---
     repo_root = os.path.abspath(os.path.join(this_dir, "../../.."))
@@ -100,12 +100,12 @@ def main(nsteps=400, frame_every=5, mode='split'):
     nX = sum(1 for s in species if s == 'X'); nHe = sum(1 for s in species if s == 'He')
     print(f"species line: {' '.join(species)}  (lone pairs X={nX}, sigma holes He={nHe})", flush=True)
 
-    # inject Paolo's fitted SR parameters from the email table — types now keyed exactly via atom2orig
-    realH, ep = load_paolo_params()
+    # inject fitted SR parameters from the machine-readable bundle (G1) — types keyed exactly via atom2orig
+    bconfig, eptypes = load_epair_bundle()
     type_of_atom      = lambda ia:   types2[int(mm.atom2orig[ia])]      # exact per-atom fitted type
     epair_type_of_host = lambda host: types2[int(mm.atom2orig[host])]   # dummy carries its host parent's epair params
-    apply_paolo_sr_params(mm, type_of_atom, epair_type_of_host, realH, ep)
-    print(f"Paolo SR params injected: real O1.H={realH['O1']:.4f} H7.H={realH['H7']:.4f}; epair E_O1.R={ep['O1']['R']:.4f} E_O1.H={ep['O1']['H']:.4f}", flush=True)
+    apply_epair_bundle(mm, type_of_atom, epair_type_of_host, eptypes, paolo_at)
+    print(f"bundle injected: O1.H={eptypes['O1']['H_real']:.4f} H7.H={eptypes['H7']['H_real']:.4f}; epair E_O1.R={eptypes['O1']['R_epair']:.4f} E_O1.H={eptypes['O1']['H_epair']:.4f}", flush=True)
     # verify charges flowed natively from the xyz file (RESP) and dummies are zero
     qO = float(mm.REQs[[i for i, s in enumerate(species) if s == 'O'][0], 2])
     qH = float(mm.REQs[[i for i, s in enumerate(species) if s == 'H'][0], 2])
@@ -119,7 +119,7 @@ def main(nsteps=400, frame_every=5, mode='split'):
     md = MolecularDynamics(nloc=32, debug_build_options='-DDBG_UFF=0', enable_nonbond=True)
     md.realloc(mm, nSystems=1)
     md.setup_kernels()
-    md.init_PN(sr_model=3, SRcut=4.0, sEpairs=1.0, mode=mode, idum0=idum0, ndum=ndum, alphaMorse=1.6, Rdamp=0.0)   # Paolo's production: SR3 sech, SRcut=4.0, Lepairs=1.2, kMorse=1.6, exact Coulomb
+    md.init_PN(sr_model=int(bconfig['sr_model']), SRcut=bconfig['SRcut'], sEpairs=bconfig['sEpairs'], mode=mode, idum0=idum0, ndum=ndum, alphaMorse=bconfig['kMorse'], Rdamp=bconfig['Rdamp'])   # global fit config from the bundle (G1): SR3 sech, SRcut=4.0, kMorse=1.6, exact Coulomb
     md.pack_system(0, mm)
 
     buf = np.empty((nvecs, 4), dtype=np.float32)

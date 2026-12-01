@@ -1,0 +1,54 @@
+# EpairTypes.dat — FitREQ_PN H-bond correction fitted parameter bundle, v1
+#
+# Provenance: Paolo's email "best parameter set for the big set of atom types", fitREQH branch
+#   (tests/tMMFF/epair/Paolos_Data/Paolos_email.md — kept as provenance only, never parsed at runtime).
+#   Global fit configuration from Paolos_email_2.md.
+# Extends: AtomTypes.dat in the same directory (the type table this bundle is meaningless without).
+#   Type eligibility semantics (generalization plan, user directive):
+#     - type present here        => correction-ACTIVE with the fitted coefficients below
+#     - type absent here but declaring an epair (column 4) in AtomTypes.dat => active type with
+#       missing coefficients => hard error (do NOT silently treat as inactive)
+#     - type absent here with no epair declaration (C_1, C_2, C_R, H_, ...) => correction-INACTIVE
+#       by design: typed base parameters + input RESP charges retained, exactly zero H2/SR lanes
+#     - type in neither table    => unknown label => hard error
+#
+# Semantics of the values (validated numerically against the FitREQH reference, see
+# doc/DevNotes/Hbond_epair_implementation_review.md):
+#   H_real   H_SR amplitude of the real atom type; ONE parameter, TWO roles:
+#            (1) epair-SR mixing weight (srParams.z lane) and (2) H2 H-bond correction amplitude
+#            (REQH.w channel). Positive for H donors, negative for acceptors.
+#   R_epair  radius of the epair type (srParams.x lane; SR3 sech radius in Angstrom — must be > 0)
+#   H_epair  amplitude of the epair type (srParams.y lane; signed, negative for lone pairs)
+#   Mixing for epair e vs real atom a:  A = sEpairs * R_epair[e] * H_real[a]
+#                                       B = sEpairs * H_epair[e] * H_real[a]
+#   Dummy charges are exactly zero — SR is the only dummy interaction channel.
+#
+# Global fit configuration (Paolo's command-line flags, email 2):
+@sr_model   3        # --iepairs 3  (SR3 sech; SR4 polynomial was the pre-fit development model)
+@SRcut      4.0      # --srcut 4    Angstrom
+@Lepairs    1.2      # --lepairs 1.2 Angstrom (fitted rigid-site bond length; production radial spring rest length)
+@kMorse     1.6      # --kmorse 1.6 (base potential is Morse: --ivdw 4)
+@Rdamp      0.0      # --icoul 1    exact point Coulomb, NO damping (the underbinding root cause of the first scan)
+@ihbond     2        # --ihbond 2   isotropic H2 corrections
+@sEpairs    1.0      # epair channel scale (reference default; the fit assumes this value)
+#
+#name  H_real             R_epair            H_epair
+H1     0.16050873695      0.789689056076     0.0437928662653
+H2     0.0527465107725    1.32377142167      0.131496585262
+H3     0.1792974665       1.16895199301      0.0264347778767
+H4     0.15929173516      1.10001622746      0.120702512623
+H5     0.1704212371       0.957484236173     0.161426057048
+H6     0.206961144348     1.00664022601      0.100156746828
+H7     0.175123223913     0.91880454975      0.10173302848
+H8     0.2355492674       0.761825241391     0.191872986975
+N1    -1.68333954494      0.562551532262    -1.21777008116
+N2    -0.909472145977     0.540274069476    -1.25978233869
+N3    -1.32744174647      0.524455994177    -2.63027577338
+N4    -1.31449901148      0.541873815308    -2.24342179486
+N5    -0.940049493986     0.83855710736     -0.442233222335
+N6    -0.673028886961     0.839763135081    -0.511039476699
+N7    -1.16264602947      0.862952857824    -0.413407056066
+O1    -0.950432066978     0.595195513569    -1.47201916372
+O2    -0.695503311697     0.692844417483    -0.998654394843
+O3    -0.794919652206     0.517171667192    -1.74598306283
+O4    -0.688398527597     0.514167863996    -1.69652158208
