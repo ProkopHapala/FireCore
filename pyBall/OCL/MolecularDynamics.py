@@ -871,6 +871,42 @@ class MolecularDynamics(OpenCLBase):
         if cfg is None: raise RuntimeError("run_nonbondPN(): init_PN() not called")
         if cfg['mode'] == 'fused': self.run_getNonBondPN_fused()
         else:                      self.run_getNonBondPN_split()
+
+    def _pn_preflight_step(self):
+        """Hard preflight for the PN production step (R1/R4): correct kernel wiring and launch geometry.
+        The PN kernels index fixed local tiles of width 32 — a different nloc would write outside local memory."""
+        cfg = getattr(self, 'pn_config', None)
+        if cfg is None: raise RuntimeError("PN step requested but init_PN() was not called")
+        if self.nloc != 32: raise RuntimeError(f"PN kernels require nloc=32 (fixed width-32 local tiles in relax_nonbond_pn.cl/relax_epair.cl); got nloc={self.nloc}")
+        if self.kernel_args_getMMFFf4 is None:       raise RuntimeError("bonded kernel getMMFFf4 not set up — call setup_kernels() first")
+        if self.kernel_args_updateAtomsMMFFf4 is None: raise RuntimeError("update kernel updateAtomsMMFFf4 not set up — call setup_kernels() first")
+        return cfg
+
+    def run_step_PN(self):
+        """Canonical PN production step (R1): the complete correct force sequence for the fitted model.
+        cleanForce -> nonbondPN (fused overwrite, or real overwrite + additive SR gather in split mode)
+        -> bonded getMMFFf4 (accumulate; recoil into fneigh slots) -> updateAtomsMMFFf4 (gather recoil
+        onto atoms via bkNeighs, clamp, move). The clean is required for pi-row correctness; atom rows
+        are overwritten by the nonbonded pass anyway (optimization to omit it is R7 business)."""
+        self._pn_preflight_step()
+        self.run_cleanForceMMFFf4()
+        self.run_nonbondPN()
+        self.run_getMMFFf4()
+        self.run_updateAtomsMMFFf4()
+
+    def run_MD_PN(self, nsteps, step_callback=None):
+        """Production PN relaxation/MD loop through the canonical entry point. step_callback(istep, md)
+        is invoked after each step (e.g. for frame capture/diagnostics) — keep it cheap, it synchronizes."""
+        for istep in range(nsteps):
+            self.run_step_PN()
+            if step_callback is not None: step_callback(istep, self)
+        self.queue.finish()
+
+    def _reject_if_pn_active(self, entry):
+        """Legacy steppers cannot dispatch PN physics — using them after init_PN() silently evaluates
+        the wrong (legacy) nonbonded model. Reject loudly; use run_step_PN/run_MD_PN instead. (R1)"""
+        if getattr(self, 'pn_config', None) is not None:
+            raise RuntimeError(f"{entry}(): legacy nonbonded dispatch is incompatible with the PN-configured state (init_PN was called). Use run_step_PN()/run_MD_PN() — or do not call init_PN() for legacy physics.")
     
     def run_getNonBond_GridFF_Bspline(self):
         self.ensure_queue()
@@ -1613,6 +1649,7 @@ class MolecularDynamics(OpenCLBase):
 
     def run_MD_py(self, nsteps, use_gridff=False):
         """Run molecular dynamics simulation..."""
+        self._reject_if_pn_active("run_MD_py")
         for i in range(nsteps):
             if use_gridff and self.has_gridff:
                 if self.use_texture:
@@ -1630,7 +1667,8 @@ class MolecularDynamics(OpenCLBase):
     
     def run_step_basic(self, do_nb=False ):
         """Run a single MD step using basic (non-rotational) force kernels."""
-        if do_nb: 
+        self._reject_if_pn_active("run_step_basic")
+        if do_nb:
             self.prg.getNonBond      (self.queue, self.sz_na,   self.sz_loc, *self.kernel_args_getNonBond)
         else:
             self.prg.cleanForceMMFFf4(self.queue, self.sz_na,   self.sz_loc, *self.kernel_args_cleanForceMMFFf4)
@@ -1640,7 +1678,8 @@ class MolecularDynamics(OpenCLBase):
 
     def run_step_rot(self, do_nb=False):
         """Run a single MD step using rotational force and update kernels."""
-        if do_nb: 
+        self._reject_if_pn_active("run_step_rot")
+        if do_nb:
             self.prg.getNonBond       (self.queue, self.sz_na,   self.sz_loc, *self.kernel_args_getNonBond)
         else:
             self.prg.cleanForceMMFFf4 (self.queue, self.sz_na,   self.sz_loc, *self.kernel_args_cleanForceMMFFf4)

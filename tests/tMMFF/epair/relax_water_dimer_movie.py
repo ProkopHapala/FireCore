@@ -149,10 +149,7 @@ def main(nsteps=400, frame_every=5, mode='split'):
             return [i for i, s in enumerate(species) if s == 'O']
 
         for istep in range(nsteps):
-            md.run_cleanForceMMFFf4()
-            md.run_nonbondPN()
-            if md.kernel_args_getMMFFf4 is not None: md.run_getMMFFf4()
-            if md.kernel_args_updateAtomsMMFFf4 is not None: md.run_updateAtomsMMFFf4()
+            md.run_step_PN()   # canonical production entry point (R1): clean -> nonbondPN -> bonded(+=) -> update(gather+move)
             if istep % frame_every == 0 or istep == nsteps - 1:
                 E, Fmax, pos = readback()
                 io = oxy_indices()
