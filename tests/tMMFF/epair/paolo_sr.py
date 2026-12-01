@@ -100,7 +100,7 @@ def load_epair_bundle(fname=BUNDLE):
             types[name] = {'H_real': vals[0], 'R_epair': vals[1], 'H_epair': vals[2]}
     for key in REQUIRED_CONFIG:
         if key not in config: raise ValueError(f"{fname}: required global config '@{key}' missing (need {REQUIRED_CONFIG})")
-    if int(config['sr_model']) != 3: raise ValueError(f"{fname}: this bundle is fitted for sr_model=3 (SR3 sech); got {config['sr_model']} — do not silently substitute models")
+    if config['sr_model'] != 3.0: raise ValueError(f"{fname}: this bundle is fitted for sr_model=3 (SR3 sech); got {config['sr_model']} — do not silently substitute models (exact match required, no integer truncation)")
     if not types: raise ValueError(f"{fname}: no type records parsed — empty or corrupt bundle")
     return config, types
 

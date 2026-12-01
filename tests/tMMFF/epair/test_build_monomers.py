@@ -38,6 +38,45 @@ def main():
     if nfail:
         print(f"BUILD_MONOMERS FAIL ({nfail}/{len(files)} failed)", flush=True)
         return 1
+
+    # --- Orientation assertions (review hardening — the carbonyl global-axis bug passed the print-only gate) ---
+    # 1) carbonyl lone pairs at exactly 120 deg to the C=O bond (sp2 trigonal, reference makeConfGeomPi)
+    print("checking carbonyl lone-pair angles (expect 120 deg)...", flush=True)
+    ncarb = 0
+    for f in files:
+        name = os.path.splitext(os.path.basename(f))[0]
+        fr = load_fragment(f, atom_types)
+        types, pos, qs, bonds, frag_of = assemble([fr])
+        mm, info = build_system(types, pos, qs, bonds, atom_types, frag_of=frag_of)
+        rep = site_geometry_report(mm, info)
+        for s in rep:
+            if s['kind'] == 'lonepair' and s['host_type'] in ('O3', 'O4') and len(s['angles_to_host_bonds']) == 1:
+                ang = s['angles_to_host_bonds'][0][1]
+                assert abs(ang - 120.0) < 0.5, f"{name}: carbonyl lone pair angle {ang:.2f} != 120 deg (local pi-frame construction broken)"
+                ncarb += 1
+    print(f"   {ncarb} carbonyl lone pairs at 120 deg OK", flush=True)
+
+    # 2) rotation covariance: rotating the input must rotate every site position exactly (global-axis construction fails this)
+    print("checking rotation covariance of site construction...", flush=True)
+    rng = np.random.default_rng(42)
+    A = rng.normal(size=(3, 3)); Q, _ = np.linalg.qr(A)   # random proper/improper rotation
+    for f in files:
+        name = os.path.splitext(os.path.basename(f))[0]
+        fr0 = load_fragment(f, atom_types)
+        fr1 = dict(fr0); fr1['pos'] = (Q @ fr0['pos'].T).T.copy()   # rotated input
+        types0, pos0, qs0, bonds0, fo0 = assemble([fr0])
+        types1, pos1, qs1, bonds1, fo1 = assemble([fr1])
+        mm0, info0 = build_system(types0, pos0, qs0, bonds0, atom_types, frag_of=fo0)
+        mm1, info1 = build_system(types1, pos1, qs1, bonds1, atom_types, frag_of=fo1)
+        assert len(info0['sites']) == len(info1['sites']), f"{name}: site count changed under rotation"
+        for s0, s1 in zip(info0['sites'], info1['sites']):
+            assert s0['iatom'] == s1['iatom'] and s0['host'] == s1['host'], f"{name}: site identity changed under rotation"
+            p0 = mm0.apos[s0['iatom'], :3].astype(np.float64)
+            p1 = mm1.apos[s1['iatom'], :3].astype(np.float64)
+            err = float(np.linalg.norm((Q @ p0) - p1))
+            assert err < 1e-4, f"{name}: site {s0['iatom']} (host {s0['host_type']}) breaks rotation covariance by {err:.4f} A — construction depends on global axes"
+    print(f"   rotation covariance OK (all sites, {len(files)} monomers)", flush=True)
+
     print(f"BUILD_MONOMERS PASS ({len(files)}/{len(files)} built)", flush=True)
     return 0
 

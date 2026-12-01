@@ -753,8 +753,14 @@ class MMFF:
         """
         LepairPN = Lepair
         KepairPN = Kepair
-        self.epair_node_exemption = True   # G2.1 typing-driven node/cap: types declaring epair sites (e.g. donor H7) are nodes even in capping elements; generic H_ stays a cap — the capping_atoms=set() force-node-all hack is NOT needed in this path
-        self.toMMFFsp3_loc(mol, atom_types, bRealloc=True, bEPairs=False, bUFF=bUFF, lone_pairs_pi=lone_pairs_pi, align_pi_vectors=align_pi_vectors)
+        # G2.1 typing-driven node/cap: types declaring epair sites (e.g. donor H7) are nodes even in capping elements; generic H_ stays a cap — the capping_atoms=set() force-node-all hack is NOT needed in this path.
+        # Save/restore: the flag must not leak into later legacy builds of this instance (review hardening).
+        epair_node_exemption_prev = getattr(self, 'epair_node_exemption', False)
+        self.epair_node_exemption = True
+        try:
+            self.toMMFFsp3_loc(mol, atom_types, bRealloc=True, bEPairs=False, bUFF=bUFF, lone_pairs_pi=lone_pairs_pi, align_pi_vectors=align_pi_vectors)
+        finally:
+            self.epair_node_exemption = epair_node_exemption_prev
 
         natom0   = int(self.natoms)
         nnode    = int(self.nnode)
@@ -766,8 +772,11 @@ class MMFF:
         pipos0   = self.pipos.copy() if self.pipos is not None else None
         type_names = list(atom_types.keys())
 
-        # First pass: ordinary electron-pair dummies, host-scan order. Geometry is recomputed from real bonded neighbors.
-        ep_jobs = []
+        # First pass: configuration geometry per host from real bonded neighbors.
+        # Reference: FireCore-fitREQH MMFFBuilder.h autoConfEPi/setPiLoop/addEpairsByPi — atoms with nb>=2
+        # derive pi-directions from their own bond frame; terminal nb==1 pi atoms (carbonyl O) INHERIT the
+        # pi-direction by iterative neighbor propagation, and their lone pairs are constructed in the local
+        # pi frame (makeConfGeomPi), NOT in the arbitrary global-axis frame of _getSomeOrtho.
         hs_by_host = {}
         for ia in range(nnode):
             ng = [int(x) for x in neighs0[ia] if int(x) >= 0]
@@ -782,8 +791,45 @@ class MMFF:
             at = atom_types[tname]
             npi = int(self.npi_list[ia]) if hasattr(self, 'npi_list') else int(getattr(at,'npi',0))
             self.makeConfGeom(hs, nb, npi)
-            hs_by_host[ia] = (hs, nb, at)
+            hs_by_host[ia] = (hs, nb, at, npi, ng)
+
+        # Pi-direction propagation (reference setPiLoop/setPiByNeigh): seeds = npi>0 hosts with nb>=2
+        # (hs[3] is determined by the bond frame there); terminal nb==1 pi atoms average their neighbors'
+        # pi directions iteratively until no new direction is set.
+        pi_dirs = {}
+        for ia, (hs, nb, at, npi, ng) in hs_by_host.items():
+            if npi > 0 and nb >= 2:
+                n = np.linalg.norm(hs[3])
+                if n > 1e-9: pi_dirs[ia] = hs[3] / n
+        for itr in range(10):
+            nnew = 0
+            for ia, (hs, nb, at, npi, ng) in hs_by_host.items():
+                if npi <= 0 or nb != 1 or ia in pi_dirs: continue
+                ja = ng[0]
+                if ja in pi_dirs:
+                    pi_dirs[ia] = pi_dirs[ja].copy()   # nb==1: single neighbor, sign irrelevant (epair pair is +/- symmetric)
+                    nnew += 1
+            if nnew == 0: break
+
+        # Second pass: epair jobs. nb==1 npi==1 hosts (carbonyl O) get the local-pi-frame construction
+        # (reference makeConfGeomPi): lone pairs at -u/2 +/- (sqrt(3)/2)*l, l = normalize(pi_dir x u).
+        ep_jobs = []
+        pi1_hosts = []   # hosts whose pipos entry must be overwritten with the propagated pi_dir
+        for ia in range(nnode):
+            if ia not in hs_by_host: continue
+            hs, nb, at, npi, ng = hs_by_host[ia]
             ne = int(self.nep_list[ia]) if hasattr(self, 'nep_list') else int(getattr(at,'nepair',0))
+            if ne > 0 and nb == 1 and npi == 1:
+                if ia not in pi_dirs: raise ValueError(f"PN epair geometry: host {ia} (nb=1,npi=1) has no propagated pi_dir — cannot build local-frame lone pairs")
+                u  = hs[0]
+                lf = np.cross(pi_dirs[ia], u)
+                nlf = np.linalg.norm(lf)
+                if nlf < 1e-9: raise ValueError(f"PN epair geometry: host {ia} pi_dir parallel to bond — degenerate local frame")
+                lf /= nlf
+                hs[1] = u*(-0.5) + lf*(+0.86602540378)
+                hs[2] = u*(-0.5) + lf*(-0.86602540378)
+                pi1_hosts.append(ia)
+            tname = self._pn_atom_type_name(mol, ia, atom_types)
             for j in range(ne):
                 k = nb + j
                 if k >= 4: raise ValueError(f"PN epair overflow host={ia} nb={nb} ne={ne}")
@@ -825,6 +871,8 @@ class MMFF:
         reqs1   = np.zeros((natoms1,4), dtype=np.float32)
         apos1[:natom0] = apos0[:natom0]
         apos1[natoms1:natoms1+nnode] = apos0[natom0:natom0+nnode]  # pi orientations remain vector-tail stride
+        for ia in pi1_hosts:
+            apos1[natoms1+ia,:3] = pi_dirs[ia].astype(np.float32)   # nb==1 npi==1: replace arbitrary _getSomeOrtho pi with the propagated local pi_dir
         neighs1[:natom0] = neighs0
         atypes1[:natom0] = atypes0
         # PN uses canonical AtomTypes.dat indices, not AtomicSystem's element-like mol2 type ids.

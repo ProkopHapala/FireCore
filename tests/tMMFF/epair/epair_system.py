@@ -58,13 +58,12 @@ def build_system(types, pos, qs, bonds, atom_types, frag_of=None, verbosity=0):
     mol = AtomicSystem(apos=pos.copy(), atypes=np.zeros(len(types), dtype=np.int32), enames=enames, qs=qs.copy())
     mol.atom_types_mmff = list(types)
     mol.bonds = np.array(bonds, dtype=np.int32)
+    bconfig, eptypes = load_epair_bundle()   # load+validate BEFORE any topology construction (review: bundle is the source of Lepairs/model settings)
     mm = MMFF_pyocl(bTorsion=False, verbosity=verbosity)
     mm.nPBC = (0, 0, 0)
     # NO capping_atoms hack: default {'H'} + epair_node_exemption inside toMMFFsp3_loc_PN (G2.1)
-    mm.toMMFFsp3_loc_PN(mol=mol, atom_types=atom_types)
+    mm.toMMFFsp3_loc_PN(mol=mol, atom_types=atom_types, Lepair=float(bconfig['Lepairs']))
     mm.make_back_neighs(b_cap_neighs=False)
-
-    bconfig, eptypes = load_epair_bundle()
     type_of_atom       = lambda ia:   types[int(mm.atom2orig[ia])]
     epair_type_of_host = lambda host: types[int(mm.atom2orig[host])]
     apply_epair_bundle(mm, type_of_atom, epair_type_of_host, eptypes, atom_types)
