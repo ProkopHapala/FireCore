@@ -1,5 +1,9 @@
 // relax_epair.cl — split PN short-range epair gather. Compose after EpairSR.cl and build with -DSR_EVAL=getSR4_EF.
-// Isolated v1 kernel: nPBC must be zero; nonzero PBC is host-rejected and produces NaN device evidence.
+// PBC: image traversal is generalized over nPBC extents (x-inner,y-mid,z-outer enumeration matching
+// relax_nonbond_pn.cl). Exclusion rows carry image-aware keys (ipbc<<24)|atom in PBC mode and plain
+// atom ids in non-PBC mode; rows are sorted atom-major then image-minor. Limitation: at most one
+// exclusion entry per (destination,source-atom) pair can match — multi-image exclusions of the same
+// atom pair (cells smaller than bond lengths) are not yet supported by the single-cursor comparison.
 
 typedef struct __attribute__ ((packed)){
     float4 a;
@@ -63,7 +67,14 @@ __kernel void addEpairPN_ex2(
     const int jmin   = bRealSpan ? idum0 : 0;
     const int jend   = bRealSpan ? natoms : idum0;
     const bool bPBC  = (nPBC.x+nPBC.y+nPBC.z)>0;
-    const bool bBadConfig = bPBC || (nL!=PN_TILE_WIDTH) || (idum0<0) || (idum0>natoms);
+    const bool bBadConfig = (nL!=PN_TILE_WIDTH) || (idum0<0) || (idum0>natoms);
+    const cl_Mat3 lvec = lvecs[iS];
+    const float3 shift0  = lvec.a.xyz*-nPBC.x + lvec.b.xyz*-nPBC.y + lvec.c.xyz*-nPBC.z;
+    const float3 shift_a = lvec.b.xyz + lvec.a.xyz*(nPBC.x*-2.f-1.f);
+    const float3 shift_b = lvec.c.xyz + lvec.b.xyz*(nPBC.y*-2.f-1.f);
+    const int nxim = nPBC.x*2+1;
+    const int nyim = nPBC.y*2+1;
+    const int nzim = nPBC.z*2+1;
 
     float3 posi = float3Zero;
     float4 srpi = float4Zero;
@@ -77,7 +88,7 @@ __kernel void addEpairPN_ex2(
         iex     = iaa*EXCL_MAX;
         iex_end = iex+EXCL_MAX-1;
         jex     = excl[iex];
-        while(jex!=-1 && jex<jmin){  // seek past all exclusions before a nonzero source-range start; rows are sorted absolute atom ids
+        while(jex!=-1 && (jex&0xFFFFFF)<jmin){  // seek past all exclusions before a nonzero source-range start; rows sorted atom-major (image bits high)
             if(iex<iex_end){ iex++; jex=excl[iex]; }
             else           { jex=-1; }
         }
@@ -98,22 +109,43 @@ __kernel void addEpairPN_ex2(
             for(int jl=0; jl<nL; jl++){
                 const int ja=j0+jl;
                 if(bValidDest && ja<jend){
-                    while(jex!=-1 && jex<ja){
+                    while(jex!=-1 && (jex&0xFFFFFF)<ja){
                         if(iex<iex_end){ iex++; jex=excl[iex]; }
                         else           { jex=-1; }
                     }
-                    if(jex!=ja){
-                        const float4 aj  = LATOMS[jl];
-                        const float4 srj = LSR   [jl];
-                        const float3 dp  = aj.xyz-posi;
-                        const float wreal = bRealSpan ? srpi.z : srj.z;
-                        const float e0    = bRealSpan ? srj.x  : srpi.x;
-                        const float e1    = bRealSpan ? srj.y  : srpi.y;
-                        const float A     = sEpairs*e0*wreal;
-                        const float B     = sEpairs*e1*wreal;
-                        float4 fij        = SR_EVAL( dp, A, B, iSRcut2 );
-                        fij.w            *= 0.5f;  // half per directed visit; force lanes remain full endpoint contributions
-                        fe               += fij;
+                    const float4 aj  = LATOMS[jl];
+                    const float4 srj = LSR   [jl];
+                    const float wreal = bRealSpan ? srpi.z : srj.z;
+                    const float e0    = bRealSpan ? srj.x  : srpi.x;
+                    const float e1    = bRealSpan ? srj.y  : srpi.y;
+                    const float A     = sEpairs*e0*wreal;
+                    const float B     = sEpairs*e1*wreal;
+                    float3 dp0        = aj.xyz-posi;
+                    if(bPBC){
+                        int ipbc=0;
+                        float3 dp = dp0 + shift0;
+                        for(int iz=0; iz<nzim; iz++){
+                            for(int iy=0; iy<nyim; iy++){
+                                for(int ix=0; ix<nxim; ix++){
+                                    const int jac = (ipbc<<24)|ja;
+                                    if(jex!=jac){
+                                        float4 fij  = SR_EVAL( dp, A, B, iSRcut2 );
+                                        fij.w      *= 0.5f;  // half per directed visit; force lanes remain full endpoint contributions
+                                        fe         += fij;
+                                    }
+                                    ipbc++;
+                                    dp += lvec.a.xyz;
+                                }
+                                dp += shift_a;
+                            }
+                            dp += shift_b;
+                        }
+                    }else{
+                        if(jex!=ja){
+                            float4 fij  = SR_EVAL( dp0, A, B, iSRcut2 );
+                            fij.w      *= 0.5f;  // half per directed visit; force lanes remain full endpoint contributions
+                            fe         += fij;
+                        }
                     }
                 }
             }

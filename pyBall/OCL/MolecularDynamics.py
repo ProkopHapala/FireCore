@@ -775,7 +775,8 @@ class MolecularDynamics(OpenCLBase):
         print(f"MolecularDynamics::init_PN(sr_model={sr_model},SRcut={SRcut},sEpairs={sEpairs},mode={mode},idum0={idum0},ndum={ndum},Rdamp={Rdamp},alphaMorse={alphaMorse})")
         if sr_model != 4:       raise ValueError(f"init_PN(): unsupported sr_model={sr_model} (v1 supports only 4=SR4)")
         if mode not in ('fused', 'split'): raise ValueError(f"init_PN(): unsupported mode='{mode}' (use 'fused' or 'split')")
-        if tuple(self.nPBC) != (0, 0, 0): raise ValueError(f"init_PN(): periodic PN evaluation is unsupported in v1 (nPBC={self.nPBC}); use isolated nPBC=(0,0,0)")
+        # PBC supported since the follow-up: kernels enumerate images over nPBC extents; exclusion keys
+        # must be image-aware (pack_system upgrades plain keys to self-image keys automatically).
         if idum0 is None or ndum is None: raise ValueError("init_PN(): idum0 and ndum are required (from the PN layout export)")
         if not (0 < idum0 <= self.natoms):  raise ValueError(f"init_PN(): idum0={idum0} out of range for natoms={self.natoms}")
         if idum0 + ndum != self.natoms:     raise ValueError(f"init_PN(): idum0({idum0})+ndum({ndum}) != natoms({self.natoms}) — heterogeneous or non-contiguous dummy layout unsupported")
@@ -1837,8 +1838,20 @@ class MolecularDynamics(OpenCLBase):
         if self.enable_nonbond and (self.buffer_dict.get('excl') is not None):
             if getattr(mmff, 'excl', None) is None:
                 raise ValueError("enable_nonbond=True but mmff.excl is None; build exclusions before pack_system()")
+            excl_arr = self._int32(mmff.excl).copy()
+            # PBC image-aware keys: kernels compare jac=(ipbc<<24)|ja per image, so plain atom-id keys
+            # would match only the corner image (ipbc=0) and leave bonded self-image pairs unexcluded.
+            # Bonds of molecular systems are intra-cell, so every plain key maps to the self-image key.
+            # Entries that already carry image bits (high byte nonzero) pass through unchanged.
+            nPBC = getattr(self, 'nPBC', (0, 0, 0))
+            if any(int(v) != 0 for v in nPBC):
+                nx, ny, nz = (int(nPBC[0]), int(nPBC[1]), int(nPBC[2]))
+                ipbc0 = nx + (2 * nx + 1) * (ny + (2 * ny + 1) * nz)  # zero-shift image index, x-inner/z-outer
+                rows = excl_arr.reshape(-1, 16)
+                mask = (rows != -1) & ((rows.astype(np.uint32) & np.uint32(0xFF000000)) == 0)
+                rows[mask] = (np.int32(ipbc0 << 24) | rows[mask])
             offset_excl = iSys * natoms * 16 * np.int32().itemsize
-            self.toGPU('excl', self._int32(mmff.excl), byte_offset=offset_excl)
+            self.toGPU('excl', excl_arr, byte_offset=offset_excl)
         # PN SR records (atom stride float4); required when PN dispatch is configured — zero-filled otherwise
         if self.buffer_dict.get('srParams') is not None:
             srp = getattr(mmff, 'srParams', None)

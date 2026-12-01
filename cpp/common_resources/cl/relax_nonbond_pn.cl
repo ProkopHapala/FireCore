@@ -74,6 +74,10 @@ inline float4 getRealRealD5_pn( float3 dp, float4 REQ, float4 GFFParams ){
     const float3 shift0  = lvec.a.xyz*-nPBC.x + lvec.b.xyz*-nPBC.y + lvec.c.xyz*-nPBC.z; \
     const float3 shift_a = lvec.b.xyz + lvec.a.xyz*(nPBC.x*-2.f-1.f); \
     const float3 shift_b = lvec.c.xyz + lvec.b.xyz*(nPBC.y*-2.f-1.f); \
+    const int nxim = nPBC.x*2+1; \
+    const int nyim = nPBC.y*2+1; \
+    const int nzim = nPBC.z*2+1; \
+    const int ipbc0 = nPBC.x + nxim*(nPBC.y + nyim*nPBC.z); \
     float4 fe = float4Zero
 
 #define PN_EX2_TILE_TRAVERSE(jlimit, bEvaluate, PAIR_EVAL, energyScale) \
@@ -86,7 +90,7 @@ inline float4 getRealRealD5_pn( float3 dp, float4 REQ, float4 GFFParams ){
         barrier(CLK_LOCAL_MEM_FENCE); \
         for(int jl=0; jl<nL; jl++){ \
             const int ja=j0+jl; \
-            if((bEvaluate) && (ja!=iG) && (ja<(jlimit))){ \
+            if((bEvaluate) && (ja<(jlimit))){ \
                 const float4 aj = LATOMS[jl]; \
                 float4 REQK     = LCLJS [jl]; \
                 float3 dp       = aj.xyz-posi; \
@@ -102,21 +106,24 @@ inline float4 getRealRealD5_pn( float3 dp, float4 REQ, float4 GFFParams ){
                 if(bPBC){ \
                     int ipbc=0; \
                     dp += shift0; \
-                    for(int iy=0; iy<3; iy++){ \
-                        for(int ix=0; ix<3; ix++){ \
-                            const int jac = (ipbc<<24)|ja; \
-                            if(jex!=jac){ \
-                                float4 fij = PAIR_EVAL( dp, REQK, GFFParams ); \
-                                fij.w *= energyScale; \
-                                fe += fij; \
+                    for(int iz=0; iz<nzim; iz++){ \
+                        for(int iy=0; iy<nyim; iy++){ \
+                            for(int ix=0; ix<nxim; ix++){ \
+                                const int jac = (ipbc<<24)|ja; \
+                                if((jex!=jac) && !((ja==iG) && (ipbc==ipbc0))){ \
+                                    float4 fij = PAIR_EVAL( dp, REQK, GFFParams ); \
+                                    fij.w *= energyScale; \
+                                    fe += fij; \
+                                } \
+                                ipbc++; \
+                                dp += lvec.a.xyz; \
                             } \
-                            ipbc++; \
-                            dp += lvec.a.xyz; \
+                            dp += shift_a; \
                         } \
-                        dp += shift_a; \
+                        dp += shift_b; \
                     } \
                 }else{ \
-                    if(jex!=ja){ \
+                    if((jex!=ja) && (ja!=iG)){ \
                         float4 fij = PAIR_EVAL( dp, REQK, GFFParams ); \
                         fij.w *= energyScale; \
                         fe += fij; \
@@ -242,7 +249,7 @@ __kernel void getNonBondPN_ex2(
         barrier(CLK_LOCAL_MEM_FENCE);
         for(int jl=0; jl<nL; jl++){
             const int ja=j0+jl;
-            if(bActiveDest && (ja!=iG) && (ja<natoms)){
+            if(bActiveDest && (ja<natoms)){
                 const float4 aj  = LATOMS[jl];
                 const float4 REQj = LCLJS[jl];
                 const bool bSrcDummy = ja>=idum0;
@@ -258,19 +265,22 @@ __kernel void getNonBondPN_ex2(
                 if(bPBC){
                     int ipbc=0;
                     dp += shift0;
-                    for(int iy=0; iy<3; iy++){
-                        for(int ix=0; ix<3; ix++){
-                            const int jac = (ipbc<<24)|ja;
-                            if(jex!=jac){
-                                fe += evalPNPairImage_pn( dp, REQj, REQKi, srDest, bDestDummy, bSrcDummy, srParams, jaa, GFFParams, iSRcut2, sEpairs );
+                    for(int iz=0; iz<nzim; iz++){
+                        for(int iy=0; iy<nyim; iy++){
+                            for(int ix=0; ix<nxim; ix++){
+                                const int jac = (ipbc<<24)|ja;
+                                if((jex!=jac) && !((ja==iG) && (ipbc==ipbc0))){
+                                    fe += evalPNPairImage_pn( dp, REQj, REQKi, srDest, bDestDummy, bSrcDummy, srParams, jaa, GFFParams, iSRcut2, sEpairs );
+                                }
+                                ipbc++;
+                                dp += lvec.a.xyz;
                             }
-                            ipbc++;
-                            dp += lvec.a.xyz;
+                            dp += shift_a;
                         }
-                        dp += shift_a;
+                        dp += shift_b;
                     }
                 }else{
-                    if(jex!=ja){
+                    if((jex!=ja) && (ja!=iG)){
                         fe += evalPNPairImage_pn( dp, REQj, REQKi, srDest, bDestDummy, bSrcDummy, srParams, jaa, GFFParams, iSRcut2, sEpairs );
                     }
                 }
