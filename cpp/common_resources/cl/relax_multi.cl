@@ -527,7 +527,7 @@ __kernel void getMMFFf4(
             float ksp = Kspi[i];
             if(ksp>1.e-6){
                 esp += evalAngCos( (float4){hpi,1.}, h, ksp, par.w, &f1, &f2 );   fpi+=f1; fa-=f2;  fbs[i]+=f2;    //   pi-planarization (orthogonality), fpi is force on pi-orbital, fbs[i] is recoil force on i-th neighbor
-                E+=epp;
+                E+=esp;   // R2.2 fix: was E+=epp — pi-pi energy double-counted and pi-sigma energy never counted (forces were always correct; mattered only once bonded energy export was added)
             }
         }
 
@@ -592,7 +592,7 @@ __kernel void getMMFFf4(
         //fneigh[i4p+i] = (float4){fps[i],0};
     }
     //fapos[iav     ] = (float4){fa ,0}; // If we do  run it as first forcefield
-    fapos[iav       ] += (float4){fa ,0};  // If we not run it as first forcefield
+    fapos[iav       ] += (float4){fa ,E};  // If we not run it as first forcefield; R2.2: bonded energy now exported in .w — accumulates onto nonbonded energy already in atom rows (multiplicity: bonds/pi-pi guarded by iG<ing => once per bond; angular/pi-sigma are per-node properties => once per node)
     //fapos[iav+nAtoms]  = (float4){fpi,0};
 
 }
@@ -1090,6 +1090,36 @@ float hashf_wang( float val, float xmin, float xmax) {
 
 // Assemble recoil forces from neighbors and  update atoms positions and velocities
 //__attribute__((reqd_work_group_size(1,1,1)))
+// Gather recoil forces from fneigh onto atoms WITHOUT moving them (R2.1) — the evaluation-only counterpart
+// of updateAtomsMMFFf4's gather stage. After clean->nonbonded->getMMFFf4, atom rows of aforce contain only
+// the direct (node-own + nonbonded) forces; capping/dummy atoms have nothing — their forces live in the
+// recoil slots of fneigh. This kernel completes the force field evaluation in-place: aforce becomes the
+// complete RAW (unclamped) force on the CURRENT positions, enabling force/energy reporting on identical
+// positions, separated from any integration step.
+__kernel void gatherRecoilMMFFf4(
+    const int4        n,            // 1 // (natoms,nnode) dimensions of the system
+    __global float4*  aforce,       // 2 // forces on atoms (in-place completion)
+    __global float4*  fneigh,       // 3 // recoil forces on neighbors (and pi-orbitals)
+    __global int4*    bkNeighs      // 4 // back neighbors indices (for recoil forces)
+){
+    const int natoms=n.x;
+    const int nnode =n.y;
+    const int nvec  = natoms+nnode;
+    const int iG = get_global_id(0);
+    if(iG>=nvec) return;
+    const int iS = get_global_id(1);
+    const int iav = iG + iS*nvec;
+    float4 fe = aforce[iav];           // direct force so far (.w carries accumulated energy — preserved)
+    const int4 ngs = bkNeighs[iav];    // back-neighbor recoil slots (packed ia*4+ib, system-shifted on CPU)
+    float4 frec = float4Zero;
+    if(ngs.x>=0){ frec += fneigh[ngs.x]; }
+    if(ngs.y>=0){ frec += fneigh[ngs.y]; }
+    if(ngs.z>=0){ frec += fneigh[ngs.z]; }
+    if(ngs.w>=0){ frec += fneigh[ngs.w]; }
+    fe.xyz        += frec.xyz;         // complete the force; energy (.w) must NOT gather recoil slots (they carry none)
+    aforce[iav]    = fe;
+}
+
 __kernel void updateAtomsMMFFf4(
     const int4        n,            // 1 // (natoms,nnode) dimensions of the system
     __global float4*  apos,         // 2 // positions of atoms  (including node atoms [0:nnode] and capping atoms [nnode:natoms] and pi-orbitals [natoms:natoms+nnode] )
@@ -1185,7 +1215,9 @@ __kernel void updateAtomsMMFFf4(
     }
     #endif
     }
- // ---- Limit Forces - WARNING: this can lead to drift; prefer limiting in forcefield kernels when possible
+ // ---- Store raw (pre-clamp) force BEFORE limiting - the stored force is the true force-field force (R2.1);
+    //      clamping/damping below affects only the integration step, never the reported force
+    aforce[iav] = fe;             // store raw force-field force (recoil-gathered, unclamped) — constraints/walls added after this store affect only the move, not the readout
     float Flimit = MDpars.z;
     if(Flimit>0){
         float fr2 = dot(fe.xyz,fe.xyz);  // squared force
@@ -1193,7 +1225,6 @@ __kernel void updateAtomsMMFFf4(
     }
 
     // =============== FORCE DONE
-    aforce[iav] = fe;             // store force before limit
     //aforce[iav] = float4Zero;   // clean force   : This can be done in the first forcefield run (best is NBFF)
 
     // =============== DYNAMICS

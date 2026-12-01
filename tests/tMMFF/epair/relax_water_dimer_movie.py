@@ -129,7 +129,10 @@ def main(nsteps=400, frame_every=5, mode='split'):
         cl.enqueue_copy(md.queue, buf, md.buffer_dict['aforce'])
         cl.enqueue_copy(md.queue, posbuf, md.buffer_dict['apos'])
         md.queue.finish()
-        return float(buf[:, 3].sum()), float(np.abs(buf[:, :3]).max()), posbuf[:natoms, :3].copy()
+        # energy/forces meaningful on atom rows only; Fmax = max per-atom force-vector NORM (not Cartesian component) — R2.4 declared units eV/A
+        E = float(buf[:natoms, 3].astype(np.float64).sum())
+        Fn = float(np.linalg.norm(buf[:natoms, :3].astype(np.float64), axis=1).max())
+        return E, Fn, posbuf[:natoms, :3].copy()
 
     movie_path = os.path.join(out_dir, f"water_dimer_relax_{mode}.xyz")
     log_path = os.path.join(out_dir, f"water_dimer_relax_{mode}.log")
@@ -142,8 +145,8 @@ def main(nsteps=400, frame_every=5, mode='split'):
         md.run_cleanForceMMFFf4()
         md.run_nonbondPN()
         E0, Fmax0, p0 = readback()
-        print(f"initial: Enonbond={E0:.6f} Fmax={Fmax0:.4f}", flush=True)
-        flog.write(f"# step Enonbond Fmax O-O_dist H-bond_angle\n")
+        print(f"initial: Etotal(post-move approximate)={E0:.6f} Fmax={Fmax0:.4f}", flush=True)
+        flog.write(f"# step Etotal Fmax O-O_dist H-bond_angle  (in-loop diagnostics are post-move approximate; final verdict uses evaluate_forces_PN on final coordinates)\n")
 
         def oxy_indices():
             return [i for i, s in enumerate(species) if s == 'O']
@@ -172,7 +175,7 @@ def main(nsteps=400, frame_every=5, mode='split'):
                                         if best is None or a < best: best = a   # smallest donor-O angle = the H-bonded H (linear: ~0 deg)
                     if best is not None: ang = best
                 flog.write(f"{istep} {E:.6f} {Fmax:.6f} {doo:.4f} {ang:.2f}\n"); flog.flush()
-                fmovie.write(f"{natoms}\nstep {istep} Enonbond={E:.5f} Fmax={Fmax:.4f} O-O={doo:.3f} ang={ang:.1f}\n")
+                fmovie.write(f"{natoms}\nstep {istep} Etotal={E:.5f} Fmax={Fmax:.4f} O-O={doo:.3f} ang={ang:.1f}\n")
                 for ia in range(natoms):
                     fmovie.write(f"{species[ia]} {pos[ia][0]:.6f} {pos[ia][1]:.6f} {pos[ia][2]:.6f}\n")
                 nframes += 1
@@ -180,18 +183,30 @@ def main(nsteps=400, frame_every=5, mode='split'):
                     print(f"  step {istep:4d}/{nsteps}: E={E:9.5f} Fmax={Fmax:8.4f} O-O={doo:.3f} ang={ang:6.1f}", flush=True)
         print(f"movie written: {nframes} frames -> {movie_path}", flush=True)
 
-    # final geometry analysis
+    # final geometry analysis — R2.1/R2.4: evaluate the full objective and RAW unclamped forces on the
+    # FINAL coordinates (evaluate_forces_PN performs no move, no clamp, no constraint additions), so the
+    # convergence residual is physically meaningful. Declared norm: max per-atom force-vector norm [eV/A].
+    FTOL = 0.01   # predeclared convergence gate [eV/A] — validated relaxed state reaches ~0.003-0.005
+    md.evaluate_forces_PN()
     E, Fmax, pos = readback()
     io = [i for i, s in enumerate(species) if s == 'O']
     doo = float(np.linalg.norm(pos[io[1]] - pos[io[0]]))
-    print(f"FINAL: E={E:.6f} Fmax={Fmax:.4f} O-O distance={doo:.4f} A", flush=True)
+    print(f"FINAL: Etotal={E:.6f} eV (nonbonded+bonded objective)  Fmax_raw={Fmax:.5f} eV/A  O-O distance={doo:.4f} A", flush=True)
     # dummy positions relative to oxygens: report dummy-host distances (spring stretch)
     for ia in range(idum0, natoms):
         h = int(mm.epairHost[ia - idum0])
         dh = float(np.linalg.norm(pos[ia] - pos[h]))
         print(f"  dummy {ia} (host {h}): host distance {dh:.4f} A", flush=True)
-    print(f"RELAX_MOVIE {'PASS' if np.isfinite(E) else 'FAIL'}", flush=True)
-    return 0 if np.isfinite(E) else 1
+    fails = []
+    if not np.isfinite(E):    fails.append("total energy is NaN/inf")
+    if not np.isfinite(Fmax): fails.append("forces are NaN/inf")
+    if Fmax > FTOL:           fails.append(f"not converged: Fmax {Fmax:.5f} eV/A exceeds predeclared threshold {FTOL} eV/A (run longer or check physics)")
+    if fails:
+        print(f"RELAX_MOVIE FAIL ({len(fails)}):", flush=True)
+        for f_ in fails: print(f"  - {f_}", flush=True)
+        return 1
+    print(f"RELAX_MOVIE PASS (converged: Fmax {Fmax:.5f} <= {FTOL} eV/A)", flush=True)
+    return 0
 
 
 if __name__ == "__main__":

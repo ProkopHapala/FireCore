@@ -548,6 +548,13 @@ class MolecularDynamics(OpenCLBase):
             else:
                 warn_skip("updateAtomsMMFFf4_rot", missing)
         #self.kernel_args_updateAtomsMMFFf4_RATTLE = self.generate_kernel_args("updateAtomsMMFFf4_RATTLE")
+        self.kernel_args_gatherRecoilMMFFf4 = None
+        if "gatherRecoilMMFFf4" in self.kernelheaders:
+            ok, missing = can_bind_kernel("gatherRecoilMMFFf4")
+            if ok:
+                self.kernel_args_gatherRecoilMMFFf4 = self.generate_kernel_args("gatherRecoilMMFFf4")
+            else:
+                warn_skip("gatherRecoilMMFFf4", missing)
         self.kernel_args_cleanForceMMFFf4 = None
         ok, missing = can_bind_kernel("cleanForceMMFFf4")
         if ok:
@@ -996,6 +1003,27 @@ class MolecularDynamics(OpenCLBase):
         # into the next system's memory, corrupting geometry (observed as stretched molecules in multi-system runs).
         sz = (int(self.nvecs), int(self.nSystems))
         self.prg.updateAtomsMMFFf4(self.queue, sz, None, *self.kernel_args_updateAtomsMMFFf4)
+
+    def run_gatherRecoilMMFFf4(self):
+        """Evaluation-only recoil gather (R2.1): completes aforce in-place to the full raw force-field
+        force on the CURRENT positions without moving anything. Must run after getMMFFf4."""
+        if self.kernel_args_gatherRecoilMMFFf4 is None: raise RuntimeError("run_gatherRecoilMMFFf4(): kernel not set up (gatherRecoilMMFFf4 missing from composed source or buffers incomplete)")
+        sz = (int(self.nvecs), int(self.nSystems))
+        self.prg.gatherRecoilMMFFf4(self.queue, sz, None, *self.kernel_args_gatherRecoilMMFFf4)
+        self.queue.finish()
+
+    def evaluate_forces_PN(self):
+        """R2.1 force/energy evaluation on fixed positions, separated from any move (the diagnostic and
+        convergence-test counterpart of run_step_PN). Sequence: clean -> nonbondPN -> bonded(+=) ->
+        gatherRecoil. Afterwards aforce holds the complete RAW unclamped force-field forces AND the
+        energies (.w: nonbonded + bonded per atom) on the CURRENT positions — no clamping, no motion,
+        no constraint/wall additions. Cost: one full force evaluation; use for convergence tests,
+        scan/FD oracles and final-coordinate reporting, not inside the production loop."""
+        self._pn_preflight_step()
+        self.run_cleanForceMMFFf4()
+        self.run_nonbondPN()
+        self.run_getMMFFf4()
+        self.run_gatherRecoilMMFFf4()
         self.queue.finish()
     
     def run_updateAtomsMMFFf4_rot(self):
