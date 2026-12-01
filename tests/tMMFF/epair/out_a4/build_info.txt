@@ -1,0 +1,9 @@
+A4 pinned-reference build information
+reference=/home/prokophapala/git/FireCore-fitREQH
+reference_commit=34bc2664ac547926759403f627cc0b829b711adb
+compiler=g++
+flags=-std=c++20 -O2 -fPIC -fno-strict-aliasing -w -shared
+includes=-I/home/prokophapala/git/FireCore-fitREQH/cpp/common -I/home/prokophapala/git/FireCore-fitREQH/cpp/common/math -I/home/prokophapala/git/FireCore-fitREQH/cpp/common/molecular -I/home/prokophapala/git/FireCore-fitREQH/cpp/common/dataStructures
+reference_command=g++ -std=c++20 -O2 -fPIC -fno-strict-aliasing -w -shared /home/prokophapala/git/FireCore-fitREQH/cpp/libs/Molecular/FitREQ_PN_lib.cpp -o /tmp/firecore_a4_fitreqh_build/libFitREQ_PN_lib.so -I/home/prokophapala/git/FireCore-fitREQH/cpp/common -I/home/prokophapala/git/FireCore-fitREQH/cpp/common/math -I/home/prokophapala/git/FireCore-fitREQH/cpp/common/molecular -I/home/prokophapala/git/FireCore-fitREQH/cpp/common/dataStructures
+adapter_command=g++ -std=c++20 -O2 -fPIC -fno-strict-aliasing -w -shared /tmp/firecore_a4_fitreqh_build/fitreq_pn_a4_adapter.cpp -o /tmp/firecore_a4_fitreqh_build/libfitreq_pn_a4_adapter.so -I/home/prokophapala/git/FireCore-fitREQH/cpp/common -I/home/prokophapala/git/FireCore-fitREQH/cpp/common/math -I/home/prokophapala/git/FireCore-fitREQH/cpp/common/molecular -I/home/prokophapala/git/FireCore-fitREQH/cpp/common/dataStructures
+note=reference source tree is read-only; all compilation products are under /tmp/firecore_a4_fitreqh_build

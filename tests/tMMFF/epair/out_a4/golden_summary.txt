@@ -1,0 +1,52 @@
+A4 golden summary
+======================================================================
+reference commit 34bc2664ac547926759403f627cc0b829b711adb
+settings {"Epairs": 1, "Lepairs": 0.5, "SR4m": 2, "SR4n": 2, "SRcut": 1.5, "bPN": true, "iCoul": 1, "iEpairs": 4, "iHbond": 2, "ivdW": 4, "kMorse": 1.7, "sCoul": 1.0, "sEpairs": 1.0, "sHcorr": 1.0, "svdW": 1.0}
+component order below is explicit: Coul, vdW, Hcorr, Epairs
+
+F1_water_dimer: natoms=14 n0=7 nep=8 file=/home/prokophapala/git/FireCore/tests/tMMFF/epair/goldens/F1_water_dimer.npz
+  E_Coul=-2.6408905396789006e-01  E_vdW= 3.1870835228629507e-01  E_Hcorr=-4.1667968016210850e-03  E_Epairs=-5.5164350156595900e-04  E_total= 4.9900858015217965e-02
+  SR-only E=-5.5164350156595900e-04; pair_sum=-5.5164350156595889e-04; pair_sum_diff=1.084e-19
+  mixed pairs=24 active_within_cutoff=3; FD max|F_h4-F_h5|=8.760e-10
+  FD net force=(-5.421e-16,0.000e+00,0.000e+00) net torque=(0.000e+00,0.000e+00,-5.443e-20)
+  fragment-swap absdiff=1.110e-16; reconstruction err=1.110e-16; dummy |r|-L maxerr=5.551e-17
+  close dummy-dummy pairs=2 max_abs_dummy_dummy_epair=0.000e+00; zero-real-weight max_abs_epair=0.000e+00
+
+F2_ch2o_hf: natoms=10 n0=6 nep=4 file=/home/prokophapala/git/FireCore/tests/tMMFF/epair/goldens/F2_ch2o_hf.npz
+  E_Coul=-2.2652068457843144e-01  E_vdW= 3.4027606831092927e-01  E_Hcorr=-3.4281158775473137e-03  E_Epairs=-2.7871776000000011e-03  E_total= 1.0754009025495052e-01
+  SR-only E=-2.7871776000000011e-03; pair_sum=-2.7871776000000011e-03; pair_sum_diff=0.000e+00
+  mixed pairs=12 active_within_cutoff=2; FD max|F_h4-F_h5|=2.355e-10
+  FD net force=(0.000e+00,0.000e+00,0.000e+00) net torque=(-4.600e-31,3.379e-19,-9.156e-15)
+  fragment-swap absdiff=5.551e-17; reconstruction err=0.000e+00; dummy |r|-L maxerr=0.000e+00
+  close dummy-dummy pairs=1 max_abs_dummy_dummy_epair=0.000e+00; zero-real-weight max_abs_epair=0.000e+00
+
+F3_synthetic_mixed: natoms=8 n0=4 nep=4 file=/home/prokophapala/git/FireCore/tests/tMMFF/epair/goldens/F3_synthetic_mixed.npz
+  E_Coul=-8.7891898973868815e-02  E_vdW= 9.8967679669660544e+00  E_Hcorr=-1.4204646662267541e-02  E_Epairs=-3.0224937338820292e-03  E_total= 9.7916489275960359e+00
+  SR-only E=-3.0224937338820292e-03; pair_sum=-3.0224937338820292e-03; pair_sum_diff=0.000e+00
+  mixed pairs=8 active_within_cutoff=6; FD max|F_h4-F_h5|=4.570e-10
+  FD net force=(0.000e+00,-4.337e-15,-4.337e-15) net torque=(6.139e-12,-4.546e-11,1.923e-10)
+  fragment-swap absdiff=0.000e+00; reconstruction err=0.000e+00; dummy |r|-L maxerr=0.000e+00
+  close dummy-dummy pairs=3 max_abs_dummy_dummy_epair=0.000e+00; zero-real-weight max_abs_epair=0.000e+00
+
+F4_synthetic_zero_weight: natoms=3 n0=1 nep=1 file=/home/prokophapala/git/FireCore/tests/tMMFF/epair/goldens/F4_synthetic_zero_weight.npz
+  E_Coul= 7.9998027175000014e-02  E_vdW= 1.5441385326367176e+00  E_Hcorr= 0.0000000000000000e+00  E_Epairs= 0.0000000000000000e+00  E_total= 1.6241365598117177e+00
+  SR-only E= 0.0000000000000000e+00; pair_sum= 0.0000000000000000e+00; pair_sum_diff=0.000e+00
+  mixed pairs=1 active_within_cutoff=1; FD max|F_h4-F_h5|=0.000e+00
+  FD net force=(0.000e+00,0.000e+00,0.000e+00) net torque=(0.000e+00,0.000e+00,0.000e+00)
+  fragment-swap absdiff=0.000e+00; reconstruction err=0.000e+00; dummy |r|-L maxerr=0.000e+00
+  close dummy-dummy pairs=0 max_abs_dummy_dummy_epair=0.000e+00; zero-real-weight max_abs_epair=0.000e+00
+
+F5_synthetic_dummy_zero: natoms=4 n0=2 nep=2 file=/home/prokophapala/git/FireCore/tests/tMMFF/epair/goldens/F5_synthetic_dummy_zero.npz
+  E_Coul= 0.0000000000000000e+00  E_vdW= 3.4843306461119802e+01  E_Hcorr= 0.0000000000000000e+00  E_Epairs=-2.2228081777777776e-02  E_total= 3.4821078379342026e+01
+  SR-only E=-2.2228081777777776e-02; pair_sum=-2.2228081777777776e-02; pair_sum_diff=0.000e+00
+  mixed pairs=2 active_within_cutoff=2; FD max|F_h4-F_h5|=9.947e-11
+  FD net force=(0.000e+00,0.000e+00,0.000e+00) net torque=(0.000e+00,0.000e+00,0.000e+00)
+  fragment-swap absdiff=0.000e+00; reconstruction err=0.000e+00; dummy |r|-L maxerr=0.000e+00
+  close dummy-dummy pairs=1 max_abs_dummy_dummy_epair=0.000e+00; zero-real-weight max_abs_epair=0.000e+00
+
+Regeneration comparison before overwrite:
+  F1_water_dimer: reproduced compared_arrays=60 max_abs_diff=0.000e+00
+  F2_ch2o_hf: reproduced compared_arrays=60 max_abs_diff=0.000e+00
+  F3_synthetic_mixed: reproduced compared_arrays=60 max_abs_diff=0.000e+00
+  F4_synthetic_zero_weight: reproduced compared_arrays=60 max_abs_diff=0.000e+00
+  F5_synthetic_dummy_zero: reproduced compared_arrays=60 max_abs_diff=0.000e+00

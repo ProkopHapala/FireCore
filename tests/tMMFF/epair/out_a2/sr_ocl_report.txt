@@ -1,0 +1,313 @@
+=== EpairSR OpenCL validation start ===
+repo=/home/prokophapala/git/FireCore
+epair_source=/home/prokophapala/git/FireCore/cpp/common_resources/cl/EpairSR.cl
+epair_sha256=3adbd5882b1a9c145896ac300d9abc9a2ba4012d1883a021ad115b2b75869cea
+scan: r in [0.05,2.0] A, NR=200, directions=8, SRcut=1.5, radial_combos=[(0.5, 0.6), (-0.3, 1.0)], SR4_combos=[(1.0, 0.5), (0.7, -0.4)]
+directions rows (normalized): [[ 1.          0.          0.        ]
+ [ 0.          1.          0.        ]
+ [ 0.          0.          1.        ]
+ [ 0.57735027  0.57735027  0.57735027]
+ [ 0.57735027 -0.57735027  0.57735027]
+ [-0.57735027  0.57735027  0.57735027]
+ [ 0.57735027  0.57735027 -0.57735027]
+ [ 0.260775   -0.80500108  0.53288804]]
+calibrated tolerances: E atol=5.0e-07, F vector atol=2.0e-06, rtol=1.0e-05; FD atol=3.0e-04, rtol=5.0e-03
+SR6 stable-energy algebra check: max |q(s)-[1-10t^3+15t^4-6t^5]|=2.643e-15 over 10001 float64 points
+device=NVIDIA GeForce GTX 1650 platform=NVIDIA CUDA version=OpenCL 3.0 CUDA driver=530.41.03
+compile-time binding evidence: scan kernel contains SR_EVAL call count=1, runtime model switch present=False; binding is supplied only by -DSR_EVAL=getSR<k>_EF
+negative build without -DSR_EVAL: FAILED AS DESIRED; log saved to build_missing_SR_EVAL.log; first line=clBuildProgram failed: BUILD_PROGRAM_FAILURE - clBuildProgram failed: BUILD_PROGRAM_FAILURE - clBuildProgram failed: BUILD_PROGRAM_FAILURE
+--- SR1 ---
+build SR1: OK  composed=sr1_composed.cl sha256=a3488e3ff4cca59d actual_options='-cl-std=CL2.0 -DSR_EVAL=getSR1_EF -I /home/prokophapala/SW/pyopencl-2025.2.6/pyopencl/cl'
+scan inputs n=3200 shape=(2, 200, 8) norm_info=[((0.5, 0.6), 0.5, 0.6, 1.0), ((-0.3, 1.0), -0.3, 1.0, 1.0)] ic2_float32=np.float32(0.44444445)
+finite scan output: True; zero rows beyond cutoff count=832
+parity SR1: E max_abs=5.179e-08 max_rel=1.402e-05 worst_ratio=0.018 at combo/r/dir=(np.int64(1), np.int64(56), np.int64(7)) gpu=-1.07021816e-01 ref=-1.07021844e-01
+parity SR1: F max_abs=1.832e-07 max_rel=7.206e-06 worst_ratio=0.021 at combo/r/dir=(np.int64(0), np.int64(25), np.int64(7)) gpuF=array([-0.16991153,  0.52450955, -0.34721053], dtype=float32) refF=array([-0.16991149,  0.5245094 , -0.34721043])
+edge SR1 origin      : gpu=array([nan, nan, nan, 0.5], dtype=float32) oracle=array([nan, nan, nan, 0.5])
+edge SR1 r=1e-6      : gpu=array([-0.8333332 , -0.        , -0.        ,  0.49999914], dtype=float32) oracle=array([-0.83333324, -0.        , -0.        ,  0.49999917])
+edge SR1 cutoff-1e-6 : gpu=array([-9.785312e-08, -0.000000e+00, -0.000000e+00,  4.374373e-14],
+      dtype=float32) oracle=array([-1.03765085e-07, -0.00000000e+00, -0.00000000e+00,  4.91891033e-14])
+edge SR1 cutoff      : gpu=array([0., 0., 0., 0.], dtype=float32) oracle=array([0., 0., 0., 0.])
+edge SR1 cutoff+1e-6 : gpu=array([0., 0., 0., 0.], dtype=float32) oracle=array([0., 0., 0., 0.])
+edge SR1 zero-amplitude origin: array([0., 0., 0., 0.], dtype=float32)
+saturation/underflow SR1: H=1 R0=1 SRcut=1000.0; float32 min normal=1.175e-38, min subnormal=1.401e-45
+  u=80: gpu_E=1.77204640e-35 oracle_E=1.77204641e-35 gpu_Fx=-1.77284350e-35 oracle_Fx=-1.77284343e-35
+  u=87.3: gpu_E=1.19298928e-38 oracle_E=1.19298917e-38 gpu_Fx=-1.19356984e-38 oracle_Fx=-1.19357206e-38
+  u=88: gpu_E=5.92219279e-39 oracle_E=5.92219347e-39 gpu_Fx=-5.92512711e-39 oracle_Fx=-5.92510898e-39
+  u=100: gpu_E=3.64337601e-44 oracle_E=3.61591385e-44 gpu_Fx=-0.00000000e+00 oracle_Fx=-3.61792269e-44
+  u=699.999: gpu_E=0.00000000e+00 oracle_E=2.13178308e-305 gpu_Fx=-0.00000000e+00 oracle_Fx=-2.14421843e-305
+  u=700: gpu_E=0.00000000e+00 oracle_E=2.12969014e-305 gpu_Fx=-0.00000000e+00 oracle_Fx=-2.14211334e-305
+  u=700.001: gpu_E=0.00000000e+00 oracle_E=2.12967801e-305 gpu_Fx=-0.00000000e+00 oracle_Fx=-1.24231693e-307
+FD SR1 combo=(0.5, 0.6) h=3.0e-02: max_abs=3.928e-04 max_rel=3.778e-03 worst_ratio=0.199 at r=1.350000 fd=-2.15121265e-02 f=-2.14311685e-02 n=80
+FD SR1 combo=(0.5, 0.6) h=1.0e-02: max_abs=4.436e-05 max_rel=4.196e-04 worst_ratio=0.022 at r=1.350000 fd=-2.14401604e-02 f=-2.14311685e-02 n=80
+FD SR1 combo=(0.5, 0.6) h=3.0e-03: max_abs=1.261e-05 max_rel=5.003e-05 worst_ratio=0.003 at r=0.180380 fd=-7.48972440e-01 f=-7.48985052e-01 n=80
+FD SR1 combo=(0.5, 0.6) h=1.0e-03: max_abs=2.774e-05 max_rel=7.923e-05 worst_ratio=0.011 at r=1.000633 fd=-1.24468224e-01 f=-1.24478087e-01 n=80
+FD SR1 combo=(0.5, 0.6) h=3.0e-04: max_abs=7.762e-05 max_rel=1.847e-04 worst_ratio=0.026 at r=0.560127 fd=-4.08736466e-01 f=-4.08674926e-01 n=80
+FD SR1 combo=(0.5, 0.6) h=1.0e-04: max_abs=2.809e-04 max_rel=7.373e-04 worst_ratio=0.081 at r=0.317089 fd=-6.31500522e-01 f=-6.31219625e-01 n=80
+FD SR1 combo=(0.5, 0.6) BEST h=3.0e-03: max_abs=1.261e-05 max_rel=5.003e-05 ratio=0.003
+FD SR1 combo=(-0.3, 1.0) h=3.0e-02: max_abs=3.067e-04 max_rel=1.528e-03 worst_ratio=0.152 at r=0.150000 fd=3.43632145e-01 f=3.43938887e-01 n=80
+FD SR1 combo=(-0.3, 1.0) h=1.0e-02: max_abs=3.268e-05 max_rel=1.698e-04 worst_ratio=0.016 at r=0.150000 fd=3.43906206e-01 f=3.43938887e-01 n=80
+FD SR1 combo=(-0.3, 1.0) h=3.0e-03: max_abs=6.474e-06 max_rel=2.632e-05 worst_ratio=0.003 at r=0.332278 fd=3.36614066e-01 f=3.36620539e-01 n=80
+FD SR1 combo=(-0.3, 1.0) h=1.0e-03: max_abs=2.648e-05 max_rel=7.700e-05 worst_ratio=0.013 at r=0.150000 fd=3.43965370e-01 f=3.43938887e-01 n=80
+FD SR1 combo=(-0.3, 1.0) h=3.0e-04: max_abs=6.965e-05 max_rel=2.085e-04 worst_ratio=0.035 at r=0.347468 fd=3.34053544e-01 f=3.33983898e-01 n=80
+FD SR1 combo=(-0.3, 1.0) h=1.0e-04: max_abs=2.475e-04 max_rel=7.794e-04 worst_ratio=0.131 at r=0.423418 fd=3.17761883e-01 f=3.17514420e-01 n=80
+FD SR1 combo=(-0.3, 1.0) BEST h=3.0e-03: max_abs=6.474e-06 max_rel=2.632e-05 ratio=0.003
+--- SR2 ---
+build SR2: OK  composed=sr2_composed.cl sha256=a3488e3ff4cca59d actual_options='-cl-std=CL2.0 -DSR_EVAL=getSR2_EF -I /home/prokophapala/SW/pyopencl-2025.2.6/pyopencl/cl'
+scan inputs n=3200 shape=(2, 200, 8) norm_info=[((0.5, 0.6), 0.5, 0.6, 1.0), ((-0.3, 1.0), -0.3, 1.0, 1.0)] ic2_float32=np.float32(0.44444445)
+finite scan output: True; zero rows beyond cutoff count=832
+parity SR2: E max_abs=5.524e-08 max_rel=1.420e-05 worst_ratio=0.022 at combo/r/dir=(np.int64(0), np.int64(63), np.int64(3)) gpu=8.45072567e-02 ref=8.45072277e-02
+parity SR2: F max_abs=1.683e-07 max_rel=7.509e-06 worst_ratio=0.026 at combo/r/dir=(np.int64(0), np.int64(63), np.int64(3)) gpuF=array([-0.26365337, -0.26365337, -0.26365337], dtype=float32) refF=array([-0.26365327, -0.26365327, -0.26365327])
+edge SR2 origin      : gpu=array([-0. , -0. , -0. ,  0.5], dtype=float32) oracle=array([0. , 0. , 0. , 0.5])
+edge SR2 r=1e-6      : gpu=array([-4.1111102e-06, -0.0000000e+00, -0.0000000e+00,  5.0000000e-01],
+      dtype=float32) oracle=array([-4.11111e-06, -0.00000e+00, -0.00000e+00,  5.00000e-01])
+edge SR2 cutoff-1e-6 : gpu=array([-2.3013065e-09, -0.0000000e+00, -0.0000000e+00,  1.0287606e-15],
+      dtype=float32) oracle=array([-2.44034509e-09, -0.00000000e+00, -0.00000000e+00,  1.15682465e-15])
+edge SR2 cutoff      : gpu=array([0., 0., 0., 0.], dtype=float32) oracle=array([0., 0., 0., 0.])
+edge SR2 cutoff+1e-6 : gpu=array([0., 0., 0., 0.], dtype=float32) oracle=array([0., 0., 0., 0.])
+saturation/underflow SR2: H=1 R0=1 SRcut=1000.0; float32 min normal=1.175e-38, min subnormal=1.401e-45
+  u=8: gpu_E=1.60350448e-28 oracle_E=1.60350460e-28 gpu_Fx=-2.56561486e-27 oracle_Fx=-2.56561500e-27
+  u=9: gpu_E=6.63807342e-36 oracle_E=6.63807344e-36 gpu_Fx=-1.19485672e-34 oracle_Fx=-1.19485677e-34
+  u=10: gpu_E=3.78350585e-44 oracle_E=3.71896739e-44 gpu_Fx=-7.56701171e-43 oracle_Fx=-7.43795688e-43
+  u=11: gpu_E=0.00000000e+00 oracle_E=2.81975366e-53 gpu_Fx=-0.00000000e+00 oracle_Fx=-6.20347646e-52
+  u=26.457503: gpu_E=0.00000000e+00 oracle_E=9.84493269e-305 gpu_Fx=-0.00000000e+00 oracle_Fx=-5.20946184e-303
+  u=26.457513: gpu_E=0.00000000e+00 oracle_E=9.83933643e-305 gpu_Fx=-0.00000000e+00 oracle_Fx=-1.52376452e-308
+  u=26.457523: gpu_E=0.00000000e+00 oracle_E=9.83933642e-305 gpu_Fx=-0.00000000e+00 oracle_Fx=-1.52376506e-308
+FD SR2 combo=(0.5, 0.6) h=3.0e-02: max_abs=2.265e-03 max_rel=2.838e-02 worst_ratio=0.704 at r=1.031013 fd=-5.75481842e-02 f=-5.71357720e-02 n=80
+FD SR2 combo=(0.5, 0.6) h=1.0e-02: max_abs=2.518e-04 max_rel=3.145e-03 worst_ratio=0.078 at r=1.031013 fd=-5.71816075e-02 f=-5.71357720e-02 n=80
+FD SR2 combo=(0.5, 0.6) h=3.0e-03: max_abs=3.014e-05 max_rel=2.963e-04 worst_ratio=0.008 at r=0.195570 fd=-6.69622058e-01 f=-6.69652104e-01 n=80
+FD SR2 combo=(0.5, 0.6) h=1.0e-03: max_abs=2.248e-05 max_rel=6.479e-05 worst_ratio=0.007 at r=1.000633 fd=-7.20663835e-02 f=-7.20710531e-02 n=80
+FD SR2 combo=(0.5, 0.6) h=3.0e-04: max_abs=6.583e-05 max_rel=1.845e-04 worst_ratio=0.020 at r=0.620886 fd=-5.37452811e-01 f=-5.37391603e-01 n=80
+FD SR2 combo=(0.5, 0.6) h=1.0e-04: max_abs=2.047e-04 max_rel=6.369e-04 worst_ratio=0.049 at r=0.818354 fd=-2.29868147e-01 f=-2.29939342e-01 n=80
+FD SR2 combo=(0.5, 0.6) BEST h=1.0e-03: max_abs=2.248e-05 max_rel=6.479e-05 ratio=0.007
+FD SR2 combo=(-0.3, 1.0) h=3.0e-02: max_abs=5.231e-04 max_rel=6.725e-03 worst_ratio=0.350 at r=1.350000 fd=2.12626764e-02 f=2.11206488e-02 n=80
+FD SR2 combo=(-0.3, 1.0) h=1.0e-02: max_abs=5.857e-05 max_rel=7.476e-04 worst_ratio=0.039 at r=1.350000 fd=2.11364384e-02 f=2.11206488e-02 n=80
+FD SR2 combo=(-0.3, 1.0) h=3.0e-03: max_abs=9.715e-06 max_rel=7.481e-05 worst_ratio=0.006 at r=0.195570 fd=2.38621745e-01 f=2.38631099e-01 n=80
+FD SR2 combo=(-0.3, 1.0) h=1.0e-03: max_abs=2.861e-05 max_rel=1.065e-04 worst_ratio=0.017 at r=0.195570 fd=2.38656514e-01 f=2.38631099e-01 n=80
+FD SR2 combo=(-0.3, 1.0) h=3.0e-04: max_abs=8.798e-05 max_rel=3.013e-04 worst_ratio=0.050 at r=0.256329 fd=2.91958476e-01 f=2.92046458e-01 n=80
+FD SR2 combo=(-0.3, 1.0) h=1.0e-04: max_abs=2.725e-04 max_rel=9.222e-04 worst_ratio=0.151 at r=0.225949 fd=2.66577261e-01 f=2.66823322e-01 n=80
+FD SR2 combo=(-0.3, 1.0) BEST h=3.0e-03: max_abs=9.715e-06 max_rel=7.481e-05 ratio=0.006
+--- SR3 ---
+build SR3: OK  composed=sr3_composed.cl sha256=a3488e3ff4cca59d actual_options='-cl-std=CL2.0 -DSR_EVAL=getSR3_EF -I /home/prokophapala/SW/pyopencl-2025.2.6/pyopencl/cl'
+scan inputs n=3200 shape=(2, 200, 8) norm_info=[((0.5, 0.6), 0.5, 0.6, 1.0), ((-0.3, 1.0), -0.3, 1.0, 1.0)] ic2_float32=np.float32(0.44444445)
+finite scan output: True; zero rows beyond cutoff count=832
+parity SR3: E max_abs=7.776e-08 max_rel=1.407e-05 worst_ratio=0.025 at combo/r/dir=(np.int64(1), np.int64(97), np.int64(3)) gpu=-5.02981655e-02 ref=-5.02981400e-02
+parity SR3: F max_abs=1.608e-07 max_rel=7.140e-06 worst_ratio=0.026 at combo/r/dir=(np.int64(0), np.int64(116), np.int64(7)) gpuF=array([-0.02980167,  0.09199647, -0.06089907], dtype=float32) refF=array([-0.02980165,  0.0919964 , -0.06089903])
+edge SR3 origin      : gpu=array([-0. , -0. , -0. ,  0.5], dtype=float32) oracle=array([0. , 0. , 0. , 0.5])
+edge SR3 r=1e-6      : gpu=array([-2.7222213e-06, -0.0000000e+00, -0.0000000e+00,  5.0000000e-01],
+      dtype=float32) oracle=array([-2.72222123e-06, -0.00000000e+00, -0.00000000e+00,  5.00000000e-01])
+edge SR3 cutoff-1e-6 : gpu=array([-1.9439639e-07, -0.0000000e+00, -0.0000000e+00,  8.6901914e-14],
+      dtype=float32) oracle=array([-2.06141194e-07, -0.00000000e+00, -0.00000000e+00,  9.77197738e-14])
+edge SR3 cutoff      : gpu=array([0., 0., 0., 0.], dtype=float32) oracle=array([0., 0., 0., 0.])
+edge SR3 cutoff+1e-6 : gpu=array([0., 0., 0., 0.], dtype=float32) oracle=array([0., 0., 0., 0.])
+saturation/underflow SR3: H=1 R0=1 SRcut=1000.0; float32 min normal=1.175e-38, min subnormal=1.401e-45
+  u=80: gpu_E=3.54409280e-35 oracle_E=3.54409282e-35 gpu_Fx=-3.54568700e-35 oracle_Fx=-3.54568686e-35
+  u=88: gpu_E=1.18443856e-38 oracle_E=1.18443869e-38 gpu_Fx=-1.18502542e-38 oracle_Fx=-1.18502180e-38
+  u=100: gpu_E=7.28675201e-44 oracle_E=7.23182770e-44 gpu_Fx=-1.40129846e-43 oracle_Fx=-7.23584538e-44
+  u=232.99999: gpu_E=0.00000000e+00 oracle_E=1.11210821e-101 gpu_Fx=-0.00000000e+00 oracle_Fx=-1.11349090e-101
+  u=233: gpu_E=0.00000000e+00 oracle_E=1.11209122e-101 gpu_Fx=-0.00000000e+00 oracle_Fx=-1.11347389e-101
+  u=233.00001: gpu_E=0.00000000e+00 oracle_E=1.12605532e-101 gpu_Fx=-0.00000000e+00 oracle_Fx=-1.40003080e-104
+FD SR3 combo=(0.5, 0.6) h=3.0e-02: max_abs=1.180e-03 max_rel=3.590e-03 worst_ratio=0.473 at r=0.150000 fd=-3.65849773e-01 f=-3.66859913e-01 n=80
+FD SR3 combo=(0.5, 0.6) h=1.0e-02: max_abs=1.323e-04 max_rel=3.987e-04 worst_ratio=0.053 at r=0.150000 fd=-3.66747456e-01 f=-3.66859913e-01 n=80
+FD SR3 combo=(0.5, 0.6) h=3.0e-03: max_abs=2.450e-05 max_rel=4.747e-05 worst_ratio=0.008 at r=0.286709 fd=-5.77044197e-01 f=-5.77068567e-01 n=80
+FD SR3 combo=(0.5, 0.6) h=1.0e-03: max_abs=5.227e-05 max_rel=9.320e-05 worst_ratio=0.017 at r=0.271519 fd=-5.60908373e-01 f=-5.60856104e-01 n=80
+FD SR3 combo=(0.5, 0.6) h=3.0e-04: max_abs=1.089e-04 max_rel=2.969e-04 worst_ratio=0.051 at r=0.150000 fd=-3.66968831e-01 f=-3.66859913e-01 n=80
+FD SR3 combo=(0.5, 0.6) h=1.0e-04: max_abs=4.453e-04 max_rel=1.121e-03 worst_ratio=0.195 at r=0.165190 fd=-3.97556251e-01 f=-3.97110909e-01 n=80
+FD SR3 combo=(0.5, 0.6) BEST h=3.0e-03: max_abs=2.450e-05 max_rel=4.747e-05 ratio=0.008
+FD SR3 combo=(-0.3, 1.0) h=3.0e-02: max_abs=3.361e-04 max_rel=1.854e-03 worst_ratio=0.265 at r=0.150000 fd=1.49449682e-01 f=1.49727300e-01 n=80
+FD SR3 combo=(-0.3, 1.0) h=1.0e-02: max_abs=3.908e-05 max_rel=2.017e-04 worst_ratio=0.029 at r=0.150000 fd=1.49697097e-01 f=1.49727300e-01 n=80
+FD SR3 combo=(-0.3, 1.0) h=3.0e-03: max_abs=1.341e-05 max_rel=5.551e-05 worst_ratio=0.009 at r=0.271519 fd=2.41562235e-01 f=2.41575643e-01 n=80
+FD SR3 combo=(-0.3, 1.0) h=1.0e-03: max_abs=2.662e-05 max_rel=1.073e-04 worst_ratio=0.017 at r=0.286709 fd=2.50894081e-01 f=2.50867456e-01 n=80
+FD SR3 combo=(-0.3, 1.0) h=3.0e-04: max_abs=1.143e-04 max_rel=5.857e-04 worst_ratio=0.087 at r=0.180380 fd=1.75383698e-01 f=1.75486475e-01 n=80
+FD SR3 combo=(-0.3, 1.0) h=1.0e-04: max_abs=2.488e-04 max_rel=1.275e-03 worst_ratio=0.193 at r=0.195570 fd=1.87453435e-01 f=1.87692702e-01 n=80
+FD SR3 combo=(-0.3, 1.0) BEST h=3.0e-03: max_abs=1.341e-05 max_rel=5.551e-05 ratio=0.009
+--- SR4 ---
+build SR4: OK  composed=sr4_composed.cl sha256=a3488e3ff4cca59d actual_options='-cl-std=CL2.0 -DSR_EVAL=getSR4_EF -I /home/prokophapala/SW/pyopencl-2025.2.6/pyopencl/cl'
+scan inputs n=3200 shape=(2, 200, 8) norm_info=[((1.0, 0.5), 1.0, 0.5, 1.0), ((0.7, -0.4), 0.7, -0.4, 1.0)] ic2_float32=np.float32(0.44444445)
+finite scan output: True; zero rows beyond cutoff count=832
+parity SR4: E max_abs=1.150e-07 max_rel=4.760e-06 worst_ratio=0.035 at combo/r/dir=(np.int64(0), np.int64(125), np.int64(7)) gpu=1.04926899e-01 ref=1.04926845e-01
+parity SR4: F max_abs=2.505e-07 max_rel=2.400e-06 worst_ratio=0.072 at combo/r/dir=(np.int64(0), np.int64(145), np.int64(7)) gpuF=array([-0.03860465,  0.11917087, -0.07888776], dtype=float32) refF=array([-0.03860471,  0.11917107, -0.07888789])
+edge SR4 origin      : gpu=array([-0., -0., -0.,  1.], dtype=float32) oracle=array([-0., -0., -0.,  1.])
+edge SR4 r=1e-6      : gpu=array([-1.3333333e-06, -0.0000000e+00, -0.0000000e+00,  1.0000000e+00],
+      dtype=float32) oracle=array([-1.33333334e-06, -0.00000000e+00, -0.00000000e+00,  1.00000000e+00])
+edge SR4 cutoff-1e-6 : gpu=array([-5.006784e-06, -0.000000e+00, -0.000000e+00,  2.350119e-12],
+      dtype=float32) oracle=array([-5.05645275e-06, -0.00000000e+00, -0.00000000e+00,  2.39697825e-12])
+edge SR4 cutoff      : gpu=array([0., 0., 0., 0.], dtype=float32) oracle=array([0., 0., 0., 0.])
+edge SR4 cutoff+1e-6 : gpu=array([0., 0., 0., 0.], dtype=float32) oracle=array([0., 0., 0., 0.])
+FD SR4 combo=(1.0, 0.5) h=3.0e-02: max_abs=1.944e-03 max_rel=3.140e-03 worst_ratio=0.573 at r=1.350000 fd=-6.17075865e-01 f=-6.19019806e-01 n=80
+FD SR4 combo=(1.0, 0.5) h=1.0e-02: max_abs=2.155e-04 max_rel=3.482e-04 worst_ratio=0.063 at r=1.350000 fd=-6.18804278e-01 f=-6.19019806e-01 n=80
+FD SR4 combo=(1.0, 0.5) h=3.0e-03: max_abs=3.039e-05 max_rel=8.409e-05 worst_ratio=0.014 at r=0.210759 fd=-2.80926753e-01 f=-2.80903131e-01 n=80
+FD SR4 combo=(1.0, 0.5) h=1.0e-03: max_abs=9.555e-05 max_rel=1.713e-04 worst_ratio=0.029 at r=0.286709 fd=-3.81832270e-01 f=-3.81768286e-01 n=80
+FD SR4 combo=(1.0, 0.5) h=3.0e-04: max_abs=2.263e-04 max_rel=5.518e-04 worst_ratio=0.095 at r=0.286709 fd=-3.81978939e-01 f=-3.81768286e-01 n=80
+FD SR4 combo=(1.0, 0.5) h=1.0e-04: max_abs=9.759e-04 max_rel=3.993e-03 worst_ratio=0.628 at r=0.165190 fd=-2.19341380e-01 f=-2.20220789e-01 n=80
+FD SR4 combo=(1.0, 0.5) BEST h=3.0e-03: max_abs=3.039e-05 max_rel=8.409e-05 ratio=0.014
+FD SR4 combo=(0.7, -0.4) h=3.0e-02: max_abs=5.341e-04 max_rel=7.146e-04 worst_ratio=0.132 at r=0.833544 fd=-7.31538704e-01 f=-7.32061446e-01 n=80
+FD SR4 combo=(0.7, -0.4) h=1.0e-02: max_abs=6.014e-05 max_rel=8.676e-05 worst_ratio=0.015 at r=0.393038 fd=-5.58829840e-01 f=-5.58877230e-01 n=80
+FD SR4 combo=(0.7, -0.4) h=3.0e-03: max_abs=2.221e-05 max_rel=5.738e-05 worst_ratio=0.009 at r=0.165190 fd=-2.59002168e-01 f=-2.58987308e-01 n=80
+FD SR4 combo=(0.7, -0.4) h=1.0e-03: max_abs=5.276e-05 max_rel=1.116e-04 worst_ratio=0.019 at r=0.195570 fd=-3.04072479e-01 f=-3.04106414e-01 n=80
+FD SR4 combo=(0.7, -0.4) h=3.0e-04: max_abs=1.956e-04 max_rel=7.553e-04 worst_ratio=0.123 at r=0.165190 fd=-2.59182913e-01 f=-2.58987308e-01 n=80
+FD SR4 combo=(0.7, -0.4) h=1.0e-04: max_abs=4.682e-04 max_rel=1.539e-03 worst_ratio=0.257 at r=0.195570 fd=-3.04574579e-01 f=-3.04106414e-01 n=80
+FD SR4 combo=(0.7, -0.4) BEST h=3.0e-03: max_abs=2.221e-05 max_rel=5.738e-05 ratio=0.009
+--- SR5 ---
+build SR5: OK  composed=sr5_composed.cl sha256=a3488e3ff4cca59d actual_options='-cl-std=CL2.0 -DSR_EVAL=getSR5_EF -I /home/prokophapala/SW/pyopencl-2025.2.6/pyopencl/cl'
+scan inputs n=3200 shape=(2, 200, 8) norm_info=[((0.5, 0.6), 0.8333333333333333, 0.6, 0.6000000000000001), ((-0.3, 1.0), -0.39705183667159566, 1.0, 0.7555688509461098)] ic2_float32=np.float32(0.44444445)
+finite scan output: True; zero rows beyond cutoff count=832
+parity SR5: E max_abs=1.089e-07 max_rel=1.394e-05 worst_ratio=0.050 at combo/r/dir=(np.int64(0), np.int64(116), np.int64(7)) gpu=1.67451546e-01 ref=1.67451437e-01
+parity SR5: F max_abs=3.407e-07 max_rel=1.527e-04 worst_ratio=0.137 at combo/r/dir=(np.int64(0), np.int64(147), np.int64(3)) gpuF=array([-0.02808595, -0.02808595, -0.02808595], dtype=float32) refF=array([-0.02808576, -0.02808576, -0.02808576])
+edge SR5 origin      : gpu=array([       nan,        nan,        nan, 0.49999997], dtype=float32) oracle=array([       nan,        nan,        nan, 0.49999997])
+edge SR5 r=1e-6      : gpu=array([-0.66666144, -0.        , -0.        ,  0.4999993 ], dtype=float32) oracle=array([-0.66666145, -0.        , -0.        ,  0.49999931])
+edge SR5 cutoff-1e-6 : gpu=array([-4.635909e-06, -0.000000e+00, -0.000000e+00,  2.072414e-12],
+      dtype=float32) oracle=array([-4.91599504e-06, -0.00000000e+00, -0.00000000e+00,  2.33039532e-12])
+edge SR5 cutoff      : gpu=array([0., 0., 0., 0.], dtype=float32) oracle=array([0., 0., 0., 0.])
+edge SR5 cutoff+1e-6 : gpu=array([0., 0., 0., 0.], dtype=float32) oracle=array([0., 0., 0., 0.])
+edge SR5 zero-amplitude origin: array([0., 0., 0., 0.], dtype=float32)
+edge SR5 invalid-domain R0>=SRcut: array([nan, nan, nan, nan], dtype=float32)
+FD SR5 combo=(0.5, 0.6) h=3.0e-02: max_abs=2.276e-03 max_rel=2.055e-01 worst_ratio=5.753 at r=0.180380 fd=-1.72908101e-02 f=-1.51298260e-02 n=80
+FD SR5 combo=(0.5, 0.6) h=1.0e-02: max_abs=2.525e-04 max_rel=2.115e-02 worst_ratio=0.641 at r=0.180380 fd=-1.53705395e-02 f=-1.51298260e-02 n=80
+FD SR5 combo=(0.5, 0.6) h=3.0e-03: max_abs=3.023e-05 max_rel=1.478e-03 worst_ratio=0.063 at r=0.195570 fd=1.62521669e-02 f=1.62762254e-02 n=80
+FD SR5 combo=(0.5, 0.6) h=1.0e-03: max_abs=5.592e-05 max_rel=8.830e-03 worst_ratio=0.097 at r=0.560127 fd=3.47191179e-03 f=3.50284041e-03 n=80
+FD SR5 combo=(0.5, 0.6) h=3.0e-04: max_abs=1.726e-04 max_rel=6.718e-03 worst_ratio=0.256 at r=0.575316 fd=-1.94695540e-02 f=-1.93678029e-02 n=80
+FD SR5 combo=(0.5, 0.6) h=1.0e-04: max_abs=6.654e-04 max_rel=1.487e-01 worst_ratio=1.641 at r=0.560127 fd=4.02384501e-03 f=3.50284041e-03 n=80
+FD SR5 combo=(0.5, 0.6) BEST h=3.0e-03: max_abs=3.023e-05 max_rel=1.478e-03 ratio=0.063
+FD SR5 combo=(-0.3, 1.0) h=3.0e-02: max_abs=1.807e-03 max_rel=3.162e-02 worst_ratio=1.174 at r=0.150000 fd=-2.45953311e-01 f=-2.47760400e-01 n=80
+FD SR5 combo=(-0.3, 1.0) h=1.0e-02: max_abs=2.014e-04 max_rel=3.854e-03 worst_ratio=0.131 at r=0.150000 fd=-2.47559003e-01 f=-2.47760400e-01 n=80
+FD SR5 combo=(-0.3, 1.0) h=3.0e-03: max_abs=2.139e-05 max_rel=2.803e-04 worst_ratio=0.025 at r=0.651266 fd=-8.27612926e-02 f=-8.27790722e-02 n=80
+FD SR5 combo=(-0.3, 1.0) h=1.0e-03: max_abs=4.157e-05 max_rel=4.164e-04 worst_ratio=0.038 at r=0.666456 fd=-5.72211957e-02 f=-5.72434515e-02 n=80
+FD SR5 combo=(-0.3, 1.0) h=3.0e-04: max_abs=1.165e-04 max_rel=1.661e-02 worst_ratio=0.259 at r=0.696835 fd=-5.16590503e-03 f=-5.08151390e-03 n=80
+FD SR5 combo=(-0.3, 1.0) h=1.0e-04: max_abs=3.545e-04 max_rel=2.648e-02 worst_ratio=0.414 at r=0.696835 fd=-5.21609538e-03 f=-5.08151390e-03 n=80
+FD SR5 combo=(-0.3, 1.0) BEST h=3.0e-03: max_abs=2.139e-05 max_rel=2.803e-04 ratio=0.025
+--- SR6 ---
+build SR6: OK  composed=sr6_composed.cl sha256=a3488e3ff4cca59d actual_options='-cl-std=CL2.0 -DSR_EVAL=getSR6_EF -I /home/prokophapala/SW/pyopencl-2025.2.6/pyopencl/cl'
+scan inputs n=3200 shape=(2, 200, 8) norm_info=[((0.5, 0.6), 0.5, 0.6, 1.0), ((-0.3, 1.0), -0.3, 1.0, 1.0)] ic2_float32=np.float32(0.44444445)
+finite scan output: True; zero rows beyond cutoff count=832
+parity SR6: E max_abs=2.078e-07 max_rel=3.966e-05 worst_ratio=0.076 at combo/r/dir=(np.int64(1), np.int64(129), np.int64(3)) gpu=-8.10149089e-02 ref=-8.10148093e-02
+parity SR6: F max_abs=7.848e-07 max_rel=3.132e-04 worst_ratio=0.193 at combo/r/dir=(np.int64(1), np.int64(143), np.int64(0)) gpuF=array([0.13934083, 0.        , 0.        ], dtype=float32) refF=array([0.13934018, 0.        , 0.        ])
+edge SR6 origin      : gpu=array([0., 0., 0., 0.], dtype=float32) oracle=array([0., 0., 0., 0.])
+edge SR6 r=1e-6      : gpu=array([6.9444214e-11, 0.0000000e+00, 0.0000000e+00, 2.3148092e-17],
+      dtype=float32) oracle=array([6.94442043e-11, 0.00000000e+00, 0.00000000e+00, 0.00000000e+00])
+edge SR6 cutoff-1e-6 : gpu=array([-1.8713845e-11, -0.0000000e+00, -0.0000000e+00,  5.9489742e-18],
+      dtype=float32) oracle=array([-1.84951848e-11, -0.00000000e+00, -0.00000000e+00,  4.44089210e-16])
+edge SR6 cutoff      : gpu=array([0., 0., 0., 0.], dtype=float32) oracle=array([0., 0., 0., 0.])
+edge SR6 cutoff+1e-6 : gpu=array([0., 0., 0., 0.], dtype=float32) oracle=array([0., 0., 0., 0.])
+edge SR6 join r=R0+-1e-5: out=array([[ 6.9630857e-09,  0.0000000e+00,  0.0000000e+00,  5.0000000e-01],
+       [-0.0000000e+00, -0.0000000e+00, -0.0000000e+00,  5.0000000e-01],
+       [-2.0264825e-09, -0.0000000e+00, -0.0000000e+00,  5.0000018e-01]],
+      dtype=float32) max_dE=1.788e-07 max_dFx=6.963e-09
+edge SR6 invalid-domain R0>=SRcut: array([nan, nan, nan, nan], dtype=float32)
+FD SR6 combo=(0.5, 0.6) h=3.0e-02: max_abs=1.038e-02 max_rel=6.647e-03 worst_ratio=1.280 at r=0.301899 fd=1.55199015e+00 f=1.56237507e+00 n=60
+FD SR6 combo=(0.5, 0.6) h=1.0e-02: max_abs=1.157e-03 max_rel=9.563e-03 worst_ratio=0.990 at r=0.544937 fd=1.74836981e-01 f=1.73680618e-01 n=74
+FD SR6 combo=(0.5, 0.6) h=3.0e-03: max_abs=1.104e-04 max_rel=1.316e-03 worst_ratio=0.117 at r=0.651266 fd=-4.81557275e-02 f=-4.80924547e-02 n=74
+FD SR6 combo=(0.5, 0.6) h=1.0e-03: max_abs=1.207e-04 max_rel=7.698e-04 worst_ratio=0.074 at r=0.529747 fd=2.67300471e-01 f=2.67179787e-01 n=74
+FD SR6 combo=(0.5, 0.6) h=3.0e-04: max_abs=3.307e-04 max_rel=3.401e-03 worst_ratio=0.303 at r=0.651266 fd=-4.79288765e-02 f=-4.80924547e-02 n=74
+FD SR6 combo=(0.5, 0.6) h=1.0e-04: max_abs=9.521e-04 max_rel=1.023e-02 worst_ratio=0.910 at r=0.651266 fd=-4.85842027e-02 f=-4.80924547e-02 n=74
+FD SR6 combo=(0.5, 0.6) BEST h=1.0e-03: max_abs=1.207e-04 max_rel=7.698e-04 ratio=0.074
+FD SR6 combo=(-0.3, 1.0) h=3.0e-02: max_abs=1.073e-02 max_rel=9.552e-03 worst_ratio=1.814 at r=1.243671 fd=1.11282589e+00 f=1.12355840e+00 n=61
+FD SR6 combo=(-0.3, 1.0) h=1.0e-02: max_abs=1.197e-03 max_rel=6.773e-03 worst_ratio=0.634 at r=1.061392 fd=2.09672949e-01 f=2.08821088e-01 n=73
+FD SR6 combo=(-0.3, 1.0) h=3.0e-03: max_abs=1.108e-04 max_rel=9.541e-04 worst_ratio=0.067 at r=0.894304 fd=-8.04607407e-02 f=-8.04139525e-02 n=73
+FD SR6 combo=(-0.3, 1.0) h=1.0e-03: max_abs=8.076e-05 max_rel=1.004e-03 worst_ratio=0.115 at r=0.894304 fd=-8.03331943e-02 f=-8.04139525e-02 n=73
+FD SR6 combo=(-0.3, 1.0) h=3.0e-04: max_abs=1.526e-04 max_rel=3.297e-03 worst_ratio=0.278 at r=0.924684 fd=-4.35084931e-02 f=-4.36524153e-02 n=73
+FD SR6 combo=(-0.3, 1.0) h=1.0e-04: max_abs=6.999e-04 max_rel=5.346e-03 worst_ratio=0.581 at r=0.894304 fd=-8.00059595e-02 f=-8.04139525e-02 n=73
+FD SR6 combo=(-0.3, 1.0) BEST h=3.0e-03: max_abs=1.108e-04 max_rel=9.541e-04 ratio=0.067
+--- SR7 ---
+build SR7: OK  composed=sr7_composed.cl sha256=a3488e3ff4cca59d actual_options='-cl-std=CL2.0 -DSR_EVAL=getSR7_EF -I /home/prokophapala/SW/pyopencl-2025.2.6/pyopencl/cl'
+scan inputs n=3200 shape=(2, 200, 8) norm_info=[((0.5, 0.6), 0.5, 0.6, 1.0), ((-0.3, 1.0), -0.3, 1.0, 1.0)] ic2_float32=np.float32(0.44444445)
+finite scan output: True; zero rows beyond cutoff count=832
+parity SR7: E max_abs=6.697e-08 max_rel=1.407e-05 worst_ratio=0.023 at combo/r/dir=(np.int64(0), np.int64(63), np.int64(3)) gpu=1.30155474e-01 ref=1.30155432e-01
+parity SR7: F max_abs=1.712e-07 max_rel=7.154e-06 worst_ratio=0.022 at combo/r/dir=(np.int64(0), np.int64(63), np.int64(3)) gpuF=array([-0.2520122, -0.2520122, -0.2520122], dtype=float32) refF=array([-0.25201211, -0.25201211, -0.25201211])
+edge SR7 origin      : gpu=array([-0. , -0. , -0. ,  0.5], dtype=float32) oracle=array([0. , 0. , 0. , 0.5])
+edge SR7 r=1e-6      : gpu=array([-4.1111102e-06, -0.0000000e+00, -0.0000000e+00,  5.0000000e-01],
+      dtype=float32) oracle=array([-4.11111e-06, -0.00000e+00, -0.00000e+00,  5.00000e-01])
+edge SR7 cutoff-1e-6 : gpu=array([-1.6442675e-07, -0.0000000e+00, -0.0000000e+00,  7.3504469e-14],
+      dtype=float32) oracle=array([-1.74360903e-07, -0.00000000e+00, -0.00000000e+00,  8.26545711e-14])
+edge SR7 cutoff      : gpu=array([0., 0., 0., 0.], dtype=float32) oracle=array([0., 0., 0., 0.])
+edge SR7 cutoff+1e-6 : gpu=array([0., 0., 0., 0.], dtype=float32) oracle=array([0., 0., 0., 0.])
+FD SR7 combo=(0.5, 0.6) h=3.0e-02: max_abs=2.468e-03 max_rel=4.530e-03 worst_ratio=0.814 at r=0.150000 fd=-5.25773479e-01 f=-5.28166056e-01 n=80
+FD SR7 combo=(0.5, 0.6) h=1.0e-02: max_abs=2.748e-04 max_rel=5.055e-04 worst_ratio=0.091 at r=0.150000 fd=-5.27899077e-01 f=-5.28166056e-01 n=80
+FD SR7 combo=(0.5, 0.6) h=3.0e-03: max_abs=3.380e-05 max_rel=5.646e-05 worst_ratio=0.010 at r=0.180380 fd=-5.98629589e-01 f=-5.98663390e-01 n=80
+FD SR7 combo=(0.5, 0.6) h=1.0e-03: max_abs=2.206e-05 max_rel=6.802e-05 worst_ratio=0.009 at r=1.076582 fd=-1.28632205e-01 f=-1.28623456e-01 n=80
+FD SR7 combo=(0.5, 0.6) h=3.0e-04: max_abs=9.352e-05 max_rel=2.069e-04 worst_ratio=0.030 at r=0.165190 fd=-5.65205513e-01 f=-5.65299034e-01 n=80
+FD SR7 combo=(0.5, 0.6) h=1.0e-04: max_abs=3.019e-04 max_rel=7.172e-04 worst_ratio=0.088 at r=0.195570 fd=-6.27924303e-01 f=-6.28226221e-01 n=80
+FD SR7 combo=(0.5, 0.6) BEST h=1.0e-03: max_abs=2.206e-05 max_rel=6.802e-05 ratio=0.009
+FD SR7 combo=(-0.3, 1.0) h=3.0e-02: max_abs=5.438e-04 max_rel=2.453e-03 worst_ratio=0.373 at r=0.150000 fd=1.88831457e-01 f=1.89295843e-01 n=80
+FD SR7 combo=(-0.3, 1.0) h=1.0e-02: max_abs=6.125e-05 max_rel=2.776e-04 worst_ratio=0.042 at r=0.150000 fd=1.89243297e-01 f=1.89295843e-01 n=80
+FD SR7 combo=(-0.3, 1.0) h=3.0e-03: max_abs=1.079e-05 max_rel=4.896e-05 worst_ratio=0.008 at r=0.180380 fd=2.20403176e-01 f=2.20413968e-01 n=80
+FD SR7 combo=(-0.3, 1.0) h=1.0e-03: max_abs=2.444e-05 max_rel=1.291e-04 worst_ratio=0.020 at r=0.150000 fd=1.89320280e-01 f=1.89295843e-01 n=80
+FD SR7 combo=(-0.3, 1.0) h=3.0e-04: max_abs=9.051e-05 max_rel=2.710e-04 worst_ratio=0.046 at r=0.347468 fd=3.34053544e-01 f=3.33963037e-01 n=80
+FD SR7 combo=(-0.3, 1.0) h=1.0e-04: max_abs=2.327e-04 max_rel=8.905e-04 worst_ratio=0.145 at r=0.225949 fd=2.61510952e-01 f=2.61278272e-01 n=80
+FD SR7 combo=(-0.3, 1.0) BEST h=3.0e-03: max_abs=1.079e-05 max_rel=4.896e-05 ratio=0.008
+--- SR8 ---
+build SR8: OK  composed=sr8_composed.cl sha256=a3488e3ff4cca59d actual_options='-cl-std=CL2.0 -DSR_EVAL=getSR8_EF -I /home/prokophapala/SW/pyopencl-2025.2.6/pyopencl/cl'
+scan inputs n=3200 shape=(2, 200, 8) norm_info=[((0.5, 0.6), 0.7086167800453513, 0.6, 0.7056000000000001), ((-0.3, 1.0), -0.7656484547561903, 1.0, 0.391824731228029)] ic2_float32=np.float32(0.44444445)
+finite scan output: True; zero rows beyond cutoff count=832
+parity SR8: E max_abs=9.484e-08 max_rel=1.421e-05 worst_ratio=0.039 at combo/r/dir=(np.int64(1), np.int64(116), np.int64(7)) gpu=-3.23783755e-02 ref=-3.23783432e-02
+parity SR8: F max_abs=1.756e-07 max_rel=6.435e-05 worst_ratio=0.036 at combo/r/dir=(np.int64(0), np.int64(112), np.int64(0)) gpuF=array([-0.19983894, -0.        , -0.        ], dtype=float32) refF=array([-0.19983879, -0.        , -0.        ])
+edge SR8 origin      : gpu=array([       nan,        nan,        nan, 0.49999997], dtype=float32) oracle=array([       nan,        nan,        nan, 0.49999999])
+edge SR8 r=1e-6      : gpu=array([-0.03174783, -0.        , -0.        ,  0.4999999 ], dtype=float32) oracle=array([-0.0317479 , -0.        , -0.        ,  0.49999996])
+edge SR8 cutoff-1e-6 : gpu=array([-2.30670310e-07, -0.00000000e+00, -0.00000000e+00,  1.03117554e-13],
+      dtype=float32) oracle=array([-2.44606700e-07, -0.00000000e+00, -0.00000000e+00,  1.15954003e-13])
+edge SR8 cutoff      : gpu=array([0., 0., 0., 0.], dtype=float32) oracle=array([0., 0., 0., 0.])
+edge SR8 cutoff+1e-6 : gpu=array([0., 0., 0., 0.], dtype=float32) oracle=array([0., 0., 0., 0.])
+edge SR8 zero-amplitude origin: array([0., 0., 0., 0.], dtype=float32)
+edge SR8 invalid-domain R0>=SRcut: array([nan, nan, nan, nan], dtype=float32)
+FD SR8 combo=(0.5, 0.6) h=3.0e-02: max_abs=5.822e-04 max_rel=4.327e-03 worst_ratio=0.434 at r=1.350000 fd=-6.04930406e-02 f=-6.02324046e-02 n=80
+FD SR8 combo=(0.5, 0.6) h=1.0e-02: max_abs=6.713e-05 max_rel=4.806e-04 worst_ratio=0.048 at r=1.350000 fd=-6.02613545e-02 f=-6.02324046e-02 n=80
+FD SR8 combo=(0.5, 0.6) h=3.0e-03: max_abs=2.053e-05 max_rel=5.276e-05 worst_ratio=0.007 at r=0.347468 fd=-5.02878402e-01 f=-5.02898932e-01 n=80
+FD SR8 combo=(0.5, 0.6) h=1.0e-03: max_abs=4.169e-05 max_rel=1.456e-04 worst_ratio=0.024 at r=0.150000 fd=-2.86267760e-01 f=-2.86309451e-01 n=80
+FD SR8 combo=(0.5, 0.6) h=3.0e-04: max_abs=1.653e-04 max_rel=3.687e-04 worst_ratio=0.061 at r=0.150000 fd=-2.86203899e-01 f=-2.86309451e-01 n=80
+FD SR8 combo=(0.5, 0.6) h=1.0e-04: max_abs=4.839e-04 max_rel=1.149e-03 worst_ratio=0.201 at r=0.256329 fd=-4.20801669e-01 f=-4.21285599e-01 n=80
+FD SR8 combo=(0.5, 0.6) BEST h=3.0e-03: max_abs=2.053e-05 max_rel=5.276e-05 ratio=0.007
+FD SR8 combo=(-0.3, 1.0) h=3.0e-02: max_abs=5.100e-04 max_rel=8.806e-02 worst_ratio=0.823 at r=0.286709 fd=2.68220891e-03 f=2.94120307e-03 n=80
+FD SR8 combo=(-0.3, 1.0) h=1.0e-02: max_abs=5.838e-05 max_rel=1.054e-02 worst_ratio=0.099 at r=0.286709 fd=2.91019956e-03 f=2.94120307e-03 n=80
+FD SR8 combo=(-0.3, 1.0) h=3.0e-03: max_abs=2.215e-05 max_rel=1.926e-03 worst_ratio=0.029 at r=0.347468 fd=9.04448981e-02 f=9.04670432e-02 n=80
+FD SR8 combo=(-0.3, 1.0) h=1.0e-03: max_abs=3.847e-05 max_rel=1.916e-03 worst_ratio=0.077 at r=0.271519 fd=-1.99973178e-02 f=-2.00281069e-02 n=80
+FD SR8 combo=(-0.3, 1.0) h=3.0e-04: max_abs=1.583e-04 max_rel=1.330e-02 worst_ratio=0.249 at r=0.241139 fd=-6.71550975e-02 f=-6.69968203e-02 n=80
+FD SR8 combo=(-0.3, 1.0) h=1.0e-04: max_abs=4.600e-04 max_rel=1.340e-02 worst_ratio=0.610 at r=0.225949 fd=-9.04485174e-02 f=-9.09085348e-02 n=80
+FD SR8 combo=(-0.3, 1.0) BEST h=3.0e-03: max_abs=2.215e-05 max_rel=1.926e-03 ratio=0.029
+--- SR9 ---
+build SR9: OK  composed=sr9_composed.cl sha256=a3488e3ff4cca59d actual_options='-cl-std=CL2.0 -DSR_EVAL=getSR9_EF -I /home/prokophapala/SW/pyopencl-2025.2.6/pyopencl/cl'
+scan inputs n=3200 shape=(2, 200, 8) norm_info=[((0.5, 0.6), 0.5, 0.6, 1.0), ((-0.3, 1.0), -0.3, 1.0, 1.0)] ic2_float32=np.float32(0.44444445)
+finite scan output: True; zero rows beyond cutoff count=832
+parity SR9: E max_abs=7.776e-08 max_rel=1.407e-05 worst_ratio=0.025 at combo/r/dir=(np.int64(1), np.int64(97), np.int64(3)) gpu=-5.02981655e-02 ref=-5.02981400e-02
+parity SR9: F max_abs=1.608e-07 max_rel=7.140e-06 worst_ratio=0.026 at combo/r/dir=(np.int64(0), np.int64(116), np.int64(7)) gpuF=array([-0.02980167,  0.09199647, -0.06089907], dtype=float32) refF=array([-0.02980165,  0.0919964 , -0.06089903])
+edge SR9 origin      : gpu=array([-0. , -0. , -0. ,  0.5], dtype=float32) oracle=array([0. , 0. , 0. , 0.5])
+edge SR9 r=1e-6      : gpu=array([-2.7222213e-06, -0.0000000e+00, -0.0000000e+00,  5.0000000e-01],
+      dtype=float32) oracle=array([-2.72222123e-06, -0.00000000e+00, -0.00000000e+00,  5.00000000e-01])
+edge SR9 cutoff-1e-6 : gpu=array([-1.9439639e-07, -0.0000000e+00, -0.0000000e+00,  8.6901914e-14],
+      dtype=float32) oracle=array([-2.06141194e-07, -0.00000000e+00, -0.00000000e+00,  9.77197738e-14])
+edge SR9 cutoff      : gpu=array([0., 0., 0., 0.], dtype=float32) oracle=array([0., 0., 0., 0.])
+edge SR9 cutoff+1e-6 : gpu=array([0., 0., 0., 0.], dtype=float32) oracle=array([0., 0., 0., 0.])
+saturation/underflow SR9: H=1 R0=1 SRcut=1000.0; float32 min normal=1.175e-38, min subnormal=1.401e-45
+  u=80: gpu_E=3.54409280e-35 oracle_E=3.54409282e-35 gpu_Fx=-3.54568700e-35 oracle_Fx=-3.54568686e-35
+  u=88: gpu_E=1.18443856e-38 oracle_E=1.18443869e-38 gpu_Fx=-1.18502542e-38 oracle_Fx=-1.18502180e-38
+  u=100: gpu_E=7.28675201e-44 oracle_E=7.23182770e-44 gpu_Fx=-1.40129846e-43 oracle_Fx=-7.23584538e-44
+  u=232.99999: gpu_E=0.00000000e+00 oracle_E=1.11210821e-101 gpu_Fx=-0.00000000e+00 oracle_Fx=-1.11349090e-101
+  u=233: gpu_E=0.00000000e+00 oracle_E=1.11209122e-101 gpu_Fx=-0.00000000e+00 oracle_Fx=-1.11347389e-101
+  u=233.00001: gpu_E=0.00000000e+00 oracle_E=1.12605532e-101 gpu_Fx=-0.00000000e+00 oracle_Fx=-1.40003080e-104
+FD SR9 combo=(0.5, 0.6) h=3.0e-02: max_abs=1.180e-03 max_rel=3.590e-03 worst_ratio=0.473 at r=0.150000 fd=-3.65849773e-01 f=-3.66859913e-01 n=80
+FD SR9 combo=(0.5, 0.6) h=1.0e-02: max_abs=1.323e-04 max_rel=3.987e-04 worst_ratio=0.053 at r=0.150000 fd=-3.66747456e-01 f=-3.66859913e-01 n=80
+FD SR9 combo=(0.5, 0.6) h=3.0e-03: max_abs=2.450e-05 max_rel=4.747e-05 worst_ratio=0.008 at r=0.286709 fd=-5.77044197e-01 f=-5.77068567e-01 n=80
+FD SR9 combo=(0.5, 0.6) h=1.0e-03: max_abs=5.227e-05 max_rel=9.320e-05 worst_ratio=0.017 at r=0.271519 fd=-5.60908373e-01 f=-5.60856104e-01 n=80
+FD SR9 combo=(0.5, 0.6) h=3.0e-04: max_abs=1.089e-04 max_rel=2.969e-04 worst_ratio=0.051 at r=0.150000 fd=-3.66968831e-01 f=-3.66859913e-01 n=80
+FD SR9 combo=(0.5, 0.6) h=1.0e-04: max_abs=4.453e-04 max_rel=1.121e-03 worst_ratio=0.195 at r=0.165190 fd=-3.97556251e-01 f=-3.97110909e-01 n=80
+FD SR9 combo=(0.5, 0.6) BEST h=3.0e-03: max_abs=2.450e-05 max_rel=4.747e-05 ratio=0.008
+FD SR9 combo=(-0.3, 1.0) h=3.0e-02: max_abs=3.361e-04 max_rel=1.854e-03 worst_ratio=0.265 at r=0.150000 fd=1.49449682e-01 f=1.49727300e-01 n=80
+FD SR9 combo=(-0.3, 1.0) h=1.0e-02: max_abs=3.908e-05 max_rel=2.017e-04 worst_ratio=0.029 at r=0.150000 fd=1.49697097e-01 f=1.49727300e-01 n=80
+FD SR9 combo=(-0.3, 1.0) h=3.0e-03: max_abs=1.341e-05 max_rel=5.551e-05 worst_ratio=0.009 at r=0.271519 fd=2.41562235e-01 f=2.41575643e-01 n=80
+FD SR9 combo=(-0.3, 1.0) h=1.0e-03: max_abs=2.662e-05 max_rel=1.073e-04 worst_ratio=0.017 at r=0.286709 fd=2.50894081e-01 f=2.50867456e-01 n=80
+FD SR9 combo=(-0.3, 1.0) h=3.0e-04: max_abs=1.143e-04 max_rel=5.857e-04 worst_ratio=0.087 at r=0.180380 fd=1.75383698e-01 f=1.75486475e-01 n=80
+FD SR9 combo=(-0.3, 1.0) h=1.0e-04: max_abs=2.488e-04 max_rel=1.275e-03 worst_ratio=0.193 at r=0.195570 fd=1.87453435e-01 f=1.87692702e-01 n=80
+FD SR9 combo=(-0.3, 1.0) BEST h=3.0e-03: max_abs=1.341e-05 max_rel=5.551e-05 ratio=0.009
+REVIEW: tests/tMMFF/epair/out_a2/sr_shapes_gpu.png
+calibration summary: observed max_abs_E=2.078e-07 <= E_ATOL=5.000e-07 (margin 2.41x); observed max_abs_F=7.848e-07 <= F_ATOL=2.000e-06 (margin 2.55x); observed FD best max_abs=1.207e-04 <= FD_ATOL=3.000e-04 (margin 2.49x), max_rel=1.926e-03 <= FD_RTOL=5.000e-03 (margin 2.60x)
+--- calibrated tolerance evidence (ratios above use the calibrated tolerances) ---
+SR1: max_abs_E=5.179e-08 max_abs_F=1.832e-07 ratioE=0.018 ratioF=0.021; FD best combo0: h=3.0e-03,abs=1.261e-05,rel=5.003e-05; combo1: h=3.0e-03,abs=6.474e-06,rel=2.632e-05
+SR2: max_abs_E=5.524e-08 max_abs_F=1.683e-07 ratioE=0.022 ratioF=0.026; FD best combo0: h=1.0e-03,abs=2.248e-05,rel=6.479e-05; combo1: h=3.0e-03,abs=9.715e-06,rel=7.481e-05
+SR3: max_abs_E=7.776e-08 max_abs_F=1.608e-07 ratioE=0.025 ratioF=0.026; FD best combo0: h=3.0e-03,abs=2.450e-05,rel=4.747e-05; combo1: h=3.0e-03,abs=1.341e-05,rel=5.551e-05
+SR4: max_abs_E=1.150e-07 max_abs_F=2.505e-07 ratioE=0.035 ratioF=0.072; FD best combo0: h=3.0e-03,abs=3.039e-05,rel=8.409e-05; combo1: h=3.0e-03,abs=2.221e-05,rel=5.738e-05
+SR5: max_abs_E=1.089e-07 max_abs_F=3.407e-07 ratioE=0.050 ratioF=0.137; FD best combo0: h=3.0e-03,abs=3.023e-05,rel=1.478e-03; combo1: h=3.0e-03,abs=2.139e-05,rel=2.803e-04
+SR6: max_abs_E=2.078e-07 max_abs_F=7.848e-07 ratioE=0.076 ratioF=0.193; FD best combo0: h=1.0e-03,abs=1.207e-04,rel=7.698e-04; combo1: h=3.0e-03,abs=1.108e-04,rel=9.541e-04
+SR7: max_abs_E=6.697e-08 max_abs_F=1.712e-07 ratioE=0.023 ratioF=0.022; FD best combo0: h=1.0e-03,abs=2.206e-05,rel=6.802e-05; combo1: h=3.0e-03,abs=1.079e-05,rel=4.896e-05
+SR8: max_abs_E=9.484e-08 max_abs_F=1.756e-07 ratioE=0.039 ratioF=0.036; FD best combo0: h=3.0e-03,abs=2.053e-05,rel=5.276e-05; combo1: h=3.0e-03,abs=2.215e-05,rel=1.926e-03
+SR9: max_abs_E=7.776e-08 max_abs_F=1.608e-07 ratioE=0.025 ratioF=0.026; FD best combo0: h=3.0e-03,abs=2.450e-05,rel=4.747e-05; combo1: h=3.0e-03,abs=1.341e-05,rel=5.551e-05
+C++ host build check: no trivial existing tests/**/*.cpp harness including OCL.h found; residual risk assigned to A9. Recipe is host-agnostic byte-level source concatenation plus identical logical options.
+wrote tests/tMMFF/epair/out_a2/composition_recipe.md
+=== EpairSR OpenCL validation PASS ===

@@ -1,0 +1,111 @@
+A4 fixture provenance (written before any energy evaluation)
+======================================================================
+reference repository: /home/prokophapala/git/FireCore-fitREQH
+reference commit: 34bc2664ac547926759403f627cc0b829b711adb (expected 34bc2664ac547926759403f627cc0b829b711adb)
+git status --short (untracked files in reference checkout; no tracked modifications shown):
+?? .vscode/
+?? compile_commands.json
+?? cpp/.cache/
+?? "cpp/common/molecular/FitREQ_PN copy.h"
+?? cpp/compile_commands.json
+?? "cpp/libs/Molecular/FitREQ_PN_lib copy.cpp"
+?? doc/DevNotes/FitREQ-bak.md
+?? doc/DevNotes/FitREQ_PN_epair_porting_notes.md
+?? doc/py/FunctionApprox/OUT-boys
+?? masked_correct_plots/
+?? masked_energy_1d_cuts.png
+?? masked_energy_2d_maps.png
+?? masked_energy_direct_test.png
+?? masked_working_plots/
+?? plots_headless/
+?? "pyBall/FitREQ copy.py"
+?? "pyBall/FitREQ_PN copy.py"
+?? "pyBall/GUI/FitREQ_cli copy.py"
+?? pyBall/GUI/FitREQ_masked_cli.py
+?? pyBall/GUI/plots_headless/
+?? test_cli_after_fix2/
+?? test_cli_masked3/
+?? test_cli_masked_fixed/
+?? test_masked_2d_plots.py
+?? test_masked_direct.py
+?? test_masked_energy.py
+?? test_masked_simple.py
+?? test_masked_working_cli.py
+?? tests/tFitREQ/OUT-fit-multi
+?? tests/tFitREQ/OUT-fit-new
+?? tests/tFitREQ/OUT-sample
+?? tests/tFitREQ/OUT_MC/
+?? tests/tFitREQ/OUT_MC_CLAMP/
+?? tests/tFitREQ/_tmp_dofs.dat
+?? tests/tFitREQ/_tmp_dofs_tether.dat
+?? tests/tFitREQ/all.xyz
+?? tests/tFitREQ/data/AtomTypes-try.dat
+?? tests/tFitREQ/data/H2O-A1_H2O-D1-y__diff.dat
+?? tests/tFitREQ/data/H2O-A1_H2O-D1-y__diff.npz
+?? tests/tFitREQ/data/H2O-A1_H2O-D1-y__model.dat
+?? tests/tFitREQ/data/H2O-A1_H2O-D1-y__model.npz
+?? tests/tFitREQ/data/H2O-A1_H2O-D1-y__model_lines.dat
+?? tests/tFitREQ/data/H2O-A1_H2O-D1-y__model_lines.npz
+?? tests/tFitREQ/data/H2O-A1_H2O-D1-y__ref.dat
+?? tests/tFitREQ/data/H2O-A1_H2O-D1-y__ref.npz
+?? tests/tFitREQ/data/H2O-A1_H2O-D1-y__ref_lines.dat
+?? tests/tFitREQ/data/H2O-A1_H2O-D1-y__ref_lines.npz
+?? "tests/tFitREQ/dofSelection_MorseSR_H2O_epairOnly copy.dat"
+?? tests/tFitREQ/dofSelection_MorseSR_H2O_epairOnly-PN.dat
+?? tests/tFitREQ/dofSelection_saved.dat
+?? tests/tFitREQ/dofSelection_saved_Fit1.dat
+?? tests/tFitREQ/grid_search_out-bak/
+?? tests/tFitREQ/grid_search_out-bak2/
+?? tests/tFitREQ/grid_search_out-bak3/
+?? tests/tFitREQ/grid_search_out/
+?? tests/tFitREQ/out_data__diff.dat
+?? tests/tFitREQ/out_data__diff.npz
+?? tests/tFitREQ/out_data__model.dat
+?? tests/tFitREQ/out_data__model.npz
+?? tests/tFitREQ/out_data__model_lines.dat
+?? tests/tFitREQ/out_data__model_lines.npz
+?? tests/tFitREQ/out_data__ref.dat
+?? tests/tFitREQ/out_data__ref.npz
+?? tests/tFitREQ/out_data__ref_lines.dat
+?? tests/tFitREQ/out_data__ref_lines.npz
+?? tests/tFitREQ/path_trajectory.npz
+?? tests/tFitREQ/plots/
+?? tests/tFitREQ/tmp_grid_dofs.dat
+?? tests/tFitREQ/tmp_grid_dofs_base.dat
+?? tests/tFitREQ/tmp_string_dofs.dat
+?? tests/tFitREQ/wb97m-split
+?? tests/tFitREQ_PN/plot_1d_slices.png
+?? tests/tFitREQ_PN/plot_2d_maps.png
+?? tests/tFitREQ_PN/plot_3d_geom.png
+?? tests/tFitREQ_PN/plot_mat_Coulomb.png
+?? tests/tFitREQ_PN/plot_mat_Hcorr.png
+?? tests/tFitREQ_PN/plot_mat_SR_Epairs.png
+?? tests/tFitREQ_PN/plot_mat_vdW_Morse.png
+?? "tests/tFitREQ_PN/visualize_static copy.py"
+?? tests/tFitREQ_PN/wb97m-split
+
+Selected scan fixtures:
+  F1_water_dimer: source=/home/prokophapala/git/FireCore-fitREQH/tests/tFitREQ_PN/wb97m-split/H2O-A1_H2O-D1-y.xyz
+    realpath=/home/prokophapala/Desktop/CARBSIS/wb97m-split/H2O-A1_H2O-D1-y.xyz
+    frames=703 selected_index=6 comment=# n0 3 Etot -.11535894535129957491 x0 01.70 z 00
+    source_sha256=05dc24380c0ee509c0a71a43561cbd6ed5652eeb6ce378802fc4d882e92998e3
+    extracted_sha256=e8c1b62f7e56d56335b0ae4444daea6e36a1871aec8959d7f04ad8d01f37f176
+  F2_ch2o_hf: source=/home/prokophapala/git/FireCore-fitREQH/tests/tFitREQ_PN/wb97m-split/CH2O-A1_HF-D1-y.xyz
+    realpath=/home/prokophapala/Desktop/CARBSIS/wb97m-split/CH2O-A1_HF-D1-y.xyz
+    frames=703 selected_index=6 comment=# n0 4 Etot -.28255457193889222535 x0 01.70 z 00
+    source_sha256=f0811f7bea7ccf66ad2e4b1d4862ceb8c4bf490ea8dfa5e06bae44bbe6ef5860
+    extracted_sha256=57a5d811f672b0f21c43ec8c95b9dd1e87e5cfdcb31c149ec788448f4b868074
+  F3_synthetic_mixed: constructed synthetic records in gen_goldens.py and /home/prokophapala/git/FireCore/tests/tMMFF/epair/goldens/inputs/synthetic_cases.json
+    source_sha256=f53fa6d199aa6d9120473d2a456cec264340df9215e55912d74a75d63c59653b
+  F4_synthetic_zero_weight: constructed synthetic records in gen_goldens.py and /home/prokophapala/git/FireCore/tests/tMMFF/epair/goldens/inputs/synthetic_cases.json
+    source_sha256=f53fa6d199aa6d9120473d2a456cec264340df9215e55912d74a75d63c59653b
+  F5_synthetic_dummy_zero: constructed synthetic records in gen_goldens.py and /home/prokophapala/git/FireCore/tests/tMMFF/epair/goldens/inputs/synthetic_cases.json
+    source_sha256=f53fa6d199aa6d9120473d2a456cec264340df9215e55912d74a75d63c59653b
+
+Fitted-coefficient inventory:
+  No authoritative Paolo/fitted SR4 coefficient bundle with complete type mapping, units, scales and fit provenance was found in the pinned reference checkout.
+  Candidate dof-selection files present but NOT accepted as a fitted bundle:
+    /home/prokophapala/git/FireCore-fitREQH/tests/tFitREQ/dofSelection_MorseSR_H2O_epairOnly-PN.dat
+    /home/prokophapala/git/FireCore-fitREQH/tests/tFitREQ/dofSelection_saved.dat
+    /home/prokophapala/git/FireCore-fitREQH/tests/tFitREQ/dofSelection_saved_Fit1.dat
+  BLOCKER/PENDING: physical fitted-parameter validation awaits the externally supplied bundle.  These goldens deliberately use the deterministic synthetic REQH table embedded in gen_goldens.py.

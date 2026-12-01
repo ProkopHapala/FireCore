@@ -1,0 +1,24 @@
+FitREQH channel-mapping verification (compiled pinned reference)
+========================================================================
+reference commit: 34bc2664ac547926759403f627cc0b829b711adb
+fixture: /home/prokophapala/git/FireCore/tests/tMMFF/epair/goldens/inputs/F1_water_dimer.xyz
+settings common: ivdW=4 iCoul=1 Epairs enabled iEpairs=4 SRcut=1.5 SR4m=2 SR4n=2 Lepairs=0.5; svdW=sCoul=0.
+
+Invocation convention tested: the Python wrapper order used by pyBall/FitREQ_PN.py:
+arg4 buffer is labelled Hcorr and arg5 buffer is labelled Epairs by the caller.
+
+SR-only run:   iHbond=0 sHcorr=0 sEpairs=1
+  total=-5.5164350156595900e-04  Coul= 0.0000000000000000e+00  vdW= 0.0000000000000000e+00  arg4(Hlabel)= 0.0000000000000000e+00  arg5(Elabel)=-5.5164350156595900e-04
+
+Hcorr-only run: iHbond=2 sHcorr=1 sEpairs=0
+  total=-4.1667968016210850e-03  Coul= 0.0000000000000000e+00  vdW= 0.0000000000000000e+00  arg4(Hlabel)=-4.1667968016210850e-03  arg5(Elabel)= 0.0000000000000000e+00
+
+VERDICT:
+  * physical Hcorr is written to the 4th pointer argument of getEs_components().
+  * physical Epairs/SR is written to the 5th pointer argument of getEs_components().
+  * therefore the Python wrapper's local labels are correct.
+  * the C++ declaration names `Es_Epairs` before `Es_Hbond` are misleading for direct callers:
+    following those names literally swaps the channels.  This verifies review section 1.2 point 5.
+
+All downstream goldens use the adapter's explicit output order [Coul, vdW, Hcorr, Epairs],
+documented in gen_goldens.py, rather than positional C++ parameter names.

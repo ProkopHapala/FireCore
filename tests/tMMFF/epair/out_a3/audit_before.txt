@@ -1,0 +1,182 @@
+Agent_3 topology audit BEFORE implementation
+============================================
+Date: 2026-12-01
+Repo: /home/prokophapala/git/FireCore, branch prokop
+Contract: task_master.md contract v4 / agent03_topology.md
+
+Scope of audit
+--------------
+This file is written before any source edit. It records where epair/sigma-hole
+dummy sites land in the two existing topology paths and inventories all
+index-bearing arrays that must remain consistent under the PN permutation.
+
+1. buildBondsAndEpairs fitting/preprocessing path
+-------------------------------------------------
+Source trace: cpp/common/molecular/MMFFBuilder.h::buildBondsAndEpairs()
+lines ~947-982.
+
+Sequence:
+  clear(); insertAtoms(*mol); tryAddConfsToAtoms(); cleanPis();
+  autoBonds/autoBondsPBC; checkNumberOfBonds();
+  if(bDummyEpair) autoAllConfEPi();
+  setPiLoop(); addAllEpairsByPi(); addSigmaHoles();
+  return exportAtoms();
+
+Observed layout implications:
+* Input atoms are inserted first in input order.
+* autoAllConfEPi()/addAllEpairsByPi() append electron-pair cap atoms at the
+  current end of Builder::atoms. There is no reserved or monotonic exported
+  epair range in this path; the returned Atoms array is just insertion order.
+* addSigmaHoles() then appends sigma-hole cap atoms after previously appended
+  epairs. A host is eligible only if it is a node atom (iconf>=0), its atom
+  type has ePairType>=itype_min, and conf.nbond==1. The direction is the unit
+  vector host - its only bonded neighbor. If type "E_h" exists in
+  params->atomTypeDict, it is used for the sigma-hole cap.
+* buildBondsAndEpairs() does NOT call sortConfAtomsFirst(), does not export
+  MMFFsp3_loc, does not build exclusions, and does not produce host or
+  inverse-permutation metadata. Therefore multi-molecule or mixed insertion
+  order can interleave epair caps with later real atoms.
+* The path inserts one explicit atom per epair/sigma-hole into the builder;
+  the cap has exactly one inserted bond to its host. No slot reuse occurs in
+  this C++ preprocessing path because addEpair()/addCap() use ja=atoms.size().
+
+2. Production MolWorld_sp3 -> toMMFFsp3_loc path
+------------------------------------------------
+Source trace: cpp/common/molecular/MolWorld_sp3.h::makeMMFFs() lines
+~1396-1470 and cpp/common/molecular/MMFFBuilder.h::toMMFFsp3_loc() lines
+~3501-3645.
+
+Production sequence:
+  builder.numberAtoms();
+  builder.sortConfAtomsFirst();
+  builder.assignTypes();
+  optional builder.assignTorsions();
+  builder.toMMFFsp3_loc(ffl, true, bEpairs, bUFF, nPBC);
+  builder.assignAnglesMMFFsp3(ffl) if bEachAngle;
+  builder.toMMFFsp3(ff, true, bEpairs);
+
+Observed layout implications:
+* During molecule insertion, typed epairs are appended as explicit cap atoms
+  immediately after the fragment currently being built. Sigma holes are then
+  appended after those epairs. For one isolated molecule typed in one pass,
+  all original atoms (including physical H caps) precede generated epairs, so
+  the accidental legacy order is already [nodes][physical caps][typed dummies].
+* For multiple fragments/replicas, epairs of fragment 1 can be inserted before
+  atoms of fragment 2. After sortConfAtomsFirst(), all node atoms are moved to
+  the prefix but all caps retain their original insertion order. Thus typed
+  dummies of an earlier fragment can precede physical caps of a later fragment;
+  the legacy layout is not guaranteed to be [nodes][physical caps][dummies].
+* sortConfAtomsFirst() is only a two-way node/cap stable partition. It does not
+  distinguish dummy-type caps from physical caps.
+* toMMFFsp3_loc() exports all explicit Builder::atoms first in builder order:
+  indices [0,nAmax). It then appends synthetic electron pairs for residual
+  conf.ne entries at ie0=nconf+ncap and increments a local iie counter. Those
+  synthetic slots are monotonically increasing across hosts in the C++ exporter.
+* In normal production, epairs are usually already explicit cap atoms and
+  conf.ne was consumed when they were inserted, so the synthetic append count is
+  often zero. Synthetic epairs can still occur for inputs/topologies where
+  conf.ne remains nonzero.
+* For synthetic epairs, geometry is ff.apos[ie] = hostpos + hs[k]*Lepair with
+  Lepair=0.5 and bond parameters bL=Lepair, bK=Kepair. The same geometry rule
+  is used by addEpair() for typed inserted caps because E-type Ruff is 0.5.
+* makeBackNeighs() runs after all neighbor rows are filled. It writes cap-row
+  neighs[cap].x = host/4-encoded back-neighbor atom index. Consequently cap
+  rows become reciprocal in atom-index space, but this happens only after final
+  ordering is fixed; any post-export permutation would have to rebuild it.
+
+Empirical baseline probe (prior audit run in this session, H2O.xyz through
+ctypes mmff.init(bMMFF=True,bEpairs=True) with ASan LD_PRELOAD):
+* exported natoms=5 for one water: atom 0 O node, atoms 1-2 physical H caps,
+  atoms 3-4 typed E epair caps.
+* neighbor rows showed O referencing H,H,E,E and each E row referencing only O.
+* REQ row for epairs after legacy chargeToEpairs was approximately
+  (0.3, 0, -0.2, 0). This is legacy REQ/charge behavior only; the new PN
+  srParams transport must be independent of it.
+* This simple input is an "already-correct legacy input" because physical H
+  caps were inserted before the generated epairs.
+
+3. Python standalone legacy exporter
+------------------------------------
+Source trace: pyBall/OCL/MMFF.py::toMMFFsp3_loc() lines ~377-692.
+
+Observed layout/defects:
+* The standalone exporter computes synthetic epair slots as
+  ie = nnode + ncap + k - nbond. This restarts for every host and therefore
+  reuses the same epair slot for equivalent neighbor counts on different hosts.
+  This is the legacy slot-reuse defect explicitly preserved outside the new PN
+  feature.
+* The same legacy epair block references undefined variable hs_filled at line
+  ~649. Thus the legacy bEPairs branch is not a reliable baseline generator;
+  this defect is recorded but not fixed as part of the legacy entry point.
+* _ensure_node_first() performs a node/cap permutation of mol arrays and bonds
+  but does not partition dummy-type caps after physical caps.
+* No idum0/ndum/host/inverse permutation/srParams metadata exists.
+
+4. Explicit dummy-type set
+--------------------------
+The existing C++ code already identifies epair-like caps by the atom-type name
+prefix 'E' (see listEpairBonds()). In the canonical AtomTypes.dat the explicit
+dummy-type names are:
+  E, E_F, E_h, E_HO, E_HN, E_O3, E_O2, E_N3, E_N2, E_NR
+All these rows use element symbol E (ElementTypes.dat gives E iZ=200). The PN
+implementation will use the explicit params->atypes type-name membership in
+this documented set (equivalently name[0]=='E' for current canonical data) and
+will fail loudly if a dummy-type atom is a node rather than a cap.
+
+5. Index-bearing consumer inventory
+-----------------------------------
+A PN permutation must keep the following consistent:
+
+* positions/velocities/forces: MMFFsp3_loc DOFs/fDOFs layout, apos/fapos views,
+  and pipos tail at indices [natoms,natoms+nnode). Node count and atom order
+  must be final before these are filled.
+* atom types and positions exported to ff.atypes/ff.apos.
+* REQ export/charges: initNBmol(&ffl) copies final ffl atom order into nbmol;
+  chargeToEpairs() then mutates REQs in final order. Any permutation after this
+  would invalidate REQs/PLQs and charges; therefore PN ordering must happen in
+  the builder before export.
+* constraints: MolWorld_sp3::init() calls builder.setup_atom_permut() after
+  makeFFs(); constrs.loadBonds(..., atom_permut) maps caller/input indices to
+  final builder/export indices. PN permutation must occur before
+  setup_atom_permut().
+* atom2group / bounding boxes: Builder::atom2group is atom-indexed and
+  permutAtoms() already carries it with atoms. MolWorld_sp3 later calls
+  ffl.initBBsFromGroups(builder.atom2group...), so PN permutation must happen
+  before that call.
+* fragment identity: Atom.frag moves with each Atom in permutAtoms(). However
+  Fragment::atomRange is a contiguous insertion-era range and is not remapped
+  by sortConfAtomsFirst() even in legacy. Consumers using atomRange after the
+  global node/cap sort are already fragile; correct post-sort identity must use
+  per-atom frag/group data rather than contiguous ranges. This is recorded as a
+  pre-existing representation issue, not introduced by PN.
+* torsions: Dihedral::atoms and exported ff.tors2atom are atom-indexed.
+  assignTorsions() currently runs before toMMFFsp3_loc(), so if PN permutes in
+  the export wrapper it must remap builder dihedral atom indices (and any
+  angle/inversion atom indices) consistently or permutation must occur before
+  torsion assignment.
+* bonds/neighbor rows: Bond::atoms is remapped by permutAtoms(); AtomConf rows
+  store bond indices, not atom indices, so they follow bonds. Exported ff.neighs
+  must be generated after the final permutation.
+* back-neighbors: MMFFsp3_loc::makeBackNeighs() encodes host indices into
+  bkneighs and writes reciprocal cap rows. It must run after final ordering.
+  Hence construct-in-permuted-order is less entangled than permute-after-export.
+* exclusions: NBFF::makeSecondNeighs() reads ff.neighs and writes atom-stride
+  excl rows of EXCL_MAX=16. It must run after final ordering. Rebuilding it
+  from final rows avoids stale pre-permutation indices.
+* neighCell/PBC: neighCell entries are filled alongside neighs during export
+  from Bond.ipbc. They must likewise be generated only after final ordering.
+* caller-facing IDs: Builder::numberAtoms() stores insertion IDs in Atom.id.
+  setup_atom_permut() builds original-insertion -> final-builder order. PN needs
+  an exported inverse/permutation array derived from the same final ordering.
+* atom2group, types, charges and positions in any Python standalone path must
+  be permuted together with bonds and neighbor lists.
+
+6. Implementation consequence
+-----------------------------
+Chosen approach (to be implemented after this audit): construct arrays in
+permuted order from the start by stable-partitioning Builder::atoms before
+MMFFsp3_loc export, inside a separately named PN export path. This avoids a
+fragile post-export remap of pipos/fneigh/bkneighs/neighCell/REQs/exclusions.
+The legacy toMMFFsp3_loc entry point remains unchanged. The PN wrapper will
+stable-partition [nodes][physical caps][dummy caps], then call the legacy
+exporter, rebuild final exclusions, and fill additive PN metadata/srParams.
