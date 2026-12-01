@@ -10,7 +10,7 @@ Start after A2, A3 and A5 acceptance. Own `cpp/common_resources/cl/relax_epair.c
 
 1. **Read inputs first**: A5's accepted `relax_nonbond_pn.cl` snapshot (for the real-only pass you compose with — you do NOT edit it), A2's composition recipe + `EpairSR.cl`, master C3/C5 (esp. the launch-shape math). A7 is independent — do not wait for or depend on it.
 2. **Implement `relax_epair.cl`** (new small program) with kernel `addEpairPN_ex2`:
-   - Same C5 argument tuple as the fused kernel (reads only what it needs): `(nDOFs, apos, aforce, REQs, excl, lvecs, nPBC, GFFParams, idum0, srParams, moleculeId, includeIntraSR, iSRcut2, sEpairs)`.
+   - Same C5 argument tuple as the fused kernel (reads only what it needs), contract v3: `(nDOFs, apos, aforce, REQs, excl, lvecs, nPBC, GFFParams, idum0, srParams, iSRcut2, sEpairs)`.
    - **Destination mapping** (C5): launch x = `round_up(idum0,L) + round_up(natoms-idum0,L)` with tile width L=32, y = nSystems. The first padded span `[0, round_up(idum0,L))` maps to REAL destinations `i=x`; the second span maps to DUMMY destinations `i=idum0 + (x - round_up(idum0,L))`. Guard each span before forming ANY i-side address; padded lanes still cooperate in tile loads and barriers.
    - **Source ranges** (stage only position and SR streams, with no LJ REQ fetch): real destinations gather dummy sources `[idum0, natoms)`; dummy destinations gather eligible real sources `[0, idum0)` — including active heavy atoms (realWeight can be nonzero for heavy atoms per D9, not just hydrogens).
    - **Workgroup uniformity**: because spans are multiples of L, every workgroup falls entirely within one destination span → uniform source range → uniform barrier count. Write the proof of this in the kernel comment and verify the math in the test.
@@ -18,7 +18,7 @@ Start after A2, A3 and A5 acceptance. Own `cpp/common_resources/cl/relax_epair.c
    - **Energy**: half per directed visit per C5 — consistent with A6/A7 exactly; verify numerically.
    - **Exclusions**: rows are keyed by absolute atom ID of the destination; when the source range starts at a nonzero index (dummy sources start at idum0) the exclusion IDs are still absolute atom IDs — compare correctly. Seek past every earlier excluded ID before comparing the first source ID. Test a mixed exclusion at the start of the dummy span with multiple earlier real IDs in the row.
    - No atomic writes; dummy–dummy pairs never occur by construction (source ranges disjoint from destination class); zero-sized spans skipped uniformly (host may skip dispatch entirely — document).
-   - Eligibility rule (moleculeId/includeIntraSR per D3) implemented identically to fused — this is a contract-consistency requirement; if the frozen contract is ambiguous, STOP and report.
+   - Eligibility is exactly the exclusion rows (approved D3 — nothing more); implemented identically to fused — this is a contract-consistency requirement; if the frozen contract is ambiguous, STOP and report.
 3. **Compose + compile** per A2's recipe (concatenate EpairSR.cl + relax_epair.cl, `-DSR_EVAL=getSR4_EF`); save composed source + build log.
 4. **Validation** `test_gpu_split.py` — same hand-built buffer approach as A7 (mirror their fixtures where possible for cross-comparability):
    - **Composition test**: run `getNonBondReal_ex2` then `addEpairPN_ex2` on the same in-order queue; compare combined forces/energies vs the same numpy oracle style as A7 (independent transcription in your test is fine — same §1.3 formulas). Tolerances identical to A7.
