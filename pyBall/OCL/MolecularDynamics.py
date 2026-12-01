@@ -1856,11 +1856,43 @@ class MolecularDynamics(OpenCLBase):
                     idx += 1
         return shifts
 
+    def _pn_pack_preflight(self, mmff):
+        """R4.2 packed-state preflight — validate every array BEFORE any upload when PN is configured.
+        A bad record must fail here, not as silent wrong physics or NaN mid-simulation."""
+        cfg = self.pn_config
+        natoms = int(mmff.natoms); idum0 = cfg['idum0']; ndum = cfg['ndum']
+        if not np.all(np.isfinite(mmff.apos[:natoms, :3])): raise ValueError("pack_system preflight: NaN/inf in positions")
+        srp = getattr(mmff, 'srParams', None)
+        if srp is None: raise ValueError("pack_system preflight: PN configured but mmff.srParams is None — build with toMMFFsp3_loc_PN()")
+        if srp.shape[0] < natoms: raise ValueError(f"pack_system preflight: srParams shape {srp.shape} < natoms {natoms}")
+        if not np.all(np.isfinite(srp[:natoms])): raise ValueError("pack_system preflight: NaN/inf in srParams")
+        if not np.all(np.isfinite(mmff.REQs[:natoms])): raise ValueError("pack_system preflight: NaN/inf in REQs")
+        qdum = mmff.REQs[idum0:idum0 + ndum, 2]
+        if np.any(qdum != 0.0): raise ValueError(f"pack_system preflight: dummy charges must be exactly zero (SR is the only dummy channel); max|q|={np.abs(qdum).max():.3e}")
+        if cfg['sr_model'] == 3:
+            R = srp[idum0:idum0 + ndum, 0]
+            if np.any(R <= 0): raise ValueError(f"pack_system preflight: SR3 requires positive epair radii R0; found min {R.min():.4f} (negative/zero R0 overflows sech exponent — the SR3 NaN channel)")
+        if getattr(mmff, 'excl', None) is not None:
+            rows = mmff.excl.reshape(-1, 16)
+            for ia in range(rows.shape[0]):
+                r = rows[ia]; valid = r[r != -1]
+                if len(valid):
+                    if np.any(valid < 0) or np.any(valid >= natoms): raise ValueError(f"pack_system preflight: excl row {ia} has out-of-range atom id")
+                    if np.any(np.diff(valid) <= 0): raise ValueError(f"pack_system preflight: excl row {ia} not sorted ascending / has duplicates: {valid}")
+                    # -1 entries must trail: no valid id may follow a -1
+                    firstm1 = np.argmax(r == -1) if np.any(r == -1) else 16
+                    if np.any(r[firstm1:] != -1): raise ValueError(f"pack_system preflight: excl row {ia} has entries after -1 terminator (not -1-terminated packing)")
+        if getattr(mmff, 'epairHost', None) is not None:
+            hosts = np.asarray(mmff.epairHost)
+            if np.any(hosts < 0) or np.any(hosts >= idum0): raise ValueError(f"pack_system preflight: epairHost out of real-atom range [0,{idum0}): min {hosts.min()} max {hosts.max()}")
+
     def pack_system(self, iSys, mmff):
         """Packs data from an MMFF instance into GPU buffers for a specific system index."""
         #print("pack_system() iSys=%d" % iSys)
         # Homogeneous rectangle contract: all replicas share natoms/nvecs/nnode. Packing a heterogeneous
         # replica would silently corrupt per-system buffer offsets -> fail loud instead.
+        if getattr(self, 'pn_config', None) is not None:
+            self._pn_pack_preflight(mmff)
         if hasattr(self, 'natoms') and self.natoms is not None:
             if int(mmff.natoms) != int(self.natoms) or int(mmff.nvecs) != int(self.nvecs) or int(mmff.nnode) != int(self.nnode):
                 raise ValueError(f"pack_system() heterogeneous replica rejected: system nvecs/natoms/nnode=({mmff.nvecs},{mmff.natoms},{mmff.nnode}) does not match homogeneous rectangle ({self.nvecs},{self.natoms},{self.nnode}); heterogeneous multi-replica is unsupported by design")

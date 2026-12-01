@@ -38,7 +38,12 @@ def load_paolo_xyz(fname):
         pos.append([float(tk[1]), float(tk[2]), float(tk[3])])
         qs.append(float(tk[4]))
     if len(types) != natom: raise ValueError(f"load_paolo_xyz: expected {natom} atoms, got {len(types)}")
-    return types, np.array(pos, dtype=np.float64), np.array(qs, dtype=np.float64)
+    pos = np.array(pos, dtype=np.float64); qs = np.array(qs, dtype=np.float64)   # R4.1 validate-before-return
+    if not np.all(np.isfinite(pos)): raise ValueError("load_paolo_xyz: NaN/inf in coordinates")
+    if not np.all(np.isfinite(qs)):  raise ValueError("load_paolo_xyz: NaN/inf in charges")
+    extra = [l for l in lines[2 + natom:] if l.strip()]
+    if extra: raise ValueError(f"load_paolo_xyz: {len(extra)} unexpected non-empty rows after {natom} atoms (count mismatch)")
+    return types, pos, qs
 
 
 def load_paolo_atom_types(repo_root):
@@ -65,13 +70,16 @@ def load_paolo_params(fname=EMAIL):
     """
     params = {}
     with open(fname) as f:
-        for line in f:
+        for iline, line in enumerate(f):
             tk = line.split()
             if len(tk) == 2:
                 try:
-                    params[tk[0]] = float(tk[1])
+                    v = float(tk[1])
                 except ValueError:
-                    pass
+                    continue
+                if not np.isfinite(v): raise ValueError(f"load_paolo_params: non-finite value at line {iline+1}: '{line.strip()}'")   # R4.1: reject NaN/inf coefficients
+                if tk[0] in params:    raise ValueError(f"load_paolo_params: duplicate key '{tk[0]}' (line {iline+1}) — ambiguous coefficient table")   # R4.1: silent last-wins overwrite forbidden
+                params[tk[0]] = v
     realH = {}; ep = {}
     for k, v in params.items():
         if k.startswith('E_'):
@@ -84,6 +92,7 @@ def load_paolo_params(fname=EMAIL):
     for t in realH:
         if t not in ep or 'R' not in ep[t] or 'H' not in ep[t]:
             raise KeyError(f"Paolo bundle incomplete for type {t}: {ep.get(t)}")
+        if ep[t]['R'] <= 0: raise ValueError(f"load_paolo_params: epair radius R must be positive for SR3 (negative/zero overflows sech); got {ep[t]['R']} for E_{t}")   # R4.1
     return realH, ep
 
 
