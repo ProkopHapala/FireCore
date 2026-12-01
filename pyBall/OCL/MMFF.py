@@ -48,13 +48,15 @@ MOL2_ATOMTYPE_ALIASES = {
     'O_3':  'O_3',
 }
 
-def initAtomProperties(mol, atom_types, capping_atoms={'H'}, bPrint=True):
+def initAtomProperties(mol, atom_types, capping_atoms={'H'}, bPrint=True, epair_node_exemption=False):
     """Initialize atom properties (npi, nep, isNode) based on atom types.
-    
+
     Args:
         mol: AtomicSystem object
         atom_types: Dictionary of AtomType objects
         capping_atoms: Set of element symbols for capping atoms (default: {'H'})
+        epair_node_exemption: typing-driven node assignment (G2.1) — types declaring epair sites
+            (ePairType>=0) are nodes even if their element is a capping element. Default False = legacy behavior.
     """
     natoms = mol.natoms
     npi_list = np.zeros(natoms, dtype=np.int32)
@@ -74,12 +76,15 @@ def initAtomProperties(mol, atom_types, capping_atoms={'H'}, bPrint=True):
                     if bPrint: print(f"DEBUG initAtomProperties: atom {i} {atom_name} using hint npi={hinted}")
             if bPrint and (npi_list[i] > 0):
                 print(f"DEBUG initAtomProperties: atom {i} {atom_name} npi={npi_list[i]} nep={nep_list[i]}")
-        # Mark as capping if element is in capping set
-        if atom_name in capping_atoms:
+        # Mark as capping if element is in capping set — EXCEPT types declaring epair sites when the
+        # exemption is active (G2.1 typing-driven node assignment): a typed donor H (e.g. H7) must be a node
+        # because the sigma-hole angular restraint acts at the H node; generic H_ (no epair declared) stays a cap.
+        epair_exempt = epair_node_exemption and atom_name in atom_types and getattr(atom_types[atom_name], 'ePairType', -1) >= 0
+        if atom_name in capping_atoms and not epair_exempt:
             isNode[i] = 0
         elif atom_name in atom_types:
             at = atom_types[atom_name]
-            if at.element_name in capping_atoms:
+            if at.element_name in capping_atoms and not epair_exempt:
                 isNode[i] = 0
             elif bPrint:
                 print(f"DEBUG initAtomProperties: atom {i} {atom_name} element={at.element_name} marked node")
@@ -328,14 +333,14 @@ class MMFF:
             nep_list = getattr(mol, "nep_list", None)
             is_node  = getattr(mol, "isNode", None)
             if npi_list is None or len(npi_list) != natoms or nep_list is None or len(nep_list) != natoms or is_node is None or len(is_node) != natoms:
-                npi_list, nep_list, is_node = initAtomProperties(mol, atom_types, self.capping_atoms, bPrint=False)
+                npi_list, nep_list, is_node = initAtomProperties(mol, atom_types, self.capping_atoms, bPrint=False, epair_node_exemption=getattr(self, "epair_node_exemption", False))
                 mol.npi_list = list(npi_list)
                 mol.nep_list = list(nep_list)
                 mol.isNode   = list(is_node)
             if mol.ngs is None: mol.neighs()
             return list(mol.npi_list), list(mol.nep_list), list(mol.isNode)
 
-        npi_raw, nep_raw, is_node_raw = initAtomProperties(mol, atom_types, self.capping_atoms, bPrint=False)
+        npi_raw, nep_raw, is_node_raw = initAtomProperties(mol, atom_types, self.capping_atoms, bPrint=False, epair_node_exemption=getattr(self, "epair_node_exemption", False))
         node_indices = [i for i, flag in enumerate(is_node_raw) if flag > 0]
         cap_indices  = [i for i, flag in enumerate(is_node_raw) if flag <= 0]
         perm         = node_indices + cap_indices
@@ -402,7 +407,7 @@ class MMFF:
         if self.reorder_nodes_first:
             npi_list, nep_list, isNode = self._ensure_node_first(mol, atom_types)
         else:
-            npi_list, nep_list, isNode = initAtomProperties(mol, atom_types, self.capping_atoms, bPrint=False)
+            npi_list, nep_list, isNode = initAtomProperties(mol, atom_types, self.capping_atoms, bPrint=False, epair_node_exemption=getattr(self, "epair_node_exemption", False))
             if isinstance(npi_list, np.ndarray): npi_list = npi_list.tolist()
             if isinstance(nep_list, np.ndarray): nep_list = nep_list.tolist()
             if isinstance(isNode, np.ndarray): isNode = isNode.tolist()
@@ -748,6 +753,7 @@ class MMFF:
         """
         LepairPN = Lepair
         KepairPN = Kepair
+        self.epair_node_exemption = True   # G2.1 typing-driven node/cap: types declaring epair sites (e.g. donor H7) are nodes even in capping elements; generic H_ stays a cap — the capping_atoms=set() force-node-all hack is NOT needed in this path
         self.toMMFFsp3_loc(mol, atom_types, bRealloc=True, bEPairs=False, bUFF=bUFF, lone_pairs_pi=lone_pairs_pi, align_pi_vectors=align_pi_vectors)
 
         natom0   = int(self.natoms)
@@ -832,6 +838,9 @@ class MMFF:
         for idum,(host,h,ityp) in enumerate(jobs):
             ia = natom0 + idum
             epair_host[idum] = host
+            hn = np.linalg.norm(h)
+            if hn <= 0.0: raise ValueError(f"PN epair geometry: zero direction host={host}")
+            h = h / hn   # reference normalizes directions before placement (FitREQ_PN.h addAndReorderEpairs: dirs[i].normalize()) — the nb==1 construction branch uses raw non-normalized ortho vectors, without this epairs sit at 1.2*|h| instead of Lepairs (direction unchanged — the raw-construction direction IS what the fit used)
             apos1[ia,:3] = apos1[host,:3] + h.astype(np.float32)*np.float32(LepairPN)
             atypes1[ia] = ityp
             slots = np.where(neighs1[host] < 0)[0]
