@@ -61,6 +61,32 @@ def sr4_energy_force(dp, A, B, SRcut):
     return E, F_i
 
 
+def sr3_energy_force(dp, H, R0, SRcut):
+    """SR3 epair law (Paolo's production model): E = H*sech(u)*S(x), u=r/R0, x=r/SRcut,
+    S=(1-x)^2(1+2x) compact cubic cutoff; exact zero at/above cutoff.
+    Force law transcribed from kernel getSR3_EF (EpairSR.cl): F_i = dp*cof,
+    cof = H*P*(-6*(1-x)/c^2 - S*tanh(u)/(u*R0^2)), P=sech(u).
+    Returns (E, F_i) with F_i = dp*(dE/dr)/r."""
+    r2 = float(np.dot(dp, dp))
+    c2 = SRcut * SRcut
+    if r2 >= c2 or H == 0.0:
+        return 0.0, np.zeros(3)
+    r = np.sqrt(r2)
+    x = r / SRcut
+    u = r / R0
+    v = np.exp(-u)
+    P = 2.0 * v / (1.0 + v * v)          # sech(u)
+    T = (1.0 - v * v) / (1.0 + v * v)    # tanh(u)
+    omx = 1.0 - x
+    S = omx * omx * (1.0 + 2.0 * x)
+    E = H * P * S
+    tu = (1.0 - u * u / 3.0) if u < 1.0e-4 else T / u   # analytic limit tanh(u)/u at u=0
+    cof = H * P * (-6.0 * omx / c2 - S * tu / (R0 * R0))
+    if r == 0.0:
+        return E, np.zeros(3)
+    return E, dp * cof   # cof is already (dE/dr)/r, matching the kernel transcription exactly
+
+
 def morse_d5_energy_force(dp, REQi, REQj, alpha, R2damp):
     """D5 real-real: E = eps*(u^2-2u) + COUL*QiQj/sqrt(r2+R2damp), u=exp(-alpha*(r-(Ri+Rj))).
     eps = sqrt(eps_i)*sqrt(eps_j) — REQ.y stores sqrt(eps) so eps=REQi.y*REQj.y."""
@@ -77,7 +103,7 @@ def morse_d5_energy_force(dp, REQi, REQj, alpha, R2damp):
     return E, F_i
 
 
-def oracle_pbc(pos, req, srp, excl_keys, lvec, nPBC, idum0, SRcut, sEpairs, alpha, Rdamp):
+def oracle_pbc(pos, req, srp, excl_keys, lvec, nPBC, idum0, SRcut, sEpairs, alpha, Rdamp, sr_model=4):
     """Kernel-comparable accounting: each physical pair-image interaction counted once.
     Enumeration: for each unordered atom pair {i,j} with i<=j, for each image T in a half-space
     of images (lex-positive direction), evaluate once. Equivalent to the kernel's directed
@@ -114,9 +140,14 @@ def oracle_pbc(pos, req, srp, excl_keys, lvec, nPBC, idum0, SRcut, sEpairs, alph
                 if idum_i != idum_j:
                     ie = i if idum_i else j
                     ir = j if idum_i else i
-                    A = sEpairs * srp[ie][0] * srp[ir][2]
-                    B = sEpairs * srp[ie][1] * srp[ir][2]
-                    e, f = sr4_energy_force(dp, A, B, SRcut)
+                    if sr_model == 3:
+                        H  = sEpairs * srp[ie][1] * srp[ir][2]   # SR3: H  = w_epair*w_real
+                        R0 = srp[ie][0]                          # SR3: R0 = x_epair only, unscaled
+                        e, f = sr3_energy_force(dp, H, R0, SRcut)
+                    else:
+                        A = sEpairs * srp[ie][0] * srp[ir][2]
+                        B = sEpairs * srp[ie][1] * srp[ir][2]
+                        e, f = sr4_energy_force(dp, A, B, SRcut)
                     E_sr += 0.5 * e; E += 0.5 * e
                     F[i] += f
                     npairs += 1
@@ -202,8 +233,9 @@ def load_fixture(path):
     return fx
 
 
-def make_pbc_carrier(fx, pos, lvec, nPBC, excl_rows):
-    """Fixture carrier with periodic cell. Same nnode=idum0 convention as test_parity_e2e."""
+def make_pbc_carrier(fx, pos, lvec, nPBC, excl_rows, srp=None):
+    """Fixture carrier with periodic cell. Same nnode=idum0 convention as test_parity_e2e.
+    srp optionally overrides fx.srp (SR3 validation uses SR3-meaningful radii instead of SR4 amplitudes)."""
     mm = type("FixtureMMFF", (), {})()
     n = fx.n
     nnode = fx.idum0
@@ -215,7 +247,7 @@ def make_pbc_carrier(fx, pos, lvec, nPBC, excl_rows):
     mm.apos   = np.zeros((nvecs, 4), dtype=np.float32); mm.apos[:n, :3] = pos.astype(np.float32)
     mm.fapos  = np.zeros((nvecs, 4), dtype=np.float32)
     mm.REQs   = fx.req.astype(np.float32)
-    mm.srParams = fx.srp.astype(np.float32)
+    mm.srParams = (fx.srp if srp is None else srp).astype(np.float32)
     mm.neighs    = np.full((n, 4), -1, dtype=np.int32)
     mm.neighCell = np.full((n, 4), -1, dtype=np.int32)
     mm.back_neighs = None
@@ -244,9 +276,10 @@ def keys_image_aware(excl_plain, nPBC):
     return out
 
 
-def scenario_kernel_pbc(mode, nPBC=(1, 1, 1), L=12.0):
+def scenario_kernel_pbc(mode, nPBC=(1, 1, 1), L=12.0, sr_model=4):
     """Water-dimer fixture in a periodic cubic cell through the real python host vs explicit-image oracle.
-    Validates: total energy + per-atom forces, fused or split, configurable extents."""
+    Validates: total energy + per-atom forces, fused or split, configurable extents.
+    sr_model selects the SR law+mixing on both sides (3=SR3 sech, 4=SR4 polynomial)."""
     sys.path.insert(0, os.path.abspath(os.path.join(this_dir, "../../..")))
     import pyopencl as cl
     from pyBall.OCL.MolecularDynamics import MolecularDynamics
@@ -259,15 +292,23 @@ def scenario_kernel_pbc(mode, nPBC=(1, 1, 1), L=12.0):
     pos = fx.pos - fx.pos.min(axis=0) + 4.0
     print(f"=== kernel_pbc mode={mode} n={n} idum0={fx.idum0} cell={L}A nPBC={nPBC}")
 
+    # SR3 validation needs SR3-meaningful parameters: x=R0 must be positive (negative SR4 amplitudes overflow exp() in float32 -> NaN),
+    # and SRcut=4.0 so pairs actually interact (at 1.5 SR energy is ~1e-20, testing nothing). Same params fed to both sides.
+    srp = fx.srp.copy()
+    SRcut = fx.SRcut
+    if sr_model == 3:
+        srp[fx.idum0:, 0] = 0.9    # R0 radius [A], Paolo-like positive value, same for all epair types
+        SRcut = 4.0                # Paolo's production cutoff; at 1.5 the SR term is numerically zero
+        print(f"    NOTE sr_model=3: overriding dummy x->R0={0.9}A, SRcut->{SRcut}A (fixture values are SR4 amplitudes, meaningless under SR3)")
     excl_oracle = keys_image_aware(fx.excl, nPBC)
-    Eo, Err, Esr, Fo, npairs = oracle_pbc(pos, fx.req, fx.srp, excl_oracle, lvec, nPBC, fx.idum0, fx.SRcut, fx.sEpairs, fx.alpha, fx.Rdamp)
+    Eo, Err, Esr, Fo, npairs = oracle_pbc(pos, fx.req, srp, excl_oracle, lvec, nPBC, fx.idum0, SRcut, fx.sEpairs, fx.alpha, fx.Rdamp, sr_model=sr_model)
     print(f"    oracle: Etot={Eo:.10e} rr={Err:.10e} sr={Esr:.10e} npairs={npairs} Fmax={np.abs(Fo).max():.6e}")
 
-    mm = make_pbc_carrier(fx, pos, lvec, nPBC, fx.excl)
+    mm = make_pbc_carrier(fx, pos, lvec, nPBC, fx.excl, srp=srp)
     md = MolecularDynamics(nloc=32, enable_nonbond=True)
     md.realloc(mm, nSystems=1)
     md.setup_kernels()
-    md.init_PN(sr_model=4, SRcut=fx.SRcut, sEpairs=fx.sEpairs, mode=mode, idum0=fx.idum0, ndum=mm.ndum, Rdamp=fx.Rdamp, alphaMorse=fx.alpha)
+    md.init_PN(sr_model=sr_model, SRcut=SRcut, sEpairs=fx.sEpairs, mode=mode, idum0=fx.idum0, ndum=mm.ndum, Rdamp=fx.Rdamp, alphaMorse=fx.alpha)
     md.pack_system(0, mm)
     md.run_cleanForceMMFFf4()
     md.run_nonbondPN()
@@ -282,6 +323,8 @@ def scenario_kernel_pbc(mode, nPBC=(1, 1, 1), L=12.0):
     dF = np.abs(Fk - Fo).max()
     print(f"    PARITY: |dE|={dE:.3e} (tol 2e-4)   max|dF|={dF:.3e} (tol 5e-3)")
     ok = True
+    if not (np.isfinite(Ek) and np.isfinite(Fk).all()): print(f"FAIL: kernel produced non-finite values (Esum={Ek}, finite(F)={np.isfinite(Fk).all()}) — NaN/inf must never pass silently"); ok = False
+    elif not (np.isfinite(dE) and np.isfinite(dF)): print("FAIL: non-finite parity difference"); ok = False
     if dE > 2e-4: print(f"FAIL: energy mismatch {dE:.3e}"); ok = False
     if dF > 5e-3: print(f"FAIL: force mismatch {dF:.3e}"); ok = False
     np.savez(os.path.join(out_dir, f"pbc_kernel_{mode}_{nPBC[0]}{nPBC[1]}{nPBC[2]}.npz"), Ek=Ek, Eo=Eo, Fk=Fk, Fo=Fo, pos=pos, dE=dE, dF=dF)
@@ -567,7 +610,8 @@ if __name__ == "__main__":
     if sc == "kernel_pbc":
         mode = args[1] if len(args) > 1 else "fused"
         nPBC = tuple(int(v) for v in args[2].split(",")) if len(args) > 2 else (1, 1, 1)
-        sys.exit(scenario_kernel_pbc(mode, nPBC))
+        sr_model = int(args[3]) if len(args) > 3 else 4
+        sys.exit(scenario_kernel_pbc(mode, nPBC, sr_model=sr_model))
     if sc == "excl_image":
         sys.exit(scenario_excl_image())
     if sc == "translate":
