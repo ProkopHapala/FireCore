@@ -150,3 +150,31 @@ confounders (topology divergence, bonded contamination, position drift). What wo
 
 See `tests/tMMFF/epair/out_a9/driver_report.txt` for the full evidence chain and
 `tests/tMMFF/epair/test_host_isolation.py` for the isolation-test pattern.
+
+## 8. Force-probe methodology — recoil assembly, Flimit clamp, and the missing bonded energy
+
+Added 2026-12-02 after the angular-restraint debugging; full narrative in
+[Hbond_epair_validation_report.md](Hbond_epair_validation_report.md) sec 3. Ironically, sec 6
+above already warned that D5 parameters must have one source of truth — the python host's
+`init_PN` defaults (Rdamp=1.0, alphaMorse=1.5) were exactly such a divergent source and cost
+a full investigation cycle. The defaults are now fixed to production values.
+
+- **Recoil forces are invisible until the update kernel runs.** `getMMFFf4` writes neighbor
+  recoil into per-node slots of `fneigh`; only `updateAtomsMMFFf4` gathers them onto atoms via
+  `bkNeighs`. After `run_getMMFFf4()` alone, `aforce` on capping atoms/dummies is exactly zero
+  even when physics is perfect. Clean oracle: read the `fneigh` slots directly
+  (`fneigh[host*4+slot]`, system 0) — see `tests/tMMFF/epair/probe_sigma_angle_force.py`.
+- **Flimit clamp is applied BEFORE storing to `aforce`** in `updateAtomsMMFFf4` (the comment
+  "store force before limit" is wrong). Force magnitudes read after update are clamped —
+  a probe reading exactly `|F|=Flimit` for multiple different displacements is the signature.
+  Clamping does not change equilibrium positions, only the path.
+- **`getMMFFf4` accumulates bonded energy `E` and never writes it anywhere** —
+  `fapos[iav] += (float4){fa, 0}`. There is no bonded-energy readout; energy probes of bonded
+  terms read exactly zero regardless of displacement. Use force-FD oracles, or measure
+  nonbonded-only energy via `aforce.w` (which IS written by the nonbonded kernels).
+- **`evalAngleCosHalf` divides by ~2·sin(angle)** — exactly-linear angles (180°, e.g. sigma-hole
+  dummies collinear with their bond) hit 0/0 NaN once stiffness is nonzero. Mitigations in place:
+  skip evaluation when `apars.z==0` (exact no-op) and epsilon-regularized division. FD-verified
+  exact at 150–179°.
+- **Angular parameters carry a factor-4 convention**: `apars.z = 4·Kss` where Kss is the
+  type-table value. When comparing against numpy oracles, use ssK=24 for Kss=6.

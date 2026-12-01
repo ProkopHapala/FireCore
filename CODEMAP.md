@@ -20,7 +20,7 @@ FireCore is a multi-component computational chemistry and physics repository con
 ### `/cpp/common_resources/` — Shared runtime assets
 - **`mol/`**, **`xyz/`**, **`crystals/`** — Example molecules and crystals in .mol2, .xyz, .cif, .poscar.
 - **`.dat` parameter files** — Canonical force field parameters (`ElementTypes.dat`, `AtomTypes.dat`, `BondTypes.dat`, `AngleTypes.dat`, `DihedralTypes.dat`) loaded by C++, Python, and JS parsers.
-- **`cl/`** — Canonical OpenCL compute kernels (`relax_multi.cl`, `UFF.cl`, `GridFF.cl`, `Surface.cl`, `eFF.cl`, `FMM.cl`, `Rigid.cl`) compiled by both C++ and PyOpenCL harnesses. Note: `pyBall/*/cl/` contain domain-specific kernels (DFTB/Grid, PME, hubbard, MQCA, Assembly) and are not duplicates.
+- **`cl/`** — Canonical OpenCL compute kernels (`relax_multi.cl`, `UFF.cl`, `GridFF.cl`, `Surface.cl`, `eFF.cl`, `FMM.cl`, `Rigid.cl`) compiled by both C++ and PyOpenCL harnesses. Includes the FitREQ_PN hydrogen-bond epair kernels (`relax_nonbond_pn.cl` real–real D5 Morse+Coulomb+H2, `EpairSR.cl` short-range epair radial laws) — validated production model, see [`doc/DevNotes/Hbond_epair_validation_report.md`](doc/DevNotes/Hbond_epair_validation_report.md) and examples in `tests/tMMFF/epair/`. Note: `pyBall/*/cl/` contain domain-specific kernels (DFTB/Grid, PME, hubbard, MQCA, Assembly) and are not duplicates.
 - **`shaders/`** — GLSL shaders for WebGL rendering (atom, bond, label, MD predictor/corrector, ProjectiveDynamics).
 - **Precalculated grids** — Large `.npy` B-spline PLQd grids for substrate surfaces (`NaCl_1x1_L3/`, `NaCl_8x8_L3_ClHole/`, `CaF2_6L_Ni3_rect_nx2_nz1_L2_top/`).
 

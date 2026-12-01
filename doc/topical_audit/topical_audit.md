@@ -115,8 +115,9 @@ Topics are ranked by **consolidation priority** — how much duplicate/scattered
 - **Key integrator:** `MolWorld_sp3.h` — orchestrates all FF components
 
 ### 2b. Non-Bonding Force Fields
-- NBFF (LJ/Morse/Coulomb), FMM, PME, exclusion schemes
+- NBFF (LJ/Morse/Coulomb), FMM, PME, exclusion schemes; FitREQ_PN hydrogen-bond epair corrections (SR3 + H2, validated production 2026-12-02)
 - **Audit Document:** [nonbonding_forcefields.md](nonbonding_forcefields.md)
+- **Validation report:** [../DevNotes/Hbond_epair_validation_report.md](../DevNotes/Hbond_epair_validation_report.md) — scan acceptance, angular restraints, postmortem, open issues; examples in `tests/tMMFF/epair/`
 
 ### 2c. Web Force Fields
 - XPBD/MMFFL in WebGPU compute shaders, WebGL legacy

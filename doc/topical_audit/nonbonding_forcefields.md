@@ -207,6 +207,49 @@ which is naturally compatible with the geometric-mean convention used in most fo
 
 ---
 
+## 4. Hydrogen-Bond Corrections via Epairs (FitREQ_PN)
+
+### Physics & Purpose
+
+Directional hydrogen bonding is corrected beyond point-charge electrostatics using **epairs** —
+charge-shift dummy particles representing lone pairs (on acceptors, tetrahedral geometry) and
+sigma holes (on donor hydrogens, linear e–H–O geometry). Short-range interactions of dummies
+with real atoms use compact-support radial laws (production: SR3 `H·sech(r/R0)·S(r/SRcut)`),
+plus an isotropic real–real **H2 correction** that amplifies the attractive Morse branch for
+donor×acceptor pairs (`H = Hb_i·Hb_j` premixed into `REQ.w`, active only for H<0).
+
+### Implementations
+
+| Language | Location | Status | Notes |
+|---|---|---|---|
+| OpenCL (production) | `cpp/common_resources/cl/relax_nonbond_pn.cl` (real–real D5 Morse+Coulomb+H2, lines 32–47), `cpp/common_resources/cl/EpairSR.cl` (SR radial laws, `getSR3_EF` line 70) | **active, validated** | fused (`getNonBondPN_ex2`) and split (`getNonBondReal_ex2` + `addEpairPN_ex2`) modes; oracle-validated ~5e-6 |
+| Python host | `pyBall/OCL/MolecularDynamics.py` `init_PN()` (line 770), `pyBall/OCL/MMFF.py` `toMMFFsp3_loc_PN` builder | active | **defaults ARE the production config since 2026-12-02 (Rdamp=0.0, alphaMorse=1.6) — do not override back** |
+| C++ host | `cpp/common/OpenCL/OCL_MM.h` (`GFFparams_pn` line 59), `cpp/common/molecular/MolWorld_sp3_multi.h` | active, [unverified since param fix] | legacy D5 defaults may persist — see validation report open issue 1 |
+| CPU reference (fitting) | sibling repo `/home/prokophapala/git/FireCore-fitREQH/cpp/common/molecular/FitREQ_PN.h` | reference oracle | evaluation-only harness: `tests/tMMFF/epair/eval_scan_fitref.py` |
+| CPU production | `cpp/common/molecular/MMFFsp3_loc.h` | **unfinished** — rejects sr_model≠4, no H2 | blocks CPU↔GPU parity chain (open issue 2) |
+
+### Parity Status
+
+- Production GPU vs Paolo's fitting evaluator: RMS 0.68 meV over water-dimer scan x0<5 Å (2026-12-02)
+- Kernel vs python oracle (SR3/SR4/H2, fused/split): ~5e-6 — `tests/tMMFF/epair/test_pbc_oracle.py`
+- Scan acceptance: production −0.1914 eV @ 2.00 Å vs wb97m −0.1927 eV @ 2.00 Å
+
+### Open Issues
+
+Full list in the validation report — highlights: CPU evaluator SR3+H2 missing; intramolecular
+epair exclusions undefined beyond 1-3; dummy angular restraint stiffness Kss=6.0 chosen-not-fitted;
+bonded energy never written by `getMMFFf4`.
+
+### Documentation & Entry Points
+
+- **Validation report & postmortem**: [../DevNotes/Hbond_epair_validation_report.md](../DevNotes/Hbond_epair_validation_report.md) — mechanisms, pitfalls, open issues, how-to-run
+- Pre-implementation audit: [../DevNotes/Hbond_epair_implementation_review.md](../DevNotes/Hbond_epair_implementation_review.md)
+- GPU host pitfalls: [../DevNotes/GPU_nonbonded_host_pitfalls.md](../DevNotes/GPU_nonbonded_host_pitfalls.md)
+- Task plan: [../Tasks/HbondEpair/production_completion_plan.md](../Tasks/HbondEpair/production_completion_plan.md)
+- **Example scripts**: `tests/tMMFF/epair/` — `relax_water_dimer_movie.py` (main demo), `eval_scan_H2O.py` (acceptance test), `paolo_sr.py` (input loaders); see the folder README
+
+---
+
 ## Summary Table
 
 | Method | Complexity | Range | GPU | Status |
@@ -215,6 +258,7 @@ which is naturally compatible with the geometric-mean convention used in most fo
 | **NBFF_SR (AABB)** | O(N) | Short | CPU (OpenMP) | Production |
 | **FMM (tile)** | O(N log N) | Long | OpenCL | Experimental |
 | **Ewald/PME** | O(N log N) | Long | OpenCL (partial) | Experimental |
+| **Epair SR + H2 (FitREQ_PN)** | O(N²) | Short (SRcut=4 Å) | OpenCL | Production (validated 2026-12-02) |
 
 ---
 
@@ -229,4 +273,4 @@ which is naturally compatible with the geometric-mean convention used in most fo
 
 ---
 
-*Last updated: 2026-06-23*
+*Last updated: 2026-12-02 (epair/H-bond section added)*

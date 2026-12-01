@@ -69,6 +69,21 @@ policy — not needed for the water dimer milestone; defer with a documented not
 
 ## Implementation plan — 6 independently committable steps
 
+**STATUS 2026-12-02: S1–S4 and S6 COMPLETE; S5 (CPU evaluator) open.** Outcomes differed from
+plan expectations in one important way: after S6 initially showed ~25% scan underbinding, the
+root cause turned out to be wrong `init_PN` defaults (Rdamp=1.0, alphaMorse=1.5 legacy values)
+rather than missing physics — fixed, production now matches Paolo's evaluator to RMS 0.68 meV.
+Additionally sigma holes required angular restraints not anticipated in the plan (Kss=6.0 on
+H types + kernel singularity fix). Full narrative, mechanisms and open issues:
+[../../DevNotes/Hbond_epair_validation_report.md](../../DevNotes/Hbond_epair_validation_report.md).
+
+- S1 DONE — SR3 oracle-validated ~5e-6, all 4 mode/model combinations
+- S2 DONE — native typed+charged xyz input pipeline, override hacks removed
+- S3 DONE — sigma holes via node-hydrogens, ndum=8; required exactly-180° kernel singularity fix
+- S4 DONE — H2 correction, oracle-validated; algebraic form = attractive-branch amplification
+- S5 OPEN — `MMFFsp3_loc.h` still rejects sr_model≠4, no H2; CPU↔GPU parity chain broken
+- S6 DONE — scan acceptance PASS: production −0.1914 eV @ 2.00 Å vs wb97m −0.1927 eV @ 2.00 Å
+
 **S1. Validate SR3 kernel mixing** (secures the base before building on it).
 Mirror SR3 mixing in the python oracle, run kernel-vs-oracle for fused+split.
 Small, pure validation. *Gate: kernel-oracle agreement at the usual 1e-6 level.*

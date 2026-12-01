@@ -4,10 +4,15 @@ title: Hydrogen-bond corrections (epair SR models) — code review and implement
 description: Comprehensive review of all modules relevant to porting FitREQ_PN epair short-range interactions into FireCore MD (CPU + OpenCL), written before formulating the concrete work plan
 tags: [FitREQ_PN, epair, sigma-hole, hydrogen-bond, OpenCL, MMFF, porting]
 timestamp: 2026-12-01
-status: source-audited, model-decisions-and-plan-pending
+status: superseded-by-validated-implementation (see validation report)
 ---
 
 # H-bond corrections via epairs — review notes before implementation
+
+> **2026-12-02: implementation is complete and validated.** This document is the pre-implementation
+> source audit — keep it for the reference-model semantics (SR1–SR9 radial laws, mixing rules,
+> fitting-oracle behavior). For the validated production state, debugging postmortem, open issues
+> and how-to-run see [Hbond_epair_validation_report.md](Hbond_epair_validation_report.md).
 
 Source audit of FireCore `85cf4f32` and the local [FitREQH reference checkout](../../../FireCore-fitREQH/doc/DevNotes/FitREQ_PN_epair_porting_notes.md) at `34bc2664`. Static findings below precede implementation and hardware benchmarks.
 
