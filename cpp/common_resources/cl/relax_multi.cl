@@ -128,7 +128,7 @@ inline float evalAngleCosHalf( const float4 hr1, const float4 hr2, const float2 
     float  E         =  k*( 1 - cs.x );          // E = k*( 1 - cos(a/2) )  ; Do we need Energy? Just for debugging ?
     float  fr        = -k*(     cs.y );          // fr = k*( sin(a/2) )     ; force magnitude
     c2 *= -2.f;
-    fr /=  4.f*cso.x*cso.y;   //    |h - 2*c2*a| =  1/(2*s*c) = 1/sin(a)
+    fr /= ( 4.f*cso.x*cso.y + 1e-8f );   //    |h - 2*c2*a| =  1/(2*s*c) = 1/sin(a); +eps avoids 0/0 NaN at exactly-linear angle (sigma holes equilibrate at 180deg where both fr and sin(a) vanish)
     float  fr1    = fr*hr1.w; // magnitude of force on atom a
     float  fr2    = fr*hr2.w; // magnitude of force on atom b
     *f1 =  h*fr1  + hr1.xyz*(fr1*c2);  //fa = (h - 2*c2*a)*fr / ( la* |h - 2*c2*a| ); force on atom a
