@@ -19,7 +19,43 @@ H1-H8 typing is PROVISIONAL (user will confirm with Paolo): assigned by sigma-ho
 import os
 import numpy as np
 
-EMAIL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "Paolos_Data", "Paolos_email.md")
+DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "Paolos_Data")
+EMAIL = os.path.join(DATA, "Paolos_email.md")
+
+
+def load_paolo_xyz(fname):
+    """Parse Paolo's typed+charged xyz format: natom / comment / 'type x y z Qresp' per atom.
+    Returns (types, pos, qs): types are explicit fitted type names ('O1','H7',...), qs the RESP charges
+    the model was fitted with. Provenance: Paolos_Data/mol_xyzs/, format confirmed in Paolos_email_2.md."""
+    with open(fname) as f:
+        lines = f.read().splitlines()
+    natom = int(lines[0].split()[0])
+    types, pos, qs = [], [], []
+    for line in lines[2:2 + natom]:
+        tk = line.split()
+        if len(tk) < 5: raise ValueError(f"load_paolo_xyz: line incomplete (need type x y z q): '{line}'")
+        types.append(tk[0])
+        pos.append([float(tk[1]), float(tk[2]), float(tk[3])])
+        qs.append(float(tk[4]))
+    if len(types) != natom: raise ValueError(f"load_paolo_xyz: expected {natom} atoms, got {len(types)}")
+    return types, np.array(pos, dtype=np.float64), np.array(qs, dtype=np.float64)
+
+
+def load_paolo_atom_types(repo_root):
+    """Load Paolo's AtomTypes.dat resolved against the CANONICAL ElementTypes.dat.
+    Paolo's own ElementTypes.dat is the stale pre-npi column format (unparseable); elements are universal
+    constants, not fitted parameters, so the canonical table is the correct resolution base. Verified:
+    O1.ePairType->E_O1, H7.ePairType->E_H7, nepair/npi/valence all correct."""
+    import sys
+    sys.path.insert(0, os.path.abspath(repo_root))
+    from pyBall.OCL import MMparams
+    et = MMparams.read_element_types(os.path.join(repo_root, 'cpp/common_resources/ElementTypes.dat'))
+    at = MMparams.read_atom_types(os.path.join(DATA, 'AtomTypes.dat'), et)
+    if len(at) < 80: raise RuntimeError(f"load_paolo_atom_types: only {len(at)} types parsed — resolution broken")
+    for t in ('O1', 'H7', 'E_O1', 'E_H7'):
+        if t not in at: raise KeyError(f"load_paolo_atom_types: required type '{t}' missing")
+    if getattr(at['O1'], 'ePairType', -1) < 0: raise RuntimeError("load_paolo_atom_types: ePairType resolution failed (O1)")
+    return at
 
 
 def load_paolo_params(fname=EMAIL):

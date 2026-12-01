@@ -58,49 +58,54 @@ def main(nsteps=400, frame_every=5, mode='split'):
     from pyBall.OCL.MolecularDynamics import MolecularDynamics
 
     print(f"=== relax_water_dimer_movie nsteps={nsteps} frame_every={frame_every} mode={mode}", flush=True)
-    mol = AtomicSystem(fname=MOL2)
-    # override positions with a pre-oriented H-bonded start: donor O-H points at the acceptor's
-    # lone-pair side (the mol2 stock geometry has both waters oriented the same way, so the
-    # H-bond donor-acceptor arrangement could only form by slow rotational diffusion)
+    sys.path.insert(0, this_dir)
+    from paolo_sr import load_paolo_params, apply_paolo_sr_params, load_paolo_xyz, load_paolo_atom_types
+
+    # --- native input pipeline (S2): types+charges from Paolo's typed xyz, type table from his AtomTypes.dat ---
+    repo_root = os.path.abspath(os.path.join(this_dir, "../../.."))
+    wtypes, wpos, wqs = load_paolo_xyz(os.path.join(this_dir, "Paolos_Data", "mol_xyzs", "H2O.xyz"))
+    paolo_at = load_paolo_atom_types(repo_root)
+    print(f"Paolo xyz: {list(zip(wtypes, wqs))}  (types+RESP charges native from file)", flush=True)
+
+    # assemble the dimer: atom order (O,H,H | O,H,H) — donor first, acceptor second; positions analytic
+    # pre-oriented H-bonded start (types/charges/topology are what matter, positions relax anyway)
     d0 = 2.6
-    mol.apos[:, :3] = oriented_water_dimer_positions(d0=d0)
-    print(f"start geometry: pre-oriented H-bonded dimer, initial O-O = {d0} A", flush=True)
+    pos = oriented_water_dimer_positions(d0=d0)
+    enames = [paolo_at[t].element_name for t in wtypes] * 2     # element column of the type table ('O','H')
+    types2 = list(wtypes) * 2                                   # donor (O1,H7,H7) + acceptor (O1,H7,H7)
+    qs = np.concatenate([wqs, wqs])
+    mol = AtomicSystem(apos=pos, atypes=np.zeros(len(pos), dtype=np.int32), enames=enames, qs=qs)   # atypes placeholder: PN pass retypes from atom_types_mmff
+    mol.atom_types_mmff = types2                                # explicit fitted types — the native typing channel
+    mol.findBonds()
+    print(f"start geometry: pre-oriented H-bonded dimer, initial O-O = {d0} A; bonds perceived: {len(mol.bonds)}", flush=True)
+
     mm = MMFF_pyocl(bTorsion=False, verbosity=0)
     mm.nPBC = (0, 0, 0)
-    mm.toMMFFsp3_loc_PN(mol=mol, atom_types=mm.atom_types)
+    mm.toMMFFsp3_loc_PN(mol=mol, atom_types=paolo_at)
     mm.make_back_neighs(b_cap_neighs=False)
     mm.dt = 0.1; mm.damp = 0.9   # measured: converges to O-O=2.78 A in ~100 steps without flying apart
     natoms = int(mm.natoms); nvecs = int(mm.nvecs)
     print(f"PN topology: natoms={natoms} nnode={mm.nnode} nvecs={nvecs} idum0={mm.idum0} ndum={mm.ndum}", flush=True)
 
-    # species in builder order — water-specific structural assignment: nodes-first layout means
-    # the first nnode atoms are the two oxygens (verified against positions), the following real
-    # caps are hydrogens, and atoms from idum0 on are epair dummies. (mol.enames ordering does not
-    # correspond to builder ordering and atom2orig semantics proved unreliable — positions don't lie.)
+    # species in builder order via atom2orig — no structural guessing: real atoms map back to input enames
     ndum = int(mm.ndum); idum0 = int(mm.idum0)
     species = []
     for ia in range(natoms):
-        if ia >= idum0:          species.append('X')
-        elif ia < int(mm.nnode): species.append('O')
-        else:                    species.append('H')
+        if ia >= idum0: species.append('X')
+        else:           species.append(enames[int(mm.atom2orig[ia])])
     nX = sum(1 for s in species if s == 'X')
     print(f"species line: {' '.join(species)}  (dummies X={nX})", flush=True)
 
-    # inject Paolo's fitted SR4 parameters (provisional typing: water O->O1, H->H8 by sigma-hole
-    # strength, to be confirmed with Paolo). Replaces the synthetic placeholder table values.
-    sys.path.insert(0, this_dir)
-    from paolo_sr import load_paolo_params, apply_paolo_sr_params
+    # inject Paolo's fitted SR parameters from the email table — types now keyed exactly via atom2orig
     realH, ep = load_paolo_params()
-    OTYPE, HTYPE = 'O1', 'H7'   # CONFIRMED by Paolo's mol_xyzs/H2O.xyz: water is O1/H7 (H8 = acidic OH)
-    # RESP charges from Paolo's H2O.xyz 5th column — the charges the model was fitted with
-    QO, QH = -0.679310, 0.339655
-    for ia in range(idum0):
-        mm.REQs[ia, 2] = QO if ia < int(mm.nnode) else QH
-    print(f"RESP charges set: O={QO} H={QH} (Paolo's fitted xyz); dummies stay 0", flush=True)
-    type_of_atom = lambda ia: OTYPE if ia < int(mm.nnode) else HTYPE      # water: nodes are O, caps are H
-    epair_type_of_host = lambda host: OTYPE                               # all dummies are oxygen lone pairs (no sigma holes on cap-H yet)
+    type_of_atom      = lambda ia:   types2[int(mm.atom2orig[ia])]      # exact per-atom fitted type
+    epair_type_of_host = lambda host: types2[int(mm.atom2orig[host])]   # dummy carries its host parent's epair params
     apply_paolo_sr_params(mm, type_of_atom, epair_type_of_host, realH, ep)
-    print(f"Paolo SR4 params injected: real {OTYPE}.H={realH[OTYPE]:.4f} {HTYPE}.H={realH[HTYPE]:.4f}; epair E_{OTYPE}.R={ep[OTYPE]['R']:.4f} E_{OTYPE}.H={ep[OTYPE]['H']:.4f}", flush=True)
+    print(f"Paolo SR params injected: real O1.H={realH['O1']:.4f} H7.H={realH['H7']:.4f}; epair E_O1.R={ep['O1']['R']:.4f} E_O1.H={ep['O1']['H']:.4f}", flush=True)
+    # verify charges flowed natively from the xyz file (RESP) and dummies are zero
+    qO = float(mm.REQs[[i for i, s in enumerate(species) if s == 'O'][0], 2])
+    qH = float(mm.REQs[[i for i, s in enumerate(species) if s == 'H'][0], 2])
+    print(f"charges native from xyz: O={qO:+.6f} H={qH:+.6f} (expect {-0.679310:+.6f}/{+0.339655:+.6f})", flush=True)
     # verify the dummy-charge-zero contract loudly
     qdum = np.abs(np.asarray(mm.REQs)[idum0:, 2]).max() if ndum > 0 else 0.0
     print(f"dummy charge max|Q| = {qdum:.3e}  (must be 0)", flush=True)
