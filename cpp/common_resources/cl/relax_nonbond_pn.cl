@@ -30,6 +30,9 @@ inline float4 getLJQH_legacy_pn( float3 dp, float4 REQ, float4 GFFParams ){
 }
 
 // D5 Morse plus damped-Coulomb pair law. REQ.x=Ri+Rj, REQ.y=sqrt(eps_i)*sqrt(eps_j), REQ.z=Qi*Qj; GFFParams.x=Rdamp, GFFParams.y=alpha.
+// REQ.w = Hb_i*Hb_j (premixed product of per-type H-bond amplitudes) drives the H2 correction (Paolo's production iHbond=2,
+// reference FitREQ.h: E_Hcorr = eps*H*fH2*fA with fH2=2 for Morse, active only when H<0 — donor x acceptor sign structure).
+// Algebraically the correction is exactly an amplification of the attractive Morse branch by sH=(1-min(H,0)); dummies carry Hb=0 => sH=1 => no correction.
 inline float4 getRealRealD5_pn( float3 dp, float4 REQ, float4 GFFParams ){
     const float r2     = dot(dp,dp);
     const float r      = sqrt(r2);
@@ -38,8 +41,9 @@ inline float4 getRealRealD5_pn( float3 dp, float4 REQ, float4 GFFParams ){
     const float u      = exp( -alpha*(r-REQ.x) );
     const float ir2d   = 1.f/(r2+Rdamp2);
     const float Ec     = COULOMB_CONST*REQ.z*sqrt(ir2d);
-    const float EMorse = REQ.y*(u*u-2.f*u);
-    const float fr     = -2.f*alpha*REQ.y*u*(u-1.f)/r - Ec*ir2d;
+    const float sH     = 1.f - min(REQ.w, 0.f);   // attractive-branch amplification: 1+|H| for donor-acceptor pairs, exactly 1 otherwise
+    const float EMorse = REQ.y*(u*u - 2.f*u*sH);
+    const float fr     = -2.f*alpha*REQ.y*u*(u - sH)/r - Ec*ir2d;
     return (float4){ dp*fr, EMorse+Ec };
 }
 
@@ -96,6 +100,7 @@ inline float4 getRealRealD5_pn( float3 dp, float4 REQ, float4 GFFParams ){
                 float3 dp       = aj.xyz-posi; \
                 REQK.x  += REQKi.x; \
                 REQK.yz *= REQKi.yz; \
+                REQK.w  *= REQKi.w; \
                 int jex = excl[iex]; \
                 while(jex!=-1){ \
                     const int jax = jex&0xFFFFFF; \
@@ -198,6 +203,7 @@ inline float4 evalPNPairImage_pn(
         float4 REQK = REQj;
         REQK.x  += REQKi.x;
         REQK.yz *= REQKi.yz;
+        REQK.w  *= REQKi.w;
         float4 fij = getRealRealD5_pn( dp, REQK, GFFParams );
         fij.w *= 0.5f;
         return fij;

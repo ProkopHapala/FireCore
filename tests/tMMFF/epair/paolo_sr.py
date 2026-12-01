@@ -103,6 +103,10 @@ def apply_paolo_sr_params(mm, type_of_atom, epair_type_of_host, realH, ep):
         if t not in realH:
             raise KeyError(f"no Paolo H_SR for real atom type '{t}' (atom {ia})")
         mm.srParams[ia, 2] = realH[t]           # real atoms: only z (wreal)
+        mm.REQs[ia, 3] = realH[t]               # H_SR IS Hb (FitREQ reference: one parameter, two roles — epair SR mixing
+                                                # weight AND H2 H-bond correction amplitude). REQ.w is the reference REQH.w
+                                                # channel; type tables carry Hb=0, the fitted values live in the email table.
+    # dummies keep REQs.w = 0 => H2 correction automatically absent for any pair involving a dummy
     for idum in range(natoms - idum0):
         host = int(mm.epairHost[idum])
         t = epair_type_of_host(host)

@@ -88,17 +88,21 @@ def sr3_energy_force(dp, H, R0, SRcut):
 
 
 def morse_d5_energy_force(dp, REQi, REQj, alpha, R2damp):
-    """D5 real-real: E = eps*(u^2-2u) + COUL*QiQj/sqrt(r2+R2damp), u=exp(-alpha*(r-(Ri+Rj))).
-    eps = sqrt(eps_i)*sqrt(eps_j) — REQ.y stores sqrt(eps) so eps=REQi.y*REQj.y."""
+    """D5 real-real: E = eps*(u^2-2u*sH) + COUL*QiQj/sqrt(r2+R2damp), u=exp(-alpha*(r-(Ri+Rj))).
+    eps = sqrt(eps_i)*sqrt(eps_j) — REQ.y stores sqrt(eps) so eps=REQi.y*REQj.y.
+    H2 H-bond correction (Paolo production iHbond=2, reference FitREQ.h): E_Hcorr = eps*H*2*u active only for H<0;
+    algebraically exactly an attractive-branch amplification sH = 1-min(H,0), H = REQi.w*REQj.w (Hb product)."""
     r2 = float(np.dot(dp, dp))
     r = np.sqrt(r2)
     u = np.exp(-alpha * (r - (REQi[0] + REQj[0])))
     eps = REQi[1] * REQj[1]
+    H = REQi[3] * REQj[3]
+    sH = 1.0 - min(H, 0.0)
     Ec = COULOMB_CONST * REQi[2] * REQj[2] / np.sqrt(r2 + R2damp)
-    E = eps * u * (u - 2.0) + Ec
+    E = eps * u * (u - 2.0 * sH) + Ec
     # force on i: F_i = dp * (dE/dr)/r   [dp = rj - ri];  dEc/dr = -Ec*r/(r2+R2damp)
     dudr = -alpha * u
-    dEdr = eps * (2 * u - 2.0) * dudr - Ec * r / (r2 + R2damp)
+    dEdr = eps * (2 * u - 2.0 * sH) * dudr - Ec * r / (r2 + R2damp)
     F_i = dp * (dEdr / r) if r > 0 else np.zeros(3)
     return E, F_i
 
@@ -233,9 +237,10 @@ def load_fixture(path):
     return fx
 
 
-def make_pbc_carrier(fx, pos, lvec, nPBC, excl_rows, srp=None):
+def make_pbc_carrier(fx, pos, lvec, nPBC, excl_rows, srp=None, req=None):
     """Fixture carrier with periodic cell. Same nnode=idum0 convention as test_parity_e2e.
-    srp optionally overrides fx.srp (SR3 validation uses SR3-meaningful radii instead of SR4 amplitudes)."""
+    srp optionally overrides fx.srp (SR3 validation uses SR3-meaningful radii instead of SR4 amplitudes).
+    req optionally overrides fx.req (H2 validation injects nonzero Hb weights into the w channel)."""
     mm = type("FixtureMMFF", (), {})()
     n = fx.n
     nnode = fx.idum0
@@ -246,7 +251,7 @@ def make_pbc_carrier(fx, pos, lvec, nPBC, excl_rows, srp=None):
     mm.idum0 = fx.idum0; mm.ndum = n - fx.idum0
     mm.apos   = np.zeros((nvecs, 4), dtype=np.float32); mm.apos[:n, :3] = pos.astype(np.float32)
     mm.fapos  = np.zeros((nvecs, 4), dtype=np.float32)
-    mm.REQs   = fx.req.astype(np.float32)
+    mm.REQs   = (fx.req if req is None else req).astype(np.float32)
     mm.srParams = (fx.srp if srp is None else srp).astype(np.float32)
     mm.neighs    = np.full((n, 4), -1, dtype=np.int32)
     mm.neighCell = np.full((n, 4), -1, dtype=np.int32)
@@ -300,11 +305,19 @@ def scenario_kernel_pbc(mode, nPBC=(1, 1, 1), L=12.0, sr_model=4):
         srp[fx.idum0:, 0] = 0.9    # R0 radius [A], Paolo-like positive value, same for all epair types
         SRcut = 4.0                # Paolo's production cutoff; at 1.5 the SR term is numerically zero
         print(f"    NOTE sr_model=3: overriding dummy x->R0={0.9}A, SRcut->{SRcut}A (fixture values are SR4 amplitudes, meaningless under SR3)")
+    # H2 validation needs nonzero Hb in the REQ w channel with donor/acceptor sign structure (fixture carries zeros => H2 untested).
+    # Water-dimer structural assignment: oxygens (nodes) negative, hydrogens positive — Paolo-like values; dummies stay 0.
+    req = fx.req.copy()
+    if req.shape[1] < 4: raise RuntimeError("fixture REQ has no w channel")
+    req[:, 3] = 0.0
+    for ia in range(fx.idum0):
+        req[ia, 3] = -0.95 if req[ia, 2] < 0.0 else 0.175   # charge sign discriminates: negative=acceptor(O-like), positive=donor(H-like)
+    print(f"    NOTE H2: injecting Hb weights into REQ w channel: O-like=-0.95 H-like=+0.175 (fixture carries zeros)")
     excl_oracle = keys_image_aware(fx.excl, nPBC)
-    Eo, Err, Esr, Fo, npairs = oracle_pbc(pos, fx.req, srp, excl_oracle, lvec, nPBC, fx.idum0, SRcut, fx.sEpairs, fx.alpha, fx.Rdamp, sr_model=sr_model)
+    Eo, Err, Esr, Fo, npairs = oracle_pbc(pos, req, srp, excl_oracle, lvec, nPBC, fx.idum0, SRcut, fx.sEpairs, fx.alpha, fx.Rdamp, sr_model=sr_model)
     print(f"    oracle: Etot={Eo:.10e} rr={Err:.10e} sr={Esr:.10e} npairs={npairs} Fmax={np.abs(Fo).max():.6e}")
 
-    mm = make_pbc_carrier(fx, pos, lvec, nPBC, fx.excl, srp=srp)
+    mm = make_pbc_carrier(fx, pos, lvec, nPBC, fx.excl, srp=srp, req=req)
     md = MolecularDynamics(nloc=32, enable_nonbond=True)
     md.realloc(mm, nSystems=1)
     md.setup_kernels()
