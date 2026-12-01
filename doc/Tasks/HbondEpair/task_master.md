@@ -181,3 +181,44 @@ The coordinator records each handoff with changed files, exact commands, test ou
 - **A9 ACCEPTED** (commit 57c9bc84): both hosts integrated and validated, 13/13 driver tests. Python-builder epair permutation bug found+fixed (atom_types_mmff unpermuted). Pitfalls documented in doc/DevNotes/GPU_nonbonded_host_pitfalls.md — mandatory reading for any future GPU host work.
 - **A10 verdict** (commits 6e9f5192, 83a75eea): PyOpenCL fused+split PASS (SR energies 0-3e-7 eV vs goldens, SR forces 0-2.3e-6 eV/A vs golden FD, FD plateau textbook at 4.1e-5, widths 31-65 bit-identical). C++ PASS by transitive closure — direct fixture injection impossible through public routes (testability limitation, follow-up: direct-injection test API). GPU hosts cannot represent nnode=0 systems (documented). Spring-cap characterization deferred as informational non-gate item.
 - **A11 interim** (bench_kernels.py, 44/44 timing workers pass): split wins at scale (+29% vs fused +52% overhead at 625 atoms/sys dense water); crossover near 40 atoms/sys; SR arithmetic free (v3=v1 everywhere) — overhead is structural not arithmetic. Preliminary recommendation: split as production default above ~40 atoms. REMAINING: per-kernel event decomposition, plots, cold-build table, dummy-fraction/odd-size sweeps.
+
+### FINAL INTEGRATION RECORD — v1 isolated PN/epair (coordinator, 2026-12-01)
+
+**Supported scope (validated, production-usable):**
+- Isolated nonperiodic MMFF with PN/epair short-range H-bond physics, SR4 model (m=n=2),
+  cutoff 1.5 Å, synthetic coefficients (Paolo's fitted bundle drops into the same type-keyed
+  loader later — D1). CPU and OpenCL (C++ multi-world + PyOpenCL) entry points, no surface/GridFF.
+- Spring-capped dummies as independent DOFs (D6); dummy charges exactly zero, no charge
+  transfer (D4); intramolecular SR via standard exclusion rows (D3); Morse+damped-Coulomb
+  real-real baseline (D5); dummy-dummy exactly zero, mixed pairs SR-only (D7).
+- Unsupported modes reject at setup with nonzero exit: PBC, surface/GridFF, UFF, wrong
+  sr_model, missing exclusions, legacy subtraction flags combined with direct exclusions,
+  heterogeneous replicas (python host).
+
+**Measured correctness (A6/A10):**
+- CPU float64 golden parity 1e-15 eV (A6, machine precision, frozen fixtures).
+- GPU through real host dispatch: SR energies vs independent FitREQH goldens 0-3e-7 eV;
+  SR forces vs golden FD oracle 0-2.3e-6 eV/Å; FD force plateau textbook (4.1e-5 eV/Å at
+  h=1e-3); fused-vs-split bit-identical energies both hosts; widths 31-65 bit-identical;
+  per-replica independence bit-exact; net force exactly zero on isolated systems.
+
+**Measured performance (A11, GTX 1650, end-to-end production step):**
+- Production default: SPLIT pipeline above ~40 atoms/system. Dense dummy-rich overhead
+  +29% (split) vs +52% (fused) vs legacy at 625 atoms/sys; dummy-free +22%/+40%.
+- SR arithmetic free (v3=v1 everywhere); cost is the structural epair pair space.
+- GPU kernel time at 625 atoms/sys: split nonbond 0.276ms vs legacy 0.192ms (+44%);
+  full step ~0.34ms vs ~0.27ms legacy.
+
+**Legacy maintenance items (tracked separately, not v1 scope):**
+1. +36% machinery gap: corrected comparator in ex2 tile machinery slower than incumbent
+   legacy kernel for identical LJ physics — optimizing the tile path benefits all PN
+   variants proportionally; highest-leverage future performance work.
+2. Pre-existing GPU harness brokenness (A5-documented) and legacy disabled-mode nonbonded
+   zeros in the multi-world path.
+3. Pipeline warmup readback lag (~2 steps) — documented behavior, validation harnesses
+   must warm up.
+4. nnode divergence multi-world(6) vs single-world(2) builders — must be understood before
+   whole-system CPU/GPU cross-validation beyond the nonbonded channel.
+
+**v1 workstream status: CLOSED** — all waves accepted, evidence in out_a1..out_a11,
+pitfalls documented in doc/DevNotes/GPU_nonbonded_host_pitfalls.md.
