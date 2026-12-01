@@ -767,7 +767,7 @@ class MolecularDynamics(OpenCLBase):
     # Fused kernel getNonBondPN_ex2 / split pair getNonBondReal_ex2 + addEpairPN_ex2,
     # validated standalone in out_a7/out_a8 and in the C++ host (see out_a9/driver_report.txt).
     # ------------------------------------------------------------------
-    def init_PN(self, sr_model=4, SRcut=1.5, sEpairs=1.0, mode='fused', idum0=None, ndum=None, Rdamp=1.0, alphaMorse=1.5, cl_src_dir=None):
+    def init_PN(self, sr_model=3, SRcut=4.0, sEpairs=1.0, mode='fused', idum0=None, ndum=None, Rdamp=0.0, alphaMorse=1.6, cl_src_dir=None):
         """Configure PN nonbonded evaluation. Composes and builds the PN programs into explicit separate
         handles (self.prg_pn / self.prg_epair) — self.prg is never touched (load_program short-circuits once set).
         Must be called after realloc() (needs natoms/nnode/nSystems) and before pack_system() (srParams upload).

@@ -80,7 +80,8 @@ def main():
     md = MolecularDynamics(nloc=32, enable_nonbond=True)
     md.realloc(mm, nSystems=1)
     md.setup_kernels()
-    md.init_PN(sr_model=3, SRcut=4.0, sEpairs=1.0, mode='split', idum0=idum0, ndum=ndum)
+    sEpairs = float(sys.argv[1]) if len(sys.argv) > 1 else 1.0   # channel-isolation experiments: 0.0 disables SR epairs
+    md.init_PN(sr_model=3, SRcut=4.0, sEpairs=sEpairs, mode='split', idum0=idum0, ndum=ndum, alphaMorse=1.6, Rdamp=0.0)
 
     # donor atoms (input 3,4,5) in builder order + donor-hosted dummies: the rigidly translated set
     donor_builder = set(int(mm.orig2atom[o]) for o in (3, 4, 5))

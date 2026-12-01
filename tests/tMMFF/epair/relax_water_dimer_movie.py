@@ -117,7 +117,7 @@ def main(nsteps=400, frame_every=5, mode='split'):
     md = MolecularDynamics(nloc=32, debug_build_options='-DDBG_UFF=0', enable_nonbond=True)
     md.realloc(mm, nSystems=1)
     md.setup_kernels()
-    md.init_PN(sr_model=3, SRcut=4.0, sEpairs=1.0, mode=mode, idum0=idum0, ndum=ndum)   # Paolo's production: SR3 sech, SRcut=4.0, Lepairs=1.2 (builder default)
+    md.init_PN(sr_model=3, SRcut=4.0, sEpairs=1.0, mode=mode, idum0=idum0, ndum=ndum, alphaMorse=1.6, Rdamp=0.0)   # Paolo's production: SR3 sech, SRcut=4.0, Lepairs=1.2, kMorse=1.6, exact Coulomb
     md.pack_system(0, mm)
 
     buf = np.empty((nvecs, 4), dtype=np.float32)
