@@ -30,11 +30,13 @@ def summarize(rows):
 def run_matrix(pairs, slice_tag='z 00'):
     print(f"scan matrix batch: {len(pairs)} pairs, slice '{slice_tag}'", flush=True)
     lines = ['acceptor,donor,Emin_mod_eV,x0_mod_A,Emin_ref_eV,x0_ref_A,rms_meV,max_meV,status']
+    nfail = 0
     for i, (acc, don) in enumerate(pairs):
         sf = os.path.join(SCAN_DIR, f"{acc}-A1_{don}-D1-y.xyz")
         if not os.path.isfile(sf):
-            print(f"[{i+1}/{len(pairs)}] {acc}-{don}: SKIP (no scan file)", flush=True)
+            print(f"[{i+1}/{len(pairs)}] {acc}-{don}: FAIL (no scan file {sf})", flush=True)
             lines.append(f"{acc},{don},,,,,,,no_scan_file")
+            nfail += 1
             continue
         print(f"[{i+1}/{len(pairs)}] evaluating {acc}-{don} ...", flush=True)
         try:
@@ -45,11 +47,17 @@ def run_matrix(pairs, slice_tag='z 00'):
         except Exception as e:
             print(f"  -> FAIL {type(e).__name__}: {str(e)[:120]}", flush=True)
             lines.append(f"{acc},{don},,,,,,,FAIL_{type(e).__name__}")
+            nfail += 1
     outcsv = os.path.join(OUTDIR, f"matrix_summary_{slice_tag.replace(' ','')}.csv")
     with open(outcsv, 'w') as f:
         f.write('\n'.join(lines) + '\n')
     print(f"batch done. summary CSV: {outcsv}", flush=True)
+    if nfail:
+        print(f"SCAN_MATRIX FAIL ({nfail}/{len(pairs)} pairs failed)", flush=True)
+        return 1
+    print(f"SCAN_MATRIX PASS ({len(pairs)}/{len(pairs)} pairs evaluated)", flush=True)
+    return 0
 
 if __name__ == '__main__':
     pairs = [tuple(p.split(':')) for p in sys.argv[1:]] if len(sys.argv) > 1 else TIER1
-    run_matrix(pairs)
+    sys.exit(run_matrix(pairs))

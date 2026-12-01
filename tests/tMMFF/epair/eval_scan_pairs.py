@@ -45,11 +45,20 @@ def evaluate_pair(scanfile, slice_tag='z 00', verbose=True):
     bonds = bonds_acc + [(a + n0, b + n0) for a, b in bonds_don]
     frag_of = [0] * n0 + [1] * (nat - n0)
 
-    # verify rigidity + orientation-fixed scan: donor internal geometry constant across frames
-    j0, j1 = n0, min(n0 + 1, nat) if nat - n0 > 1 else n0
-    d_ref = [np.linalg.norm(fr['pos'][n0] - fr['pos'][n0 + 1 if nat - n0 > 1 else n0]) if nat - n0 > 1 else 0.0 for fr in frames]
-    if nat - n0 > 1 and max(d_ref) - min(d_ref) > 1e-6:
-        raise ValueError(f"donor not rigid across frames: internal distance varies {min(d_ref):.6f}..{max(d_ref):.6f}")
+    # full-frame validation (review hardening — replaces the single-bond check): within a slice the acceptor
+    # must be exactly fixed and the donor must translate rigidly, with constant labels/charges/n0. Verified by
+    # the reviewer to hold to 7.2e-15 A across all 396 files of the dataset snapshot — enforce it on every frame.
+    fref = frames[0]
+    for ifr, fr in enumerate(frames):
+        if fr['n0'] != n0: raise ValueError(f"frame {ifr}: n0 changed {fr['n0']} != {n0}")
+        if len(fr['labels']) != nat or any(a != b for a, b in zip(fr['labels'], fref['labels'])): raise ValueError(f"frame {ifr}: atom labels changed within slice")
+        if not np.allclose(fr['qs'], fref['qs'], atol=0.0, rtol=0.0): raise ValueError(f"frame {ifr}: charges changed within slice")
+        if not np.all(np.isfinite(fr['pos'])): raise ValueError(f"frame {ifr}: non-finite coordinates")
+        delta = fr['pos'][n0] - fref['pos'][n0]
+        err_acc = float(np.abs(fr['pos'][:n0] - fref['pos'][:n0]).max())
+        err_don = float(np.abs((fr['pos'][n0:] - fref['pos'][n0:]) - delta).max())
+        if err_acc > 1e-6: raise ValueError(f"frame {ifr}: acceptor not fixed within slice (max deviation {err_acc:.2e} A)")
+        if err_don > 1e-6: raise ValueError(f"frame {ifr}: donor does not translate rigidly within slice (max deviation {err_don:.2e} A) — translation-only evaluation invalid")
     # charges: scan-file charges (verified == mol_xyzs RESP through the mapping tolerance)
 
     # build at a mid-range frame (topology frame-independent)
@@ -103,7 +112,7 @@ def analyze(rows, pairname, scanfile, slice_tag):
     print(f"\n=== SCAN PAIR VERDICT {pairname[0]}-{pairname[1]} ({slice_tag})", flush=True)
     print(f"model minimum: E={rows[imin][1] - Em0:.4f} eV at x0={rows[imin][0]:.2f} A   (wb97m: {rows[jmin][2] - Er0:.4f} eV at {rows[jmin][0]:.2f} A)", flush=True)
     print(f"GPU-vs-DFT residual (implementation+fit): RMS {rms:.2f} meV max {mx:.2f} meV over x0<5A  [informational — fit error dominates; compare water 34.8 meV]", flush=True)
-    out = os.path.join(out_dir, f"scan_{pairname[0]}_{pairname[1]}.dat")
+    out = os.path.join(out_dir, f"scan_{pairname[0]}_{pairname[1]}_{slice_tag.replace(' ', '')}.dat")   # slice in name — per-pair files must not overwrite across slices
     with open(out, 'w') as f:
         f.write("# x0  E_model_shifted  E_ref_shifted   (both zeroed at max x0)\n")
         for r in rows:

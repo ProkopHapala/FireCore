@@ -45,7 +45,7 @@ site actually declared by the type.
 
 ## Work breakdown
 
-## Implementation status (2026-12-03, session update)
+## Implementation status (session wrap-up, before the independent review below)
 
 - **G1 DONE** — `tests/tMMFF/epair/Paolos_Data/EpairTypes.dat` versioned bundle (19 fitted types,
   values verified exact against `Paolos_email_2.md` — provenance re-checked post-implementation);
@@ -76,14 +76,133 @@ site actually declared by the type.
   H2O-HCOOH −0.3618/−0.3519; NH3-HCOOH −0.4994/−0.4686; **HCOOH-HCOOH −0.3852/−0.5601 — major
   outlier (175 meV underbind), possibly cyclic double-H-bond geometry; needs fitref-oracle
   separation (G4.2) and/or Paolo question**. Water angular sweep (19 slices): perfect ±angle
-  symmetry (implementation consistency), minimum positions track DFT within 0.05-0.15 A at all
-  angles, angular binding falloff correct qualitatively; systematic — model angular dependence
-  weaker than DFT at perpendicular approach (y±90: −0.0999 vs −0.1355). Plots:
+  symmetry for this water fixture, minimum positions reported within 0.05–0.15 Å of DFT,
+  and weaker absolute binding at perpendicular approach (y±90: −0.0999 vs −0.1355).
+  Relative to the near-linear minimum, these values imply a larger angular loss of binding
+  in the model. Separate the port residual from the fit residual before interpreting it. Plots:
   `tests/tMMFF/epair/out_scan/angular_*.png` (regenerable).
 - **NOT DONE**: G4.2 fitref-oracle generalization (water-hardcoded in eval_scan_fitref.py —
   injection table keyed by reference labels, needs mapping-driven injection); G4.3 float64
   oracle tolerances; G3 intramolecular characterization; G5 relaxation validation beyond water
   (blocked partly by planar-N conflict); full 198-pair matrix run.
+
+## Post-review implementation (2026-12-03, second session)
+
+**The carbonyl local-frame fix is implemented and validated** (commit after `abf3a1ed`):
+- `toMMFFsp3_loc_PN` restructured: configuration geometry pass → iterative pi-direction
+  propagation (reference `setPiLoop`/`setPiByNeigh` — seeds nb≥2 npi>0 hosts, terminal nb==1
+  pi atoms inherit) → epair jobs with `makeConfGeomPi` local-frame rule for nb==1 npi==1 hosts.
+  pipos vector tail for these hosts now carries the propagated pi_dir (was arbitrary ortho).
+- **Anomalies closed**: HCOOH–HCOOH scan minimum −0.3852 → **−0.5761 eV** (reviewer CPU prototype
+  −0.576125 — GPU matches to 4 digits; wb97m −0.5601; pair RMS 195→31 meV). HCONH2–H2O −0.1068 →
+  **−0.1457 eV** (prototype −0.145730; wb97m −0.1438; RMS 3.1 meV — best pair of the matrix).
+- Water/NH3/HCN/C5H5N bit-identical (nb≥2 hosts unaffected — correct blast radius).
+- **Angular validation of the fix** (HCONH2–H2O 19-slice sweep): minimum depth tracks DFT at all
+  orientations — z00 −0.1457/−0.1438, perpendicular ±90 −0.0975/−0.0984 nearly exact, correct
+  ±asymmetry for the asymmetric acceptor; mid-angle (20–60°) underbinding 7–12 meV remains as
+  candidate fit-level residual. Angular loss profile matches DFT (48 vs 46 meV). Plot:
+  `tests/tMMFF/epair/out_scan/angular_HCONH2-A1_H2O-D1-y.png`.
+- Review hardening landed: `test_build_monomers` now **asserts** carbonyl 120° angles and rotation
+  covariance of every site under random input rotation (the test that would have caught the bug);
+  loader rejects non-integer sr_model exactly; `build_system` loads the bundle before topology
+  construction and passes bundle Lepairs explicitly; `epair_node_exemption` save/restored;
+  scan harness validates full frames (acceptor exactly fixed, donor rigidly translating, constant
+  labels/charges/n0, finite coordinates — enforced per frame); matrix driver exits nonzero on any
+  pair failure; per-pair curve files carry the slice tag.
+- **Remaining review items**: GPU context reuse across pairs (each `evaluate_pair` still creates
+  its own — costs time but not correctness); atom-map bijection check against monomer graphs;
+  G4.2 compiled-reference standing test (the adapter exists in gen_goldens.py — the review used
+  it for the prototype); G5 role-specific bonded restraints (detailed guidance in the review
+  below); H2-mode dispatch wiring.
+
+## Independent review of `abf3a1ed`
+
+**The two largest underbinding anomalies are caused by carbonyl site construction.** The
+review reused the existing [compiled FitREQH adapter](../../../tests/tMMFF/epair/gen_goldens.py)
+against reference `34bc2664`. Both sides used the same fitted labels, effective RESP charges,
+neutral dummies and fixed atom coordinates. The adapter evaluated cross-fragment energies
+on each builder's own site coordinates, then on a prototype with only the carbonyl site
+directions replaced. All curves were shifted at the final separation.
+
+| z00 scan | FireCore sites | FitREQH sites | Prototype carbonyl frame | wb97m |
+|---|---:|---:|---:|---:|
+| HCOOH–HCOOH minimum (eV) | −0.385214 | −0.576125 | −0.576125 | −0.560111 |
+| HCONH2–H2O minimum (eV) | −0.106836 | −0.145730 | −0.145730 | −0.143769 |
+| H2O–H2O minimum (eV) | −0.191395 | −0.191395 | −0.191395 | −0.192708 |
+
+The carbonyl sites differ by up to 1.44 Å after matching equivalent sites on each host.
+The formic-acid discrepancy at the DFT minimum is about 222 meV in **SR alone**.
+The other three channels agree within 0.0003 meV over these scans. At that geometry the
+two opposed H···O contacts are 2.00 and 1.69 Å, so the sampled configuration is cyclic.
+A rigid rotation test moved one rebuilt FireCore carbonyl site by 0.876 Å relative to the
+rotated original site set. Normalizing the old directions fixes their length and leaves
+their global-axis dependence intact. The reference builder derives these directions from
+the bonded π frame in `addEpairsByPi` and `makeConfGeomPi`. The prototype used the
+normalized local bond direction `u` and in-plane direction `l = normalize(pi_dir × u)`,
+then placed the pair along `−u/2 ± sqrt(3)/2*l`. It reproduced both reference minima
+within 5e−8 eV. These comparisons used the CPU reference evaluator with a temporary
+prototype. Device parity is a separate acceptance step.
+[FireCore placement](../../../pyBall/OCL/MMFF.py#L769) ·
+[Generic geometry](../../../pyBall/OCL/MMFF.py#L1184)
+
+**Keep the reusable pieces and close these contracts before treating G1/G2 as release-ready.**
+
+- **Bundle and builder.** Explicit fitted labels, neutral dummy records, and bond perception
+  before assembly are sound foundations. Load and validate the bundle before constructing
+  topology. Pass the configured `Lepairs` into setup and verify supported model metadata,
+  including exact SR model and H2 options. Today the loader accepts, for example, SR model
+  `3.5` via integer truncation, the builder uses its own length default, and H2 mode is
+  parsed without controlling dispatch. Resolve the real correction and site definitions
+  explicitly, construct records from those definitions instead of requiring a synthetic
+  type-table lookup, and make the donor-node choice local to the build. The current
+  `epair_node_exemption` instance flag can persist into a later legacy build. Validate
+  bond topology, role and degree, especially a single valid parent for each sigma hole.
+  The ten-monomer test verifies that construction runs and prints geometry. Make it assert
+  expected graph, site count, host, distance and direction, charge and permutation invariants.
+  [Bundle loader](../../../tests/tMMFF/epair/paolo_sr.py#L72) ·
+  [System builder](../../../tests/tMMFF/epair/epair_system.py#L54) ·
+  [Monomer test](../../../tests/tMMFF/epair/test_build_monomers.py#L17)
+- **Geometry and port acceptance.** Port the reference local-frame rule as a setup-time
+  geometry operation driven by topology and site role. Qualify unordered site sets against
+  FitREQH and test proper rotations, translations, reorderings, and degenerate frames. Use
+  the existing compiled adapter for two checks: evaluate identical explicit sites to
+  isolate kernels and coefficients, then evaluate each builder's native sites to qualify
+  construction. Use the same frozen cross-fragment pair set in both comparisons, preserve
+  D3 for production, and retain channel, absolute-energy and force checks before any
+  dissociation shift. Start with water, both carbonyl failures, and a planar-N case.
+  [FitREQH adapter](../../../tests/tMMFF/epair/gen_goldens.py#L54)
+- **Scan evidence and scale.** I checked 396 scan files and 260,515 frames in the local
+  snapshot. Within each slice the first fragment is fixed and the second translates
+  rigidly to 7.2e−15 Å, with constant labels, charges and `n0`. Keep that optimization
+  behind the full-frame check. The current harness tests only one donor bond and
+  repeats static uploads every frame. Charge fingerprints help propose mappings, but
+  equal charges and labels need not prove atom equivalence. Require a bijection checked
+  against the monomer graph and geometry, and persist the accepted atom map. Check identity
+  and finite values per frame. Use a pinned file/site/slice manifest with distinct outputs
+  and nonzero aggregate failure. The matrix currently catches exceptions and can exit
+  successfully, the per-pair files lose the site/slice in their names, and each
+  `evaluate_pair` call creates a new context despite the reuse claim. Reuse one context
+  and specialized kernels, pack once per homogeneous topology, and stream coordinates or
+  batch compatible frames. [Matcher](../../../tests/tMMFF/epair/epair_scan.py#L55) ·
+  [Scan evaluator](../../../tests/tMMFF/epair/eval_scan_pairs.py#L39) ·
+  [Matrix driver](../../../tests/tMMFF/epair/eval_scan_matrix.py)
+
+**G5 needs role-specific bonded restraints.** The N7 formamide site matches the FitREQH
+construction on the checked scan. On the isolated monomer it makes three angles of
+approximately 90.12° with real bonds. The production type applies the same 111.2°
+equilibrium to every pair of neighbors, contributing about 1.50 eV from these three
+site angles at the fitted geometry. This is a geometry/restraint inconsistency. It
+does not identify the source of every high-force relaxation frame. Keep the real–real
+bonded parameters. Define site-containing angular equilibria and, where needed, a
+local-plane restraint from site roles and the geometry template. For planar N, site
+directions orthogonal to the real bonds admit both normals. Test whether a particular
+face is part of the fitted convention before introducing a signed restraint. For
+carbonyls, constrain the azimuth in the local plane as well as the polar angles.
+Pack the small fixed set of restraint records at setup, then evaluate analytic forces
+with the existing node/recoil gather. Check isolated-monomer stationary forces,
+rotation covariance, finite differences and assembly ranking sensitivity before G5.
+Retain an explicit torsion support gate for flexible molecules. The intermolecular
+FitREQH oracle cannot qualify FireCore's bonded torsion model.
 
 ### G1 — Machine-readable parameter bundle [foundation, everything depends on it]
 
