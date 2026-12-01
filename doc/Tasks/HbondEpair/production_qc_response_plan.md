@@ -9,6 +9,17 @@ status: design-pending-user-review
 
 # Production QC response plan — remediation of review blockers
 
+**STATUS 2026-12-02 (commits `bb4ccc9c`..`6e52620f`): R0/R1/R2(py)/R4(py) DONE — the python-only
+release gate is essentially unlocked.** R0: record corrected + predeclared scan gates with negative
+tests. R1: `run_step_PN`/`run_MD_PN` canonical dispatch, legacy steppers reject PN state (3/3
+verified), regression exact. R2 python-side: raw pre-clamp force store, bonded energy export
+(+π double-add fix), `gatherRecoilMMFFf4` + `evaluate_forces_PN`, FD consistency ratios
+0.9977–1.0016, driver convergence gate FTOL=0.01 eV/Å with negative test. R4 python-side: pack
+preflight + loader validation, all ten monomers pass. OPEN: R2.3/R3 (C++ host), pi-system energy
+oracle validation (fix correct by inspection, water exercises no π terms), R5/R6/R7. Note: the
+total objective now includes intramolecular angular strain (~+0.28 eV constant offset in water) —
+binding energies are difference quantities and unaffected.
+
 Responds to [../../DevNotes/Hbond_epair_production_QC.md](../../DevNotes/Hbond_epair_production_QC.md).
 The review checked source, host inputs, archived output, and offline compilation. Device
 acceptance requires a fresh run of the final code on a supported OpenCL device. The
