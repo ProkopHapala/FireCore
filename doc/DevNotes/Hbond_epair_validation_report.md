@@ -9,6 +9,8 @@ status: validated-production-model, open-issues-listed
 
 # H-bond epair validation report — scan acceptance & angular restraints
 
+See the [production quality review](Hbond_epair_production_QC.md) for the assembly release blockers and independently recomputed scan metrics.
+
 This is the closing report of the production-validation campaign for the FitREQ_PN hydrogen-bond
 correction (epairs = lone-pair and sigma-hole charge-shift dummies) in FireCore's OpenCL MD.
 It documents what was broken, how each bug was found, the exact mechanisms a future agent needs
@@ -271,6 +273,8 @@ now correct; do not silently override them back**.
 - Prerequisite pitfalls doc: [GPU_nonbonded_host_pitfalls.md](GPU_nonbonded_host_pitfalls.md)
 - Pre-implementation source audit: [Hbond_epair_implementation_review.md](Hbond_epair_implementation_review.md)
 - Task plan with problem definitions P1–P6: [../Tasks/HbondEpair/production_completion_plan.md](../Tasks/HbondEpair/production_completion_plan.md)
+- **Forward plans (2026-12-02):** [../Tasks/HbondEpair/generalization_plan.md](../Tasks/HbondEpair/generalization_plan.md) — any-molecule typing-driven setup + 199-pair scan matrix; [../Tasks/HbondEpair/production_qc_response_plan.md](../Tasks/HbondEpair/production_qc_response_plan.md) — remediation of the production quality review blockers
+- Independent review: [Hbond_epair_production_QC.md](Hbond_epair_production_QC.md) — recomputed scan metrics (port residual 0.0077 meV RMS, correcting the 0.68 meV alignment artifact in this report), release blockers for the assembly optimizer
 - Multi-agent campaign notes: [../Tasks/HbondEpair/task_master.md](../Tasks/HbondEpair/task_master.md) and `agent*.md` in the same folder
 - Reference fitting implementation (sibling repo): `/home/prokophapala/git/FireCore-fitREQH/cpp/common/molecular/FitREQ_PN.h`, scan data `tests/tFitREQ_PN/wb97m-split/`
 - Topical audit entry: [../topical_audit/nonbonding_forcefields.md](../topical_audit/nonbonding_forcefields.md) — section on epair/H-bond corrections
