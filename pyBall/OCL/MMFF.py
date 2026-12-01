@@ -739,14 +739,15 @@ class MMFF:
         raw = at_mmff[ia] if at_mmff is not None else mol.enames[ia]
         return MOL2_ATOMTYPE_ALIASES.get(raw, raw)
 
-    def toMMFFsp3_loc_PN(self, mol, atom_types, bUFF=False, *, lone_pairs_pi=False, align_pi_vectors=False, bSigmaHoles=True):
+    def toMMFFsp3_loc_PN(self, mol, atom_types, bUFF=False, *, lone_pairs_pi=False, align_pi_vectors=False, bSigmaHoles=True, Lepair=1.2, Kepair=10.0):
         """Separately named PN standalone export. Keeps all dummies in a contiguous tail with unique slots.
 
         This intentionally does not use the legacy bEPairs=True path (which reuses epair slots across hosts).
-        Positions use the production C++ epair constants Lepair=0.5, Kepair=10.0.
+        Lepair default 1.2 Ang = Paolo's production fit value (email 2025-12, --lepairs 1.2); earlier campaign
+        fixtures used 0.5 (the stale serial-fit script value). Kepair=10.0 production spring stiffness.
         """
-        LepairPN = 0.5
-        KepairPN = 10.0
+        LepairPN = Lepair
+        KepairPN = Kepair
         self.toMMFFsp3_loc(mol, atom_types, bRealloc=True, bEPairs=False, bUFF=bUFF, lone_pairs_pi=lone_pairs_pi, align_pi_vectors=align_pi_vectors)
 
         natom0   = int(self.natoms)

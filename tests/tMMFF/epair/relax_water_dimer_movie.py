@@ -91,7 +91,12 @@ def main(nsteps=400, frame_every=5, mode='split'):
     sys.path.insert(0, this_dir)
     from paolo_sr import load_paolo_params, apply_paolo_sr_params
     realH, ep = load_paolo_params()
-    OTYPE, HTYPE = 'O1', 'H8'   # PROVISIONAL — H8 = strongest sigma hole; confirm with Paolo
+    OTYPE, HTYPE = 'O1', 'H7'   # CONFIRMED by Paolo's mol_xyzs/H2O.xyz: water is O1/H7 (H8 = acidic OH)
+    # RESP charges from Paolo's H2O.xyz 5th column — the charges the model was fitted with
+    QO, QH = -0.679310, 0.339655
+    for ia in range(idum0):
+        mm.REQs[ia, 2] = QO if ia < int(mm.nnode) else QH
+    print(f"RESP charges set: O={QO} H={QH} (Paolo's fitted xyz); dummies stay 0", flush=True)
     type_of_atom = lambda ia: OTYPE if ia < int(mm.nnode) else HTYPE      # water: nodes are O, caps are H
     epair_type_of_host = lambda host: OTYPE                               # all dummies are oxygen lone pairs (no sigma holes on cap-H yet)
     apply_paolo_sr_params(mm, type_of_atom, epair_type_of_host, realH, ep)
@@ -105,7 +110,7 @@ def main(nsteps=400, frame_every=5, mode='split'):
     md = MolecularDynamics(nloc=32, debug_build_options='-DDBG_UFF=0', enable_nonbond=True)
     md.realloc(mm, nSystems=1)
     md.setup_kernels()
-    md.init_PN(sr_model=4, SRcut=1.5, sEpairs=1.0, mode=mode, idum0=idum0, ndum=ndum)
+    md.init_PN(sr_model=3, SRcut=4.0, sEpairs=1.0, mode=mode, idum0=idum0, ndum=ndum)   # Paolo's production: SR3 sech, SRcut=4.0, Lepairs=1.2 (builder default)
     md.pack_system(0, mm)
 
     buf = np.empty((nvecs, 4), dtype=np.float32)

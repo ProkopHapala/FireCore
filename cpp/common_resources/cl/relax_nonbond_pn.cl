@@ -206,6 +206,15 @@ inline float4 evalPNPairImage_pn(
     if(q>=1.0f){ return float4Zero; }
     const float4 srSrc = srParams[jaa];
     float A, B;
+#ifdef SR_MIX_SR3
+    if(bDestDummy){
+        A = sEpairs*srDest.y*srSrc.z;  // SR3: H  = w_epair(dummy dest)*w_real(source)
+        B = srDest.x;                  // SR3: R0 = x_epair only, no mixing, no scaling
+    }else{
+        A = sEpairs*srSrc.y*srDest.z;  // SR3: H  = w_epair(dummy source)*w_real(dest)
+        B = srSrc.x;                   // SR3: R0 = x_epair only
+    }
+#else
     if(bDestDummy){
         A = sEpairs*srDest.x*srSrc.z;  // dummy destination amplitudes, real source weight
         B = sEpairs*srDest.y*srSrc.z;
@@ -213,6 +222,7 @@ inline float4 evalPNPairImage_pn(
         A = sEpairs*srSrc.x*srDest.z;  // dummy source amplitudes, real destination weight
         B = sEpairs*srSrc.y*srDest.z;
     }
+#endif
     float4 fij = SR_EVAL( dp, A, B, iSRcut2 );
     fij.w *= 0.5f;
     return fij;

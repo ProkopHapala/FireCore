@@ -773,7 +773,7 @@ class MolecularDynamics(OpenCLBase):
         Must be called after realloc() (needs natoms/nnode/nSystems) and before pack_system() (srParams upload).
         idum0/ndum define the homogeneous-rectangle dummy layout; all replicas must share them (checked in pack_system)."""
         print(f"MolecularDynamics::init_PN(sr_model={sr_model},SRcut={SRcut},sEpairs={sEpairs},mode={mode},idum0={idum0},ndum={ndum},Rdamp={Rdamp},alphaMorse={alphaMorse})")
-        if sr_model != 4:       raise ValueError(f"init_PN(): unsupported sr_model={sr_model} (v1 supports only 4=SR4)")
+        if sr_model not in (3, 4): raise ValueError(f"init_PN(): unsupported sr_model={sr_model} (supported: 3=SR3 sech [Paolo's production fit], 4=SR4 polynomial)")
         if mode not in ('fused', 'split'): raise ValueError(f"init_PN(): unsupported mode='{mode}' (use 'fused' or 'split')")
         # PBC supported since the follow-up: kernels enumerate images over nPBC extents; exclusion keys
         # must be image-aware (pack_system upgrades plain keys to self-image keys automatically).
@@ -793,7 +793,8 @@ class MolecularDynamics(OpenCLBase):
         def compose(pa, pb):
             a = open(pa, 'rb').read(); b = open(pb, 'rb').read()
             return a + (b'' if a.endswith(b'\n') else b'\n') + b
-        opts = "-cl-std=CL2.0 -DSR_EVAL=getSR4_EF"
+        if sr_model == 3: opts = "-cl-std=CL2.0 -DSR_EVAL=getSR3_EF -DSR_MIX_SR3"
+        else:             opts = "-cl-std=CL2.0 -DSR_EVAL=getSR4_EF"
         src_fused = compose(p_sr, p_nb)
         self.prg_pn = cl.Program(self.ctx, src_fused.decode()).build(options=opts)   # pyOpenCL caches binaries keyed by source+options+device
         self.prg_epair = None

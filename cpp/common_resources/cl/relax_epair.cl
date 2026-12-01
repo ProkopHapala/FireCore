@@ -118,8 +118,13 @@ __kernel void addEpairPN_ex2(
                     const float wreal = bRealSpan ? srpi.z : srj.z;
                     const float e0    = bRealSpan ? srj.x  : srpi.x;
                     const float e1    = bRealSpan ? srj.y  : srpi.y;
-                    const float A     = sEpairs*e0*wreal;
-                    const float B     = sEpairs*e1*wreal;
+#ifdef SR_MIX_SR3
+                    const float A     = sEpairs*e1*wreal;   // SR3: H  = w_epair*w_real (first evaluator arg)
+                    const float B     = e0;                 // SR3: R0 = x_epair only, no mixing, no scaling
+#else
+                    const float A     = sEpairs*e0*wreal;   // SR4: eps1 = x_epair*w_real
+                    const float B     = sEpairs*e1*wreal;   // SR4: eps2 = w_epair*w_real
+#endif
                     float3 dp0        = aj.xyz-posi;
                     if(bPBC){
                         int ipbc=0;
@@ -234,8 +239,13 @@ __kernel void addEpairPN_direct_ex2(
                 const float wreal = bRealSpan ? srpi.z : srj.z;
                 const float e0    = bRealSpan ? srj.x  : srpi.x;
                 const float e1    = bRealSpan ? srj.y  : srpi.y;
+#ifdef SR_MIX_SR3
+                const float A     = sEpairs*e1*wreal;   // SR3: H  = w_epair*w_real
+                const float B     = e0;                 // SR3: R0 = x_epair only
+#else
                 const float A     = sEpairs*e0*wreal;
                 const float B     = sEpairs*e1*wreal;
+#endif
                 float4 fij        = SR_EVAL( dp, A, B, iSRcut2 );
                 fij.w            *= 0.5f;
                 fe               += fij;
