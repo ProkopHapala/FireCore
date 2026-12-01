@@ -1,0 +1,15 @@
+# Generated validation/benchmark/relaxation artifacts — regenerate via the committed drivers
+# (gen_goldens.py, bench_kernels.py, test_*.py harnesses, relax_water_dimer_movie.py).
+# Already-tracked evidence docs inside out_*/ (parity reports, provenance txt) stay tracked;
+# ignore rules only affect untracked files. Force-add future evidence docs explicitly if needed.
+out_*/
+
+# pre-commit safety backups (redundant with git history)
+*.before_*
+
+# compiled test binaries
+test_sr_cpu
+test_cpu_parity
+test_cpu_pbc
+
+__pycache__/
