@@ -9,27 +9,28 @@ status: design-pending-user-review
 
 # Production QC response plan — remediation of review blockers
 
-Responds to [../../DevNotes/Hbond_epair_production_QC.md](../../DevNotes/Hbond_epair_production_QC.md)
-(the "clever LLM" review). That review is high quality; its evidence is host-only (no OpenCL
-platform on the review machine), so device-execution claims remain backed by the validation
-campaign here. Items are grouped into remediation tracks ordered by dependency, each with
-acceptance gates. The generalization work is a separate plan
-([generalization_plan.md](generalization_plan.md)); the two share only the parameter bundle (G1).
+Responds to [../../DevNotes/Hbond_epair_production_QC.md](../../DevNotes/Hbond_epair_production_QC.md).
+The review checked source, host inputs, archived output, and offline compilation. Device
+acceptance requires a fresh run of the final code on a supported OpenCL device. The
+[generalization plan](generalization_plan.md) shares the bundle and loader with R4, the
+scan checks with R0, and the qualified relaxation path with R1/R2/R5.
 
 ## R0 — Correct the record [cheap, do first]
 
 - **R0.1** Fix the 0.68 meV headline in `Hbond_epair_validation_report.md` — reviewer's recompute
-  from the archived curves gives **0.0077 meV RMS** port residual (my plot script's shift alignment
-  was imprecise; agreement is better than reported). Add the DFT-model-error table
-  (GPU vs wb97m 34.8 meV RMS — fit quality, not implementation) with clear separation of the two
-  residual classes. Credit the review.
+  from the archived curves gives **0.0077 meV RMS** port residual after matching the frames
+  and shifting each curve at 20 Å. Add the DFT-model-error table (GPU vs wb97m 34.8 meV RMS
+  on the same window). Record the input files, energy zero and window so both results can be reproduced.
 - **R0.2** Fix the toothless scan gate in `eval_scan_H2O.py`: predeclared tolerances
-  (port RMS ≤ 0.02 meV vs fitref-aligned curve; report DFT residual separately), nonzero exit on
-  FAIL, NaN always fails. Propagate the same gates into the generalized harness (G4 of the
-  generalization plan).
+  (water port RMS ≤ 0.02 meV for `x0 < 5 Å` after aligning at 20 Å). Add a predeclared
+  per-frame error bound, check finite coordinates and energies, and require a nonempty window
+  with exact frame matching. Exit nonzero on any failure. Report DFT residuals separately.
+  G4 reuses the checks and establishes tolerances for its larger and repulsive fixtures.
 - **R0.3** Note in the report the angular-singularity nuance: the epsilon regularization sits
-  inside the exact-zero-stiffness guard, so Kss=0 legacy systems are bit-identical; nonzero-stiffness
-  exactly-linear systems previously produced NaN — no valid legacy physics is regressed.
+  applies when the caller reaches the shared angular helper with nonzero stiffness. It
+  changes that force denominator for finite angles as well as avoiding the linear NaN.
+  The zero-stiffness guard covers the guarded call site only. Require a legacy comparison
+  on relevant paths before claiming preservation.
 - Gate: docs committed; scan harness fails loudly on a deliberately corrupted input (test).
 
 ## R1 — Production dispatch correctness [the central blocker]
@@ -38,15 +39,20 @@ acceptance gates. The generalization work is a separate plan
 legacy nonbonded kernels after PN setup; only the explicit harnesses exercise PN. So the validated
 physics is not what a production user gets through the normal API.
 
-- **R1.1** Add an explicit PN evaluation/relaxation entry point that enqueues the complete correct
-  sequence (nonbondPN overwrite → [epair SR gather in split mode] → bonded += → update) and loudly
-  rejects unsupported combinations (legacy nonbonded active alongside PN, subtraction flags,
-  torsion/surface modes not yet qualified). Legacy entry points stay available unchanged.
+- **R1.1** Add an explicit PN force-evaluation entry point and call it from PN relaxation.
+  The sequence is fused nonbonded overwrite or real overwrite then SR add, followed by
+  bonded accumulation and recoil gather. Complete supported external terms before the
+  force readout or move. Define ownership and initialization for real, dummy and π lanes.
+  Legacy entry points stay available and reject PN-configured state if they cannot dispatch
+  PN. Reject legacy subtraction and unqualified torsion/surface combinations before launch.
 - **R1.2** Exercise the same entry point in the assembly optimizer path, including mode transitions
   (active↔legacy) and resize/repack. Reject silent fallback to legacy physics when PN was configured.
-- **R1.3** Regression: the water relaxation and scan reproduce current validated numbers exactly
-  through the new entry point (same physics, correct plumbing).
-- Gate: water acceptance through the production entry point; misuse cases raise loudly.
+- **R1.3** Compare fixed-input water energies and forces with the explicit harness before
+  changing the move. Check fused and split on identical final-SR3 buffers with nonzero H2,
+  including a dirty-buffer and padded-lane case. Use R2's physically checked relaxation
+  criteria for the production entry point.
+- Gate: fixed-geometry water parity through the production dispatch. Misuse and stale-state
+  cases raise before submission. End-to-end relaxation clearance also requires R2.
 
 ## R2 — Energy, force, and stopping-condition integrity
 
@@ -55,18 +61,25 @@ on post-update positions; Fmax is largest Cartesian component; relaxation passes
 after fixed iterations; C++ FIRE consumer reads lanes inconsistent with the producer; π-system
 bonded energy would double-count if exported naively.
 
-- **R2.1** Separate force evaluation from the move in the PN path: report raw (pre-clamp) forces
-  and full energy on the SAME positions; apply damping/clipping to the step only.
+- **R2.1** Report raw (pre-clamp) forces and the full enabled objective on the same positions,
+  after recoil and supported external terms. Include energy for any active restraint or
+  explicitly restrict its use. Apply damping and clipping only in the move step. Keep forces
+  on dummy DOFs in the residual and project onto allowed motion for constrained DOFs.
 - **R2.2** Export bonded energy properly: fix the π-block double-add (`esp` then `epp` again,
   relax_multi.cl ~line 499) FIRST, validate each bonded term and its multiplicity (bonds/angles/pi)
   against python FD oracles on small molecules, THEN write E into a readout channel.
   Water does not exercise the π branch — test on a pi-system molecule (ethene/benzene minimal case).
-- **R2.3** Align the C++ FIRE producer/consumer lane semantics (`(f²,v²,f²)` vs `(v²,f²,f·v)`);
-  test stationary-nonzero-force and uphill/downhill cases; stop printing `0.5*fire.vv` as energy.
-- **R2.4** Convergence gate: declared force-norm threshold must be satisfied for PASS; an
-  intentionally unconverged run and a NaN run must FAIL (negative tests committed).
-- Gate: total-energy readout validated vs FD/oracle; convergence semantics demonstrated on positive
-  and negative cases; water relaxation numbers unchanged (equilibrium physics invariant).
+- **R2.3** Before qualifying C++ relaxation, align FIRE producer/consumer lane semantics
+  (`(f²,v²,f²)` vs `(v²,f²,f·v)`). Define the cadence and reset of accumulated FIRE statistics.
+  Use the final-coordinate objective to rank structures and final-coordinate forces to declare
+  convergence. Test stationary nonzero force and uphill/downhill motion.
+- **R2.4** Declare a norm and units, such as maximum per-site projected force norm in eV/Å.
+  Re-evaluate the objective and forces at the returned coordinates. Check that the run reaches
+  the threshold and that an intentionally unconverged run and a NaN run both fail.
+- Gate: validate total energy against independent term sums and forces against FD of that
+  energy, with a step-size series and mixed π/bonded/recoil coverage. Establish a converged water
+  baseline with the corrected diagnostic. Exact reproduction of the old fixed-step result is
+  outside this gate because the old stopping condition and observable differ.
 
 ## R3 — C++ host alignment [needed for the C++ rollout; python-only release can precede]
 
@@ -75,41 +88,50 @@ while GPU applies it even in SR4 builds — cross-host numerical inconsistency b
 C++ defaults Rdamp=1.0/alpha=1.5 overwrite into GPU params; builder uses parent-type synthetic lookup;
 C++ XYZ reader unsafe defaults.
 
-- **R3.1** SR3+H2 in the CPU evaluator (`MMFFsp3_loc.h`) — this is also plan item S5 from the
-  production completion plan; restores the CPU↔GPU parity chain. Freeze the H2 option explicitly
-  in both backends and test with nonzero Hb on a mixed-sign pair (reviewer's algebraic example:
-  −0.084 eV GPU vs −0.060 eV CPU discrepancy case).
+- **R3.1** Add independent SR3+H2 energy and analytic force in the CPU evaluator
+  (`MMFFsp3_loc.h`, former S5). Update the C++ config checks, OpenCL compile options and
+  dispatch for both PN variants. Bind SR at build time and key cached programs on source
+  and options. Freeze H2 selection explicitly for SR3 and SR4. Test mixed-sign and zero/same-sign
+  Hb, including the −0.084 vs −0.060 eV pair that exposed the mismatch.
 - **R3.2** Align defaults: single source of truth for Rdamp/alphaMorse (0.0/1.6 production),
   same bundle/config feeding both hosts; reject config divergence loudly.
 - **R3.3** Typed-input path in C++: same machine-readable bundle (G1), typed xyz loading with
   strict validation replacing the unbounded-scan reader defaults.
-- **R3.4** Cross-host parity gate: identical packed buffers → identical energies/forces within
-  float32 tolerance, water + one mixed-type molecule.
-- Gate: CPU-GPU parity chain restored end-to-end.
+- **R3.4** Compare independently packed effective arrays for the same typed XYZ and bundle,
+  matching by atom and site identity. Then compare component energies and forces on shared
+  frozen inputs across CPU and both GPU variants. Include water and a mixed-type molecule,
+  nonzero H2, nontrivial exclusions and inactive generic types. Calibrate precision-aware gates.
+- Gate: typed XYZ → C++ CPU and C++ GPU end-to-end parity, and C++ relaxation following R2.3.
 
 ## R4 — Input validation and packed-state preflight [partially shared with G1.2]
 
-- **R4.1** Validate-before-mutate in the coefficient/xyz loaders (finite values, exact counts,
-  duplicates, type references); malformed-input negative tests from the review become regression tests.
+- **R4.1** Implement the loader contract once under G1. Validate before mutation (finite
+  values, exact counts, duplicates, type references). Cover valid inactive generic labels,
+  unknown labels and missing active-type coefficients in addition to the malformed inputs.
 - **R4.2** Packed-system preflight: shapes/strides, type/role ranges, exact dummy zero charge,
   replica offsets, sorted reciprocal exclusions, per-replica dummy split check (promised by
   init_PN, currently omitted). Check the fixed width-32 local-tile requirement at setup
-  (`sz_loc` must be (32,1) or kernels must declare/implement otherwise).
+  (`sz_loc` must be (32,1) for the current kernels). Declare the launch requirement and check
+  it before enqueue. Validate every replica prior to upload. Invalidate bindings on resize
+  or failed upload so a subsequent run cannot launch with partially updated state.
 - **R4.3** C++ replica REQ ownership clarified (pack copies from nbmol — enforce shared semantics
   or per-replica rows explicitly).
 - Gate: negative-test suite passes (all malformed inputs rejected before any state mutation).
 
 ## R5 — Robustness at physical extremes [assembly-search relevant]
 
-- **R5.1** Coincident/contact singularities with Rdamp=0: nonfinite GPU results at exact overlap;
-  CPU SR4 rejects coincidence explicitly. Define behavior: either soft-core regularization at very
-  short range or loud rejection with replica/atom/image identification. Test initial/trial geometry
-  handling in the optimizer.
+- **R5.1** Keep the fitted point-Coulomb law. Detect exact overlaps and nonfinite energy
+  or forces and report replica/atom/image. An invalid starting structure fails; an explicit
+  trial-step rejection may retry under an established optimizer policy while retaining the
+  last valid state. Test initial/trial geometry handling. Soft core would change the fitted
+  model and requires separate approval and validation.
 - **R5.2** Linear-angle force law: reviewer suggests differentiating the simplified half-angle
   energy directly for linear equilibria (finite antiparallel limit) rather than epsilon-regularizing
-  the general division. Evaluate both on force-only probes at exact/near-linear angles + legacy
-  regression; implement if clearly better. Low urgency — current fix is FD-exact at 150–179° and
-  equilibrium dynamics is unaffected.
+  the general division. For a linear equilibrium and unit bond directions u and v, the
+  half-angle energy is `k * (1 - sqrt((1 - dot(u,v))/2))`. Differentiate this form for
+  antiparallel and nearby configurations and check the opposite, parallel endpoint separately.
+  Compare directional finite differences, recoil, net force and torque on the PN path.
+  Regress shared legacy call sites independently.
 - **R5.3** Optimizer step-size sweep and tighter-threshold structure check before interpreting
   minima in assembly search.
 - Gate: defined documented behavior at contacts; probe results committed.
@@ -122,10 +144,14 @@ the cell — wrong physics for periodic bonded molecules.
 
 - **R6.1** Construct image-aware bonded topology BEFORE site directions/exclusions: real bond
   images, composed 1–3 images; audit `_make_excl_1_2_3` for reuse.
-- **R6.2** Extend neighCell for dummy neighbors; bound/unsigned ordering for packed keys when
-  image byte reaches 128.
-- **R6.3** Validation: real wrapped bonded molecule with dummies — wrapped/unwrapped force+energy
-  equivalence; reject singular cells/inconsistent tables before upload.
+- **R6.2** Extend neighCell for dummy neighbors and validate reciprocal image labels. If
+  keeping signed ordering, enforce a representable image range before upload. For unsigned
+  ordering, handle the sentinel separately and validate both image and atom-ID bit widths.
+- **R6.3** Validate a real wrapped bonded molecule with dummies, including a boundary-crossing
+  1–3 path and a triclinic cell. Compare explicit pair/image sets and wrapped/unwrapped
+  energies and forces under equivalent image enumeration. Reject singular cells and
+  inconsistent tables before upload. Qualify finite-image electrostatics for the intended
+  periodic cell and charge classes separately from the exclusion tests.
 - Gate: PBC oracle extended to constructed (not prepacked) topology; periodic water box correct.
 - Note: non-periodic cluster work (the immediate generalization campaign) is UNAFFECTED — this
   gates only periodic assembly.
@@ -133,16 +159,30 @@ the cell — wrong physics for periodic bonded molecules.
 ## R7 — Performance [after correctness, in this order]
 
 Per the review's performance section — keep the tiled gather architecture (no force atomics).
-1. Remove host stalls: cache kernel handles/bindings at setup, drop per-pass `finish()`,
-   device-reduce diagnostics, batch scan frames as replicas or upload only changed coordinates.
-2. Re-benchmark fused vs split on the final SR3+H2 model with equal physics (A11 numbers are SR4).
+1. Remove host stalls: cache kernel handles/bindings at setup and rely on in-order queue
+   dependencies for ordered passes. Synchronize at diagnostics or batch boundaries.
+   Device-reduce diagnostics, batch scan frames as replicas or upload only changed coordinates.
+   Keep static type/layout repacking out of every MD iteration.
+2. Re-benchmark fused vs split on the final SR3+H2 model with equal physics (A11 numbers
+   are SR4). Run same-buffer force/energy parity first. Measure wall and device event times
+   across system size, dummy fraction, and replica count, including production-size assemblies.
 3. Only then evaluate squared-distance gating, zero-weight skipping, and an SR-only spatial/Verlet
-   gather vs the dense path — with candidate/in-cutoff counts and occupancy recorded.
+   gather vs the dense path with candidate/in-cutoff counts and occupancy recorded.
+   Buffered lists must account for motion of real and dummy sites and be rebuilt by a skin
+   criterion. Keep electrostatics and pair coverage identical. Benchmark coalesced tiles and
+   workgroup choices with padding and local storage accounted for.
 - Gate: benchmark report with matched-physics comparisons; no architecture change without it.
 
 ## Priority ordering rationale
 
-R0 (record) → R1/R2 (python production correctness) → R4 (input contract) unlock a trustworthy
-**python-only release** sufficient for the generalization campaign. R3 (C++), R5, R6 gate the
-assembly-optimizer rollout the reviewer put on hold. R7 last — performance on incorrect or
-unvalidated physics is worthless. Cross-plan dependency: G1 bundle feeds R3.3/R4.1.
+R0 starts immediately. Freeze the R4 preflight and G1 bundle contract before wiring fitted
+inputs into R1. R1 dispatch and R2 force/move work can proceed once they share the pass and
+output contract. R5's contact handling is part of isolated relaxation clearance. Start R3
+once G1 and the kernel/config contract are stable, and require R2.3 before qualifying C++
+optimization. R6 gates periodic use.
+
+- Frozen scan generalization uses G1/G2 and R0/R4 with the explicit PN evaluator.
+- Isolated Python assembly optimization requires R1/R2/R4/R5 and multi-species evidence
+  from G3–G5. Measure the parity-qualified baseline on representative sizes before rollout.
+- C++ or periodic releases add R3 or R6 as applicable. R7 algorithm work follows matched-physics
+  profiling, and the benchmark sets the supported workload envelope.
