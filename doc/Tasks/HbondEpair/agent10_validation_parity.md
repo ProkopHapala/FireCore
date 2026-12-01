@@ -23,7 +23,7 @@ You are a VERIFICATION agent — production files are read-only. Failures are ev
    - Legacy disabled regression through real routes.
 5. **Structural suite**: pair-set/energy counting on hand-enumerated tiny systems; exact zeros where defined (dummy–dummy, beyond cutoff); atom counts 31/32/33/63/64/65 at the supported width; multiple replicas including the last replica and a partial host batch if supported; output-buffer reuse across consecutive evaluations; unsupported-mode rejection errors.
 6. **Spring-cap characterization** (separate from frozen parity): measure cap displacement magnitudes under typical SR forces (F/K ratio), effective transverse stiffness, angular deviation vs rigid-reconstruction direction. Report numbers — this quantifies the D6 approximation, it is NOT a pass/fail parity gate.
-7. **Held-out physical sanity (preliminary)**: water dimer relaxation or scan — O···O separation and H-bond geometry vs literature/reference curve. Numbers only, no tuning.
+7. **Held-out physical sanity after fitted data**: once Paolo’s bundle arrives, compare water dimer or held-out dimer geometry and binding curve to the pinned reference. For this wave, report finite synthetic relaxation behavior separately from physical agreement.
 8. **Verdict report** `out_a10/parity_report.md`: per-variant pass/fail per C4 item; tables with worst errors (values, units, locations, thresholds); failure evidence packs — input buffers dumped as npz + exact reproducing commands + minimal failing case.
 
 ## Acceptance gate (yours is evidence production)

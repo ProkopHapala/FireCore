@@ -949,9 +949,8 @@ lib.init_buffers.argtypes  = []
 lib.init_buffers.restype   =  None
 def init_buffers( bUFF=False ):
     global bBuffersInitialized
-    if bBuffersInitialized: 
-        print("init_buffers():Buffers already initialized => return")
-        return
+    if bBuffersInitialized:
+        print("init_buffers(): rebinding buffers after MolWorld rebuild")
     bBuffersInitialized = True
     #print( "init_buffers()" )
     if bUFF:
@@ -1025,6 +1024,40 @@ def setVerbosity( verbosity=1, idebug=0 ):
 
 # interface to init on the C++ side (MMFF_lib.cpp)
 
+# ---- PN topology transport
+lib.setPNLayout.argtypes = [c_bool]
+lib.setPNLayout.restype  = None
+def setPNLayout(b=True):
+    return lib.setPNLayout(bool(b))
+
+lib.getPN_idum0.argtypes=[];     lib.getPN_idum0.restype=c_int
+lib.getPN_ndum.argtypes=[];      lib.getPN_ndum.restype=c_int
+lib.getPN_epairHost.argtypes=[]; lib.getPN_epairHost.restype=c_int_p
+lib.getPN_atom2orig.argtypes=[]; lib.getPN_atom2orig.restype=c_int_p
+lib.getPN_orig2atom.argtypes=[]; lib.getPN_orig2atom.restype=c_int_p
+lib.getPN_excl.argtypes=[];      lib.getPN_excl.restype=c_int_p
+lib.getPN_srParams.argtypes=[];  lib.getPN_srParams.restype=c_double_p
+
+def getPNTopology(natoms=None):
+    """Return live zero-copy PN topology views. natoms defaults to the value filled by getBuffs()."""
+    if natoms is None:
+        if 'natoms' not in globals(): raise RuntimeError('getPNTopology(): natoms unknown; call getBuffs() first or pass natoms')
+        natoms = globals()['natoms']
+    idum0 = int(lib.getPN_idum0())
+    ndum  = int(lib.getPN_ndum())
+    epairHost = np.ctypeslib.as_array(lib.getPN_epairHost(), shape=(ndum,)) if ndum>0 else np.empty(0,dtype=np.int32)
+    out = {
+        'idum0': idum0,
+        'ndum': ndum,
+        'epairHost': epairHost,
+        'srParams':  np.ctypeslib.as_array(lib.getPN_srParams(),  shape=(natoms,4)),
+        'atom2orig': np.ctypeslib.as_array(lib.getPN_atom2orig(), shape=(natoms,)),
+        'orig2atom': np.ctypeslib.as_array(lib.getPN_orig2atom(), shape=(natoms,)),
+    }
+    pexcl = lib.getPN_excl()
+    out['excl'] = np.ctypeslib.as_array(pexcl, shape=(natoms,16)) if bool(pexcl) else None
+    return out
+
 #void* init( char* xyz_name, char* surf_name, char* smile_name, bool bMMFF, bool bEpairs, bool bUFF, bool b141, bool bSimple, bool bConj, bool bCumulene, int* nPBC, double gridStep, char* sElementTypes, char* sAtomTypes, char* sBondTypes, char* sAngleTypes, char* sDihedralTypes ){
 #lib.init(      cstr(xyz_name), cstr(surf_name), cstr(smile_name),  bMMFF, bEpairs,   bUFF,   b141, bSimple,  bConj, bCumulene,    nPBC, gridStep, cstr(sElementTypes), cstr(sAtomTypes), cstr(sBondTypes), cstr(sAngleTypes), cstr(sDihedralTypes) )
 lib.init.argtypes  = [c_char_p,        c_char_p,         c_char_p, c_bool,  c_bool, c_bool, c_bool,  c_bool, c_bool,    c_bool, array1i, c_double,            c_char_p,         c_char_p,         c_char_p,          c_char_p,             c_char_p]
@@ -1046,12 +1079,14 @@ def init(
         b141=True,
         bSimple=False,
         bConj=True,
-        bCumulene=True
+        bCumulene=True,
+        bPNLayout=False
     ):
     global glob_bMMFF, glob_bUFF
     glob_bMMFF = bMMFF
     glob_bUFF = bUFF
     nPBC=np.array(nPBC,dtype=np.int32)
+    lib.setPNLayout(bool(bPNLayout))
     ptr = lib.init( cstr(xyz_name), cstr(surf_name), cstr(smile_name), bMMFF, bEpairs, bUFF, b141, bSimple, bConj, bCumulene, nPBC, gridStep, cstr(sElementTypes), cstr(sAtomTypes), cstr(sBondTypes), cstr(sAngleTypes), cstr(sDihedralTypes) )
     if not ptr:
         raise RuntimeError(f"MMFF.init failed for xyz={xyz_name} surf={surf_name} smile={smile_name}")

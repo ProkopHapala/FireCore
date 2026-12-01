@@ -107,6 +107,7 @@ class MolWorld_sp3 : public SolverInterface { public:
 
     double fAutoCharges=-1;
     bool bEpairs = false;
+    bool bPNLayout = false; // opt-in PN topology export: [nodes][physical caps][dummies]
     bool bToCOG=false;
     bool bCellBySurf=false;
     int   bySurf_ia0 =0;
@@ -1418,7 +1419,8 @@ void printPBCshifts(){
             builder.printAtomConfs();
             builder.printBonds();
 
-            builder.toMMFFsp3_loc( ffl, true, bEpairs, bUFF, nPBC );   
+            if(bPNLayout){ builder.toMMFFsp3_loc_PN( ffl, true, bEpairs, bUFF, nPBC ); }
+            else         { builder.toMMFFsp3_loc   ( ffl, true, bEpairs, bUFF, nPBC ); }
             //ffl.printAtomParams();
             if(ffl.bTorsion){  ffl.printTorsions(); } // without electron pairs
             if(ffl.bEachAngle){ builder.assignAnglesMMFFsp3  ( ffl, false      ); ffl.printAngles();   }  //exit(0);

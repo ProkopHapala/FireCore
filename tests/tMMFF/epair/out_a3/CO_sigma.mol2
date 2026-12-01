@@ -1,0 +1,11 @@
+@<TRIPOS>MOLECULE
+CO_sigma
+ 2 1 0 0 0
+SMALL
+GASTEIGER
+
+@<TRIPOS>ATOM
+      1 C           0.0000    0.0000    0.0000 C.1     1  CO1        -0.1500
+      2 O           0.0000    0.0000    1.1280 O.1     1  CO1         0.1500
+@<TRIPOS>BOND
+     1     1     2    3

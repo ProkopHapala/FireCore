@@ -690,6 +690,197 @@ class MMFF:
         # Prepare simple back-neighbor placeholder (atom indices). GPU expects indices into fneigh; left for future mapping.
         self.make_back_neighs()
 
+    @staticmethod
+    def _make_excl_pn(neighs, EXCL_MAX=16):
+        """PN exclusion rows: sorted unique plain atom ids, 1-2+1-3, both directions, -1 padded."""
+        neighs = np.asarray(neighs, dtype=np.int32)
+        natoms = neighs.shape[0]
+        excl = np.full((natoms, EXCL_MAX), -1, dtype=np.int32)
+        for ia in range(natoms):
+            inc = set()
+            for ja in neighs[ia]:
+                ja = int(ja)
+                if 0 <= ja < natoms and ja != ia: inc.add(ja)
+            for ja in list(inc):
+                for jb in neighs[ja]:
+                    jb = int(jb)
+                    if 0 <= jb < natoms and jb != ia: inc.add(jb)
+            if len(inc) > EXCL_MAX: raise ValueError(f"PN exclusion overflow ia={ia} n={len(inc)} EXCL_MAX={EXCL_MAX}")
+            vals = sorted(inc)
+            excl[ia,:len(vals)] = np.array(vals, dtype=np.int32)
+        return excl
+
+    @staticmethod
+    def _pn_sr_type_table():
+        t = {
+            'E':(0.80,0.15,0.0), 'E_F':(0.70,0.12,0.0), 'E_h':(0.60,0.20,0.0),
+            'E_HO':(0.75,0.10,0.0), 'E_HN':(0.75,0.10,0.0), 'E_O3':(0.80,0.15,0.0),
+            'E_O2':(0.78,0.14,0.0), 'E_N3':(0.76,0.13,0.0), 'E_N2':(0.74,0.12,0.0), 'E_NR':(0.72,0.11,0.0),
+        }
+        for nm in ('C','N','O','F','P','S','Cl','Br'): t[nm]=(0.0,0.0,1.0)
+        for nm in ('H','H_F','H_O','H_N','H_a','H_OH','H_NH2','H_CH3','H_ene','H_yne','H_ald','H_COO'): t[nm]=(0.0,0.0,0.0)
+        return t
+
+    def _pn_sr_record(self, tname, atom_types):
+        table = self._pn_sr_type_table()
+        cur = tname
+        for _ in range(32):
+            if cur in table: return table[cur]
+            at = atom_types.get(cur)
+            if at is None or at.parent_name in (None,'*',cur): break
+            cur = at.parent_name
+        raise KeyError(f"Missing synthetic SR record for atom type {tname}")
+
+    def _pn_atom_type_name(self, mol, ia, atom_types):
+        at_mmff = getattr(mol, 'atom_types_mmff', None)
+        raw = at_mmff[ia] if at_mmff is not None else mol.enames[ia]
+        return MOL2_ATOMTYPE_ALIASES.get(raw, raw)
+
+    def toMMFFsp3_loc_PN(self, mol, atom_types, bUFF=False, *, lone_pairs_pi=False, align_pi_vectors=False, bSigmaHoles=True):
+        """Separately named PN standalone export. Keeps all dummies in a contiguous tail with unique slots.
+
+        This intentionally does not use the legacy bEPairs=True path (which reuses epair slots across hosts).
+        Positions use the production C++ epair constants Lepair=0.5, Kepair=10.0.
+        """
+        LepairPN = 0.5
+        KepairPN = 10.0
+        self.toMMFFsp3_loc(mol, atom_types, bRealloc=True, bEPairs=False, bUFF=bUFF, lone_pairs_pi=lone_pairs_pi, align_pi_vectors=align_pi_vectors)
+
+        natom0   = int(self.natoms)
+        nnode    = int(self.nnode)
+        ncap0    = int(self.ncap)
+        apos0    = self.apos.copy()
+        atypes0  = self.atypes.copy()
+        neighs0  = self.neighs.copy()
+        reqs0    = self.REQs.copy()
+        pipos0   = self.pipos.copy() if self.pipos is not None else None
+        type_names = list(atom_types.keys())
+
+        # First pass: ordinary electron-pair dummies, host-scan order. Geometry is recomputed from real bonded neighbors.
+        ep_jobs = []
+        hs_by_host = {}
+        for ia in range(nnode):
+            ng = [int(x) for x in neighs0[ia] if int(x) >= 0]
+            nb = len(ng)
+            hs = np.zeros((4,3), dtype=np.float64)
+            for k,ja in enumerate(ng[:4]):
+                v = apos0[ja,:3].astype(np.float64) - apos0[ia,:3].astype(np.float64)
+                n = np.linalg.norm(v)
+                if n <= 0.0: raise ValueError(f"PN epair geometry: zero bond vector {ia}->{ja}")
+                hs[k] = v/n
+            tname = self._pn_atom_type_name(mol, ia, atom_types)
+            at = atom_types[tname]
+            npi = int(self.npi_list[ia]) if hasattr(self, 'npi_list') else int(getattr(at,'npi',0))
+            self.makeConfGeom(hs, nb, npi)
+            hs_by_host[ia] = (hs, nb, at)
+            ne = int(self.nep_list[ia]) if hasattr(self, 'nep_list') else int(getattr(at,'nepair',0))
+            for j in range(ne):
+                k = nb + j
+                if k >= 4: raise ValueError(f"PN epair overflow host={ia} nb={nb} ne={ne}")
+                ityp = int(getattr(at, 'ePairType', -1))
+                if ityp < 0: raise ValueError(f"PN epair host {ia} type {tname} has no ePairType")
+                ep_jobs.append((ia, hs[k].copy(), ityp))
+
+        # Second pass: sigma holes. This mirrors production ordering (epairs are inserted first;
+        # hosts with epairs no longer satisfy the one-bond eligibility test).
+        sg_jobs = []
+        if bSigmaHoles:
+            ityp_sh = type_names.index('E_h') if 'E_h' in type_names else type_names.index('E')
+            for ia in range(nnode):
+                ng = [int(x) for x in neighs0[ia] if int(x) >= 0]
+                if len(ng) != 1: continue
+                tname = self._pn_atom_type_name(mol, ia, atom_types)
+                at = atom_types[tname]
+                if int(getattr(at, 'ePairType', -1)) < 1: continue
+                ne = int(self.nep_list[ia]) if hasattr(self, 'nep_list') else int(getattr(at,'nepair',0))
+                if ne > 0: continue
+                ja = ng[0]
+                h = apos0[ia,:3].astype(np.float64) - apos0[ja,:3].astype(np.float64)
+                n = np.linalg.norm(h)
+                if n <= 0.0: raise ValueError(f"PN sigma-hole geometry: zero bond vector {ia}->{ja}")
+                sg_jobs.append((ia, h/n, ityp_sh))
+
+        jobs = ep_jobs + sg_jobs
+        ndum = len(jobs)
+        self.idum0 = natom0
+        self.ndum  = ndum
+        natoms1  = natom0 + ndum
+        nvecs1   = natoms1 + nnode
+
+        apos1   = np.zeros((nvecs1,4), dtype=np.float32)
+        neighs1 = np.full((natoms1,4), -1, dtype=np.int32)
+        atypes1 = np.full(natoms1, -1, dtype=np.int32)
+        reqs1   = np.zeros((natoms1,4), dtype=np.float32)
+        apos1[:natom0] = apos0[:natom0]
+        apos1[natoms1:natoms1+nnode] = apos0[natom0:natom0+nnode]  # pi orientations remain vector-tail stride
+        neighs1[:natom0] = neighs0
+        atypes1[:natom0] = atypes0
+        # PN uses canonical AtomTypes.dat indices, not AtomicSystem's element-like mol2 type ids.
+        for ia in range(natom0):
+            tname = self._pn_atom_type_name(mol, ia, atom_types)
+            if tname not in type_names: raise KeyError(f"PN atom type {tname} missing from AtomTypes.dat map")
+            atypes1[ia] = type_names.index(tname)
+        reqs1[:natom0] = reqs0
+
+        epair_host = np.full(ndum, -1, dtype=np.int32)
+        for idum,(host,h,ityp) in enumerate(jobs):
+            ia = natom0 + idum
+            epair_host[idum] = host
+            apos1[ia,:3] = apos1[host,:3] + h.astype(np.float32)*np.float32(LepairPN)
+            atypes1[ia] = ityp
+            slots = np.where(neighs1[host] < 0)[0]
+            if slots.size == 0: raise ValueError(f"PN dummy host {host} has no free neighbor slot")
+            k = int(slots[0])
+            neighs1[host,k] = ia
+            neighs1[ia,0]   = host
+            self.bLs[host,k] = LepairPN
+            self.bKs[host,k] = KepairPN
+
+        # Validate reciprocal connectivity before exposing the export.
+        for ia in range(natoms1):
+            for ja in neighs1[ia]:
+                ja = int(ja)
+                if ja < 0: continue
+                if ia not in neighs1[ja]: raise ValueError(f"PN topology non-reciprocal edge {ia}->{ja}")
+
+        self.apos    = apos1
+        self.fapos   = np.zeros((nvecs1,4), dtype=np.float32)
+        self.atypes  = atypes1
+        self.neighs  = neighs1
+        self.REQs    = reqs1
+        self.natoms  = natoms1
+        self.ncap    = ncap0 + ndum
+        self.nvecs   = nvecs1
+        self.nDOFs   = self.nvecs*3
+        self.epairHost = epair_host
+
+        perm = getattr(mol, 'perm_nodes_first', None)
+        if perm is None or len(perm) != natom0:
+            perm = list(range(natom0))
+        atom2orig = np.full(natoms1, -1, dtype=np.int32)
+        atom2orig[:natom0] = np.array(perm, dtype=np.int32)
+        atom2orig[natom0:] = np.arange(natom0, natoms1, dtype=np.int32)  # synthetic dummies have no input-atom identity
+        orig2atom = np.full(natoms1, -1, dtype=np.int32)
+        for ia,io in enumerate(atom2orig[:natom0]): orig2atom[int(io)] = ia
+        self.atom2orig = atom2orig
+        self.orig2atom = orig2atom
+
+        self.srParams = np.zeros((natoms1,4), dtype=np.float32)
+        for ia in range(natom0):
+            rec = self._pn_sr_record(self._pn_atom_type_name(mol, ia, atom_types), atom_types)
+            self.srParams[ia,:3] = rec
+        for idum,(host,h,ityp) in enumerate(jobs):
+            tname = type_names[ityp]
+            rec = self._pn_sr_record(tname, atom_types)
+            self.srParams[natom0+idum,:3] = rec
+
+        self.make_back_neighs()
+        self.excl = self._make_excl_pn(self.neighs)
+        if pipos0 is not None:
+            self.pipos = np.zeros((natoms1,3), dtype=np.float32)
+            self.pipos[:min(natom0,pipos0.shape[0])] = pipos0[:min(natom0,pipos0.shape[0])]
+        print(f"MMFF::toMMFFsp3_loc_PN() DONE natoms={self.natoms} nnode={self.nnode} idum0={self.idum0} ndum={self.ndum}", flush=True)
+
     def _propagate_pi_dirs(self, mol, npi_list, *, min_norm=0.7, max_iter=4):
         if self.pipos is None:
             return

@@ -15,6 +15,8 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <memory>
+#include <cstring>
+#include <algorithm>
 
 #include  "globals.h"
 
@@ -150,6 +152,7 @@ class Builder : public BuilderBase {  public:
     std::unordered_set<int> selection;
     std::vector<int>        atom_permut;
     std::vector<int>        atom2group;
+    std::unordered_map<std::string,Quat4d> srTypeTable; // type-keyed PN SR records xyz=(eAmp0,eAmp1,realWeight), w=0
     int ngroups = 0;
 
     std::vector       <std::string>*     atomTypeNames = 0;
@@ -1151,7 +1154,9 @@ class Builder : public BuilderBase {  public:
         if( params->atypes[ityp].ePairType<itype_min )return 0;
         //printf( "addEpairsByPi[%i] l=%g t: %i %-8s \n", ia, l, ityp, params->atypes[ityp].name  );
 
-        AtomConf& conf = confs[atoms[ia].iconf];
+        int ic = atoms[ia].iconf;
+        if( ic<0 || ic>=confs.size() )return 0;  // capping atoms have no electron-pair configuration
+        AtomConf& conf = confs[ic];
         int ne = conf.ne;
         //if( (ne<1)||(conf.nbond<2)||(conf.npi>2) )return 0;
         if( (ne<1) )return 0;
@@ -1850,6 +1855,8 @@ void assignTorsions( bool bNonPi=false, bool bNO=true ){
         }
 
         for(Bond&     b: bonds){ b.atoms.a=permut[b.atoms.a];  b.atoms.b=permut[b.atoms.b]; }
+        for(Dihedral&  t: dihedrals ){ for(int k=0;k<4;k++){ int ia=t.atoms.array[k]; if(ia>=0) t.atoms.array[k]=permut[ia]; } }
+        for(Inversion& t: inversions){ for(int k=0;k<4;k++){ int ia=t.atoms.array[k]; if(ia>=0) t.atoms.array[k]=permut[ia]; } }
         // Confs are not re-shuffled because they point to bonds, not atoms
         //for(AtomConf& c: confs){ 
         //    for(int j=0; j<N_NEIGH_MAX;j++){
@@ -1887,6 +1894,62 @@ void assignTorsions( bool bNonPi=false, bool bNO=true ){
         //printf( "natom %i \n", natom );
         permutAtoms(permut);
         //exit(0);
+    }
+
+    inline bool isEpairType( int ityp )const{
+        if(params==0){ printf("ERROR in MM::Builder::isEpairType(): params==0 => Exit()\n"); exit(0); }
+        if(ityp<0 || ityp>=(int)params->atypes.size()){ printf("ERROR in MM::Builder::isEpairType(): invalid atom type %i => Exit()\n", ityp); exit(0); }
+        const char* s=params->atypes[ityp].name;
+        static const char* names[]={"E","E_F","E_h","E_HO","E_HN","E_O3","E_O2","E_N3","E_N2","E_NR"};
+        for(const char* nm: names){ if(strcmp(s,nm)==0)return true; }
+        return false;
+    }
+
+    /// Stable PN ordering: nodes first (same relative order as legacy), then physical caps, then dummy caps.
+    /// Returns number of explicit builder dummy caps. This mutates the builder before export so downstream arrays are built in final order.
+    int sortConfAtomsFirstDummiesTail(){
+        const int natom=atoms.size();
+        std::vector<int> permut(natom);
+        int j=0;
+        for(int i=0;i<natom;i++){
+            if(atoms[i].iconf>=0){
+                if(isEpairType(atoms[i].type)){ printf("ERROR in MM::Builder::sortConfAtomsFirstDummiesTail(): dummy-type atom %i (%s) is a node; PN dummies must be caps => Exit()\n", i, params->atypes[atoms[i].type].name); exit(0); }
+                permut[i]=j++;
+            }
+        }
+        for(int i=0;i<natom;i++){ if((atoms[i].iconf<0)&&(!isEpairType(atoms[i].type))) permut[i]=j++; }
+        int ndum=0;
+        for(int i=0;i<natom;i++){ if((atoms[i].iconf<0)&&( isEpairType(atoms[i].type))){ permut[i]=j++; ndum++; } }
+        if(j!=natom){ printf("ERROR in MM::Builder::sortConfAtomsFirstDummiesTail(): permutation count %i != natom %i => Exit()\n", j, natom); exit(0); }
+        permutAtoms(permut.data());
+        printf("MM::Builder::sortConfAtomsFirstDummiesTail() natom=%i explicit_ndum=%i\n", natom, ndum);
+        return ndum;
+    }
+
+    /// Deterministic synthetic type-keyed SR table for contract D1. Consumers may replace entries in srTypeTable before export.
+    void initSyntheticSRTypeTable(){
+        if(!srTypeTable.empty())return;
+        auto add=[this](const char* nm,double a0,double a1,double w){ srTypeTable[nm]=Quat4d{a0,a1,w,0.0}; };
+        add("E",   0.80,0.15,0.0); add("E_F", 0.70,0.12,0.0); add("E_h", 0.60,0.20,0.0);
+        add("E_HO",0.75,0.10,0.0); add("E_HN",0.75,0.10,0.0); add("E_O3",0.80,0.15,0.0); add("E_O2",0.78,0.14,0.0);
+        add("E_N3",0.76,0.13,0.0); add("E_N2",0.74,0.12,0.0); add("E_NR",0.72,0.11,0.0);
+        for(const char* nm: {"C","N","O","F","P","S","Cl","Br"}) add(nm,0.0,0.0,1.0);
+        for(const char* nm: {"H","H_F","H_O","H_N","H_a","H_OH","H_NH2","H_CH3","H_ene","H_yne","H_ald","H_COO"}) add(nm,0.0,0.0,0.0); // intentionally inactive hydrogens
+    }
+
+    /// Loader hook for type-keyed SR records. Falls back through the MMFF parent chain so specialized types inherit base-element synthetic records.
+    virtual bool loadSRTypeRecord( int ityp, Quat4d& rec ){
+        initSyntheticSRTypeTable();
+        int it=ityp;
+        for(int depth=0; depth<32; depth++){
+            if(it<0 || it>=(int)params->atypes.size())break;
+            auto found=srTypeTable.find(params->atypes[it].name);
+            if(found!=srTypeTable.end()){ rec=found->second; return true; }
+            int ip=params->atypes[it].parrent;
+            if(ip<0 || ip==it)break;
+            it=ip;
+        }
+        return false;
     }
 
     void sortAtomsOfBonds(){
@@ -3498,6 +3561,103 @@ void makeNeighs( int*& neighs, int perAtom ){
 }
 
 #ifdef MMFFsp3_loc_h
+
+/// Validate reciprocal atom-index neighbor rows in the exported final topology.
+void validateNeighborReciprocity( const MMFFsp3_loc& ff )const{
+    for(int ia=0; ia<ff.natoms; ia++){
+        for(int k=0;k<4;k++){
+            int ja=ff.neighs[ia].array[k];
+            if(ja<0)continue;
+            if(ja>=ff.natoms){ printf("ERROR in MM::Builder::validateNeighborReciprocity(): neighs[%i][%i]=%i outside natoms=%i => Exit()\n", ia,k,ja,ff.natoms); exit(0); }
+            bool found=false;
+            for(int l=0;l<4;l++){ if(ff.neighs[ja].array[l]==ia){ found=true; break; } }
+            if(!found){ printf("ERROR in MM::Builder::validateNeighborReciprocity(): edge %i->%i is not reciprocal => Exit()\n", ia, ja); exit(0); }
+        }
+    }
+}
+
+/// PN exclusion rebuild. NBFF::makeSecondNeighs() uses insertSort() whose boundary condition can read
+/// one element before a row; keep the PN policy implementation local and exact: sorted unique plain atom ids, -1 padded.
+void makeSecondNeighsPN( MMFFsp3_loc& ff ){
+    _realloc(ff.excl, ff.natoms*EXCL_MAX);
+    for(int ia=0; ia<ff.natoms; ia++){
+        int* row = ff.excl + ia*EXCL_MAX;
+        for(int k=0;k<EXCL_MAX;k++) row[k]=-1;
+        int tmp[EXCL_MAX];
+        int n=0;
+        auto add=[&](int jb){
+            if(jb<0 || jb==ia || jb>=ff.natoms) return;
+            for(int m=0;m<n;m++) if(tmp[m]==jb) return;
+            if(n>=EXCL_MAX){ printf("ERROR in MM::Builder::makeSecondNeighsPN() ia=%i n>=EXCL_MAX(%i) => Exit()\n", ia, EXCL_MAX); exit(0); }
+            tmp[n++]=jb;
+        };
+        for(int an=0;an<4;an++) add(ff.neighs[ia].array[an]);
+        for(int an=0;an<4;an++){
+            int ja=ff.neighs[ia].array[an];
+            if(ja<0 || ja>=ff.natoms) continue;
+            for(int bn=0;bn<4;bn++) add(ff.neighs[ja].array[bn]);
+        }
+        std::sort(tmp,tmp+n);
+        for(int k=0;k<n;k++) row[k]=tmp[k];
+    }
+}
+
+/// Fill PN topology metadata and SR transport records after the final permuted export.
+/// Arrays are owned by MMFFsp3_loc and are invalidated/rebuilt by the next realloc/export.
+void setupPNMetadata( MMFFsp3_loc& ff, int nBuilderAtoms ){
+    ff.idum0=ff.natoms;
+    ff.ndum =0;
+    bool bTail=false;
+    for(int ia=0; ia<ff.natoms; ia++){
+        bool bd=isEpairType(ff.atypes[ia]);
+        if(bd){
+            if(!bTail){ ff.idum0=ia; bTail=true; }
+            ff.ndum++;
+        }else if(bTail){
+            printf("ERROR in MM::Builder::setupPNMetadata(): non-dummy atom %i (%s) after dummy tail start %i => Exit()\n", ia, params->atypes[ff.atypes[ia]].name, ff.idum0); exit(0);
+        }
+    }
+    if(ff.ndum==0)ff.idum0=ff.natoms;
+
+    validateNeighborReciprocity(ff);
+
+    for(int i=0;i<ff.natoms;i++){ ff.epairHost[i]=-1; ff.atom2orig[i]=-1; ff.orig2atom[i]=-1; ff.srParams[i]=Quat4dZero; }
+    if(nBuilderAtoms!=(int)atoms.size()){ printf("ERROR in MM::Builder::setupPNMetadata(): nBuilderAtoms(%i)!=atoms.size(%zu) => Exit()\n", nBuilderAtoms, atoms.size()); exit(0); }
+    if(nBuilderAtoms>ff.natoms){ printf("ERROR in MM::Builder::setupPNMetadata(): nBuilderAtoms(%i)>ff.natoms(%i) => Exit()\n", nBuilderAtoms, ff.natoms); exit(0); }
+    for(int ia=0; ia<nBuilderAtoms; ia++){
+        int io=atoms[ia].id;
+        if(io<0 || io>=ff.natoms){ printf("ERROR in MM::Builder::setupPNMetadata(): atom %i has invalid original id %i (natoms=%i) => Exit()\n", ia, io, ff.natoms); exit(0); }
+        ff.atom2orig[ia]=io;
+        ff.orig2atom[io]=ia;
+    }
+    // Synthetic exporter epairs have no Builder::atom identity. They are constructed after all explicit
+    // builder atoms, so expose their conceptual pre-export ordinal as the identity index.
+    for(int ia=nBuilderAtoms; ia<ff.natoms; ia++){ ff.atom2orig[ia]=ia; ff.orig2atom[ia]=ia; }
+
+    for(int id=0; id<ff.ndum; id++){
+        int ia=ff.idum0+id;
+        int nfound=0, host=-1;
+        for(int k=0;k<4;k++){ int ja=ff.neighs[ia].array[k]; if(ja>=0){ nfound++; host=ja; } }
+        if(nfound!=1){ printf("ERROR in MM::Builder::setupPNMetadata(): dummy atom %i has %i bonds (exactly one required) => Exit()\n", ia, nfound); exit(0); }
+        if(host<0 || host>=ff.idum0){ printf("ERROR in MM::Builder::setupPNMetadata(): dummy atom %i has invalid host %i (idum0=%i) => Exit()\n", ia, host, ff.idum0); exit(0); }
+        ff.epairHost[id]=host;
+    }
+
+    for(int ia=0; ia<ff.natoms; ia++){
+        Quat4d rec;
+        if(!loadSRTypeRecord(ff.atypes[ia],rec)){
+            printf("ERROR in MM::Builder::setupPNMetadata(): missing SR type record for atom %i type %i (%s) => Exit()\n", ia, ff.atypes[ia], params->atypes[ff.atypes[ia]].name); exit(0);
+        }
+        bool bd=isEpairType(ff.atypes[ia]);
+        if( bd && (rec.z!=0.0 || rec.w!=0.0) ){ printf("ERROR in MM::Builder::setupPNMetadata(): dummy SR record for type %s has nonzero realWeight/w (%g,%g) => Exit()\n", params->atypes[ff.atypes[ia]].name, rec.z, rec.w); exit(0); }
+        if(!bd && (rec.x!=0.0 || rec.y!=0.0 || rec.w!=0.0) ){ printf("ERROR in MM::Builder::setupPNMetadata(): real SR record for type %s has nonzero amplitudes/w (%g,%g,%g) => Exit()\n", params->atypes[ff.atypes[ia]].name, rec.x, rec.y, rec.w); exit(0); }
+        ff.srParams[ia]=rec;
+    }
+
+    makeSecondNeighsPN(ff); // rebuild exclusions from final permuted reciprocal rows; rows are 16-wide sorted unique ids padded -1
+    printf("MM::Builder::setupPNMetadata() natoms=%i nnode=%i idum0=%i ndum=%i nBuilderAtoms=%i\n", ff.natoms, ff.nnode, ff.idum0, ff.ndum, nBuilderAtoms );
+}
+
 void toMMFFsp3_loc( MMFFsp3_loc& ff, bool bRealloc=true, bool bEPairs=true, bool bUFF=false, Vec3i nPBC=Vec3i{-1,-1,-1} ){
 
         //double c0s[3]{-0.33333,-0.5,-1.0}; // cos(angle)   sp1 sp2 sp3
@@ -3643,6 +3803,16 @@ void toMMFFsp3_loc( MMFFsp3_loc& ff, bool bRealloc=true, bool bEPairs=true, bool
         //if(verbosity>0)
         printf(  "MM::Builder::toMMFFsp3_loc() DONE \n"  );
     }
+
+/// Separately named PN export: permute builder atoms before export, then use the unchanged legacy exporter and fill PN metadata.
+/// This construct-in-final-order approach avoids post-export remapping of pipos, back-neighbors, neighCell, REQs and exclusions.
+void toMMFFsp3_loc_PN( MMFFsp3_loc& ff, bool bRealloc=true, bool bEPairs=true, bool bUFF=false, Vec3i nPBC=Vec3i{-1,-1,-1} ){
+    int nBuilderAtoms=atoms.size();
+    sortConfAtomsFirstDummiesTail();
+    toMMFFsp3_loc( ff, bRealloc, bEPairs, bUFF, nPBC );
+    setupPNMetadata( ff, nBuilderAtoms );
+    printf(  "MM::Builder::toMMFFsp3_loc_PN() DONE idum0=%i ndum=%i\n", ff.idum0, ff.ndum );
+}
 
 void assignAnglesMMFFsp3( MMFFsp3_loc& ff, bool bUFF=false ){
     printf( "MM::Builder::assignAnglesMMFFsp3()\n" );

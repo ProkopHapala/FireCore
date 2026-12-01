@@ -84,7 +84,7 @@ void init_buffers(){
             buffers["pipos"]  = (double*)W.ffl.pipos;
             buffers["fpipos"] = (double*)W.ffl.fpipos;
             ibuffers["neighs"] = (int*)W.ffl.neighs;
-            ibuffers["atypes"] = (int*)W.ff.atype;
+            ibuffers["atypes"] = (int*)W.ffl.atypes;
             // MMFF parameter arrays
             buffers["bKs"]    = (double*)W.ffl.bKs;     // [nnode] bond stiffness
             buffers["bLs"]    = (double*)W.ffl.bLs;     // [nnode] bond lengths
@@ -92,6 +92,11 @@ void init_buffers(){
             buffers["angles"] = (double*)W.ffl.angles;  // [nnode*6] (cos θ0/2, sin θ0/2, Kss) when bEachAngle
             buffers["Ksp"]    = (double*)W.ffl.Ksp;     // [nnode] pi-sigma stiffness
             buffers["Kpp"]    = (double*)W.ffl.Kpp;     // [nnode] pi-planarization stiffness
+            buffers["srParams"]=(double*)W.ffl.srParams; // [natoms] PN SR records xyz=(eAmp0,eAmp1,realWeight), w=0
+            ibuffers["epairHost"]=(int*)W.ffl.epairHost;
+            ibuffers["atom2orig"]=(int*)W.ffl.atom2orig;
+            ibuffers["orig2atom"]=(int*)W.ffl.orig2atom;
+            ibuffers["excl"]     =(int*)W.ffl.excl;
         } // else{ // UFF-specific}
     }else{
         W.ff.natoms=W.nbmol.natoms;
@@ -187,6 +192,16 @@ void* init( char* xyz_name, char* surf_name, char* smile_name, bool bMMFF, bool 
     //init_buffers();
     return &W;
 }
+
+// ---- PN topology transport (additive getters; valid after init/init_buffers and invalidated by rebuild)
+void    setPNLayout( bool b ){ W.bPNLayout=b; printf("MMFF_lib::setPNLayout(%i)\n", (int)b); }
+int     getPN_idum0(){ return W.ffl.idum0; }
+int     getPN_ndum(){ return W.ffl.ndum; }
+int*    getPN_epairHost(){ return W.ffl.epairHost; }
+double* getPN_srParams(){ return (double*)W.ffl.srParams; }
+int*    getPN_atom2orig(){ return W.ffl.atom2orig; }
+int*    getPN_orig2atom(){ return W.ffl.orig2atom; }
+int*    getPN_excl(){ return W.ffl.excl; }
 
 void makeGridFF( const char* name, int* ffshape, int mode, double z0, double* cel0, bool bSymmetrize, bool bAutoNPBC, bool bFit, bool bRefine ){
     bool bCheckEval=false;

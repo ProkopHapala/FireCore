@@ -1,0 +1,168 @@
+// relax_nonbond_pn.cl — corrected nonbonded ex2 traversal for the PN baseline and real-only pass.
+// Legacy comparator provenance: cpp/common_resources/cl/relax_multi.cl::getNonBond_ex2 and getLJQH.
+// D5 real-real law provenance: doc/Tasks/HbondEpair/task_master.md contract v4, section C2.
+
+typedef struct __attribute__ ((packed)){
+    float4 a;
+    float4 b;
+    float4 c;
+} cl_Mat3;
+
+#define EXCL_MAX 16
+#define PN_TILE_WIDTH 32
+#define COULOMB_CONST 14.3996448915f       // [ eV*Ang/e^2 ]
+#define float4Zero  (float4){0.f,0.f,0.f,0.f}
+#define float3Zero  (float3){0.f,0.f,0.f}
+
+// Legacy device pair law copied from relax_multi.cl::getLJQH; REQ.x is additive radius, REQ.yz are multiplicative epsilon-root and charge products. REQ.w is intentionally unused by this legacy kernel.
+inline float4 getLJQH_legacy_pn( float3 dp, float4 REQ, float4 GFFParams ){
+    const float R2damp = GFFParams.x*GFFParams.x;
+    float   r2    = dot(dp,dp);
+    float   ir2_  = 1.f/(  r2 +  R2damp);
+    float   Ec    =  COULOMB_CONST*REQ.z*sqrt( ir2_ );
+    float  ir2 = 1.f/r2;
+    float  u2  = REQ.x*REQ.x*ir2;
+    float  u6  = u2*u2*u2;
+    float vdW  = u6*REQ.y;
+    float E    =       (u6-2.f)*vdW     + Ec;
+    float fr   = -12.f*(u6-1.f)*vdW*ir2 - Ec*ir2_;
+    return  (float4){ dp*fr, E };
+}
+
+// D5 Morse plus damped-Coulomb pair law. REQ.x=Ri+Rj, REQ.y=sqrt(eps_i)*sqrt(eps_j), REQ.z=Qi*Qj; GFFParams.x=Rdamp, GFFParams.y=alpha.
+inline float4 getRealRealD5_pn( float3 dp, float4 REQ, float4 GFFParams ){
+    const float r2     = dot(dp,dp);
+    const float r      = sqrt(r2);
+    const float Rdamp2 = GFFParams.x*GFFParams.x;
+    const float alpha  = GFFParams.y;
+    const float u      = exp( -alpha*(r-REQ.x) );
+    const float ir2d   = 1.f/(r2+Rdamp2);
+    const float Ec     = COULOMB_CONST*REQ.z*sqrt(ir2d);
+    const float EMorse = REQ.y*(u*u-2.f*u);
+    const float fr     = -2.f*alpha*REQ.y*u*(u-1.f)/r - Ec*ir2d;
+    return (float4){ dp*fr, EMorse+Ec };
+}
+
+// Shared corrected tiled traversal. All lanes, including padded and inactive destination lanes, execute every tile iteration and both barriers.
+// The launch contract is local x=32, y=1; global x is rounded up to 32 and global y is the system count. jlimit is uniform within each workgroup.
+// Exclusion rows are sorted by atom id. Entries outside the source range cannot be candidates in a range-limited pass and are skipped before comparison.
+#define PN_EX2_PROLOGUE \
+    const int iG = get_global_id  (0); \
+    const int iS = get_global_id  (1); \
+    const int iL = get_local_id   (0); \
+    const int nL = get_local_size (0); \
+    const int natoms = nDOFs.x; \
+    const int nnode  = nDOFs.y; \
+    const int nvec   = natoms+nnode; \
+    const int i0a = iS*natoms; \
+    const int i0v = iS*nvec; \
+    const int iaa = iG+i0a; \
+    const int iav = iG+i0v; \
+    const bool bActiveDest = iG<natoms; \
+    const bool bPBC = (nPBC.x+nPBC.y+nPBC.z)>0; \
+    float4 REQKi = float4Zero; \
+    float3 posi  = float3Zero; \
+    int iex     = 0; \
+    int iex_end = 0; \
+    if(bActiveDest){ \
+        REQKi   = REQs[iaa]; \
+        posi    = apos[iav].xyz; \
+        iex     = iaa*EXCL_MAX; \
+        iex_end = iex+EXCL_MAX-1; \
+    } \
+    const cl_Mat3 lvec = lvecs[iS]; \
+    const float3 shift0  = lvec.a.xyz*-nPBC.x + lvec.b.xyz*-nPBC.y + lvec.c.xyz*-nPBC.z; \
+    const float3 shift_a = lvec.b.xyz + lvec.a.xyz*(nPBC.x*-2.f-1.f); \
+    const float3 shift_b = lvec.c.xyz + lvec.b.xyz*(nPBC.y*-2.f-1.f); \
+    float4 fe = float4Zero
+
+#define PN_EX2_TILE_TRAVERSE(jlimit, bEvaluate, PAIR_EVAL, energyScale) \
+    for(int j0=0; j0<(jlimit); j0+=nL){ \
+        const int i=j0+iL; \
+        if(i<(jlimit)){ \
+            LATOMS[iL] = apos[i+i0v]; \
+            LCLJS [iL] = REQs[i+i0a]; \
+        } \
+        barrier(CLK_LOCAL_MEM_FENCE); \
+        for(int jl=0; jl<nL; jl++){ \
+            const int ja=j0+jl; \
+            if((bEvaluate) && (ja!=iG) && (ja<(jlimit))){ \
+                const float4 aj = LATOMS[jl]; \
+                float4 REQK     = LCLJS [jl]; \
+                float3 dp       = aj.xyz-posi; \
+                REQK.x  += REQKi.x; \
+                REQK.yz *= REQKi.yz; \
+                int jex = excl[iex]; \
+                while(jex!=-1){ \
+                    const int jax = jex&0xFFFFFF; \
+                    if((jax<ja) || (jax>=(jlimit))){ \
+                        if(iex<iex_end){ iex++; jex=excl[iex]; }else{ break; } \
+                    }else{ break; } \
+                } \
+                if(bPBC){ \
+                    int ipbc=0; \
+                    dp += shift0; \
+                    for(int iy=0; iy<3; iy++){ \
+                        for(int ix=0; ix<3; ix++){ \
+                            const int jac = (ipbc<<24)|ja; \
+                            if(jex!=jac){ \
+                                float4 fij = PAIR_EVAL( dp, REQK, GFFParams ); \
+                                fij.w *= energyScale; \
+                                fe += fij; \
+                            } \
+                            ipbc++; \
+                            dp += lvec.a.xyz; \
+                        } \
+                        dp += shift_a; \
+                    } \
+                }else{ \
+                    if(jex!=ja){ \
+                        float4 fij = PAIR_EVAL( dp, REQK, GFFParams ); \
+                        fij.w *= energyScale; \
+                        fe += fij; \
+                    } \
+                } \
+            } \
+        } \
+        barrier(CLK_LOCAL_MEM_FENCE); \
+    }
+
+// Corrected legacy comparator: same ABI, pair law and unhalved directed-energy convention as relax_multi.cl::getNonBond_ex2, with guarded i-side access and complete tile barriers.
+__kernel void getNonBondSafe_ex2(
+    const int4        nDOFs,        // 1 // (natoms,nnode) dimensions of the system
+    __global float4*  apos,         // 2 // positions of atoms and pi-orbitals, vector stride nvec
+    __global float4*  aforce,       // 3 // output force xyz and directed energy w, vector stride nvec
+    __global float4*  REQs,         // 4 // non-bonded parameters, atom stride natoms
+    __global int*     excl,         // 5 // packed sorted exclusion rows, 16 atom stride
+    __global cl_Mat3* lvecs,        // 6 // lattice vectors for each system
+    const int4        nPBC,         // 7 // number of PBC images in each direction
+    const float4      GFFParams     // 8 // x is Coulomb damping radius in the legacy comparator
+){
+    __local float4 LATOMS[PN_TILE_WIDTH];
+    __local float4 LCLJS [PN_TILE_WIDTH];
+    PN_EX2_PROLOGUE;
+    PN_EX2_TILE_TRAVERSE(natoms, bActiveDest, getLJQH_legacy_pn, 1.0f);
+    if(bActiveDest){ aforce[iav] = fe; }
+}
+
+// PN real-only initialization pass: real destinations gather real sources using D5 and half-share directed pair energy; all dummy destinations are overwritten with exact zero.
+__kernel void getNonBondReal_ex2(
+    const int4        nDOFs,        // 1 // (natoms,nnode) dimensions of the system
+    __global float4*  apos,         // 2 // positions of atoms and pi-orbitals, vector stride nvec
+    __global float4*  aforce,       // 3 // output force xyz and half-share pair energy w, vector stride nvec
+    __global float4*  REQs,         // 4 // non-bonded parameters, atom stride natoms
+    __global int*     excl,         // 5 // packed sorted exclusion rows, 16 atom stride
+    __global cl_Mat3* lvecs,        // 6 // lattice vectors for each system
+    const int4        nPBC,         // 7 // number of PBC images in each direction
+    const float4      GFFParams,    // 8 // x=Rdamp, y=alpha, z=w=0 for PN D5
+    const int         idum0         // 9 // first dummy atom index; real range is [0,idum0)
+){
+    __local float4 LATOMS[PN_TILE_WIDTH];
+    __local float4 LCLJS [PN_TILE_WIDTH];
+    PN_EX2_PROLOGUE;
+    PN_EX2_TILE_TRAVERSE(idum0, (bActiveDest && (iG<idum0)), getRealRealD5_pn, 0.5f);
+    if(bActiveDest){
+        if(iG<idum0){ aforce[iav] = fe; }
+        else        { aforce[iav] = float4Zero; }
+    }
+}

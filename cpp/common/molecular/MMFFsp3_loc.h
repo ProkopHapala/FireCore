@@ -116,6 +116,14 @@ class MMFFsp3_loc : public NBFF { public:
     Quat4i*  tors2atom  __attribute__((aligned(64))) =0; // [ntors]  torsion atoms
     Quat4d*  torsParams __attribute__((aligned(64))) =0; // [ntors]  torsion parameters
 
+    // PN epair topology metadata (additive; identity/empty in legacy mode)
+    int     idum0=0;       // first dummy atom index; dummies occupy [idum0,natoms)
+    int     ndum=0;        // number of dummy atoms
+    int*    epairHost=0;   // [ndum] host atom for each dummy (allocated with natoms capacity)
+    int*    atom2orig=0;   // [natoms] exported atom -> original builder insertion id, -1 for exporter-generated synthetic sites
+    int*    orig2atom=0;   // [natoms] original builder insertion id -> exported atom, -1 when not present
+    Quat4d* srParams __attribute__((aligned(64))) =0; // [natoms] PN SR records xyz=(eAmp0,eAmp1,realWeight), w=0
+
     Quat4d* constr  __attribute__((aligned(64))) = 0; // [natom]  constraints
     Quat4d* constrK __attribute__((aligned(64))) = 0; // [natom]  constraints
     //Vec3d * vapos  __attribute__((aligned(64))) = 0; // [natom]  velocities of atoms
@@ -135,6 +143,7 @@ class MMFFsp3_loc : public NBFF { public:
 void realloc( int nnode_, int ncap_, int ntors_=0 ){
     nnode=nnode_; ncap=ncap_; ntors=ntors_;
     natoms= nnode + ncap; 
+    idum0=natoms; ndum=0;  // legacy/default: no PN dummy tail
     nvecs = natoms+nnode;  // each atom as also pi-orientiation (like up-vector)
     nDOFs = nvecs*3;
     //printf( "MMFFsp3::realloc() natom(%i,nnode=%i,ncap=%i), npi=%i, nbond=%i \n", natoms, nnode, ncap, npi, nbonds );
@@ -168,6 +177,12 @@ void realloc( int nnode_, int ncap_, int ntors_=0 ){
     _realloc0( tors2atom,  ntors, Quat4iZero );
     _realloc0( torsParams, ntors, Quat4dNAN  ); 
 
+    // PN metadata buffers are owned with the MMFF data and rebuilt on every realloc/export.
+    _realloc0( epairHost, natoms, -1 );
+    _realloc0( atom2orig, natoms, -1 );
+    _realloc0( orig2atom, natoms, -1 );
+    _realloc0( srParams , natoms, Quat4dZero );
+
     _realloc0( constr    , natoms, Quat4dOnes*-1. );
     _realloc0( constrK   , natoms, Quat4dOnes*-1. );
 }
@@ -175,6 +190,8 @@ void realloc( int nnode_, int ncap_, int ntors_=0 ){
 // clone from another MMFFsp3_loc
 void clone( MMFFsp3_loc& from, bool bRealloc, bool bREQsDeep=true ){
     realloc( from.nnode, from.ncap  );
+    idum0  =from.idum0;
+    ndum   =from.ndum;
     lvec   =from.lvec;
     invLvec=from.invLvec;
     for(int i=0; i<nDOFs; i++){
@@ -186,6 +203,10 @@ void clone( MMFFsp3_loc& from, bool bRealloc, bool bREQsDeep=true ){
         neighs   [i]=from.neighs   [i];
         neighCell[i]=from.neighCell[i];
         bkneighs [i]=from.bkneighs [i];
+        epairHost[i]=from.epairHost[i];
+        atom2orig[i]=from.atom2orig[i];
+        orig2atom[i]=from.orig2atom[i];
+        srParams [i]=from.srParams [i];
         constr   [i]=from.constr   [i];
     }
     for(int i=0; i<nnode; i++){
@@ -198,6 +219,10 @@ void clone( MMFFsp3_loc& from, bool bRealloc, bool bREQsDeep=true ){
     if(from.REQs){
         if(bREQsDeep){ _realloc(REQs, natoms ); bOwnREQs=true;  for(int i=0; i<natoms; i++){  REQs[i]=from.REQs[i]; } }
         else         {          REQs=from.REQs;     bOwnREQs=false;                                                       }
+    }
+    if(from.excl){ // deep copy exclusion rows (allocated by makeSecondNeighs*/makeSecondNeighsPN, not by realloc); without this clones evaluate nonbonded with wrong/missing exclusions
+        _realloc(excl, natoms*EXCL_MAX);
+        for(int i=0; i<natoms*EXCL_MAX; i++){ excl[i]=from.excl[i]; }
     }
 }
 
@@ -230,6 +255,11 @@ void dealloc(){ // owner of DOFs/fDOFs; REQs/PLQs/shifts freed only if bOwn* (of
 
     _dealloc(tors2atom  );
     _dealloc(torsParams );
+    _dealloc(epairHost);
+    _dealloc(atom2orig);
+    _dealloc(orig2atom);
+    _dealloc(srParams );
+    idum0=0; ndum=0;
     if(bOwnREQs){ _dealloc(REQs); }else{ REQs=0; }
     if(bOwnPLQs){ _dealloc(PLQs); }else{ PLQs=0; }
     if(bOwnPLQd){ _dealloc(PLQd); }else{ PLQd=0; }
