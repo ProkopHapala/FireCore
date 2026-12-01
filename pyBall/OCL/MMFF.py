@@ -789,7 +789,7 @@ class MMFF:
         # hosts with epairs no longer satisfy the one-bond eligibility test).
         sg_jobs = []
         if bSigmaHoles:
-            ityp_sh = type_names.index('E_h') if 'E_h' in type_names else type_names.index('E')
+            # ityp_sh = type_names.index('E_h') if 'E_h' in type_names else type_names.index('E')   # OLD: generic sigma-hole type
             for ia in range(nnode):
                 ng = [int(x) for x in neighs0[ia] if int(x) >= 0]
                 if len(ng) != 1: continue
@@ -802,7 +802,9 @@ class MMFF:
                 h = apos0[ia,:3].astype(np.float64) - apos0[ja,:3].astype(np.float64)
                 n = np.linalg.norm(h)
                 if n <= 0.0: raise ValueError(f"PN sigma-hole geometry: zero bond vector {ia}->{ja}")
-                sg_jobs.append((ia, h/n, ityp_sh))
+                # typed sigma hole: the host type's own epair type (Paolo's H7 -> E_H7, carries the
+                # sigma-hole SR radius/amplitude). Guard above guarantees ePairType >= 1.
+                sg_jobs.append((ia, h/n, int(at.ePairType)))
 
         jobs = ep_jobs + sg_jobs
         ndum = len(jobs)

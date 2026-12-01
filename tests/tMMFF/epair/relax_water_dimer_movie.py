@@ -81,6 +81,8 @@ def main(nsteps=400, frame_every=5, mode='split'):
 
     mm = MMFF_pyocl(bTorsion=False, verbosity=0)
     mm.nPBC = (0, 0, 0)
+    mm.capping_atoms = set()   # S3: hydrogens are nodes => sigma holes inserted on their tips (Paolo's full topology).
+                             # Probe-verified: nnode=6, ndum=8, epairHost=[0,0,3,3,1,2,4,5] — lone pairs on O + sigma holes on all H.
     mm.toMMFFsp3_loc_PN(mol=mol, atom_types=paolo_at)
     mm.make_back_neighs(b_cap_neighs=False)
     mm.dt = 0.1; mm.damp = 0.9   # measured: converges to O-O=2.78 A in ~100 steps without flying apart

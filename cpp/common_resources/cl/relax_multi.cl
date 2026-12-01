@@ -555,8 +555,12 @@ __kernel void getMMFFf4(
                 const int jnga = jng+i0a;
                 const float4 hj = hs[j];
 
-                E += evalAngleCosHalf( hi, hj, par.xy, par.z, &f1, &f2 );    // evaluate angular force and energy using cos(angle/2) formulation
-                fa    -= f1+f2;
+                if( par.z != 0.0f ){   // zero angular stiffness => angular term is identically zero; skip also avoids the exactly-180deg singularity (sigma-hole dummy collinear with bond => cso.x=0 => 0/0 NaN in evalAngleCosHalf)
+                    E += evalAngleCosHalf( hi, hj, par.xy, par.z, &f1, &f2 );    // evaluate angular force and energy using cos(angle/2) formulation
+                    fa    -= f1+f2;
+                } else {
+                    f1 = float3Zero; f2 = float3Zero;   // vdW subtraction below accumulates into f1,f2 — must start from zero
+                }
 
                 if(bSubtractVdW)
                 { // Remove non-bonded interactions from atoms that are bonded to common neighbor
