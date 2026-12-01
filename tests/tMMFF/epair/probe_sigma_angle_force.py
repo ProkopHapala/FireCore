@@ -50,43 +50,68 @@ def evaluate(apos):
     mm.apos[:] = apos
     md.pack_system(0, mm)
     md.run_cleanForceMMFFf4()
-    md.run_getMMFFf4()   # bonded only - no nonbondPN, isolate the angular/bonded forces
-    if md.kernel_args_updateAtomsMMFFf4 is not None: md.run_updateAtomsMMFFf4()   # recoil forces are gathered onto atoms inside the update kernel (and written back to aforce)
+    md.prg.getMMFFf4PN(md.queue, md.sz_node, md.sz_loc, *md.kernel_args_getMMFFf4PN)
+    md.prg.finishForcesPN(md.queue, (nvecs, 1), None, *md.kernel_args_finishForcesPN)
     buf = np.empty((nvecs, 4), dtype=np.float32)
     cl.enqueue_copy(md.queue, buf, md.buffer_dict['aforce']); md.queue.finish()
-    return buf.copy()
+    if not np.isfinite(buf).all():
+        raise FloatingPointError("Nonfinite bonded energy or force in the PN angle probe")
+    return buf
 
 apos0 = mm.apos.copy()
 # bond axis H->O and current sigma direction
 pO = apos0[0, :3].astype(np.float64); pH = apos0[host, :3].astype(np.float64); pS = apos0[idum_sig, :3].astype(np.float64)
 axis = (pS - pH); axis /= np.linalg.norm(axis)
 bond = (pO - pH); bond /= np.linalg.norm(bond)
-print(f"initial angle sigma-H-O: {np.degrees(np.arccos(np.dot(axis, bond))):.2f} deg (expect 180)", flush=True)
+print(f"initial angle sigma-H-O: {np.degrees(np.arccos(np.clip(np.dot(axis, bond), -1, 1))):.2f} deg (expect 180)", flush=True)
 
-# force at exact construction (should be ~0 angular)
-f0 = evaluate(apos0)
-print(f"force on sigma at 180deg construction: |F|={np.linalg.norm(f0[idum_sig,:3]):.5f} (bonded only)", flush=True)
+axis = -bond  # use the actual relaxed-axis direction for the fixture
+perp = np.cross(axis, [1.0, 0.0, 0.0])
+if np.linalg.norm(perp) < 0.1: perp = np.cross(axis, [0.0, 1.0, 0.0])
+perp /= np.linalg.norm(perp)
 
-# rotate sigma direction by delta degrees around an arbitrary perpendicular axis
-for delta in (5.0, 20.0):
-    perp = np.cross(axis, [1.0, 0.0, 0.0])
-    if np.linalg.norm(perp) < 0.1: perp = np.cross(axis, [0.0, 1.0, 0.0])
-    perp /= np.linalg.norm(perp)
-    th = np.radians(delta)
-    rot = axis * np.cos(th) + perp * np.sin(th)
-    apos1 = apos0.copy()
-    apos1[idum_sig, :3] = (pH + rot * 1.2).astype(np.float32)
-    # verify the angle
-    newaxis = (apos1[idum_sig, :3].astype(np.float64) - pH); newaxis /= np.linalg.norm(newaxis)
-    ang = np.degrees(np.arccos(np.dot(newaxis, bond)))
-    f1 = evaluate(apos1)
-    Fsig = f1[idum_sig, :3].astype(np.float64)
-    # tangential direction (in the rotation plane, pointing back toward the bond axis)
-    tang_back = -(perp)   # restoring direction: opposite to the displacement
-    Ftang = np.dot(Fsig, tang_back)
-    # numpy prediction: E = k(1-cos(d/2)), torque dE/dd = k/2 sin(d/2) — force at lever 1.2: F = torque/lever
-    k = 24.0
-    torque = k / 2 * np.sin(th / 2)
-    Fpred = torque / 1.2
-    print(f"delta={delta:5.1f}deg (measured ang {ang:.1f}): |F|={np.linalg.norm(Fsig):.4f} F_tangential_back={Ftang:+.4f}  numpy-pred={Fpred:+.4f} eV/A", flush=True)
-print("DONE", flush=True)
+def at_angle(delta):
+    apos = apos0.copy()
+    apos[idum_sig, :3] = pH + 1.2 * (axis * np.cos(delta) + perp * np.sin(delta))
+    return evaluate(apos)
+
+baseline = at_angle(0.0)
+np.testing.assert_allclose(baseline[idum_sig, :3], 0.0, atol=2e-5)
+for deg in (0.01, 5.0, 20.0):
+    delta = np.radians(deg)
+    forces = at_angle(delta)
+    tangent = -axis * np.sin(delta) + perp * np.cos(delta)
+    torque = -1.2 * float(forces[idum_sig, :3] @ tangent)
+    expected = 12.0 * np.sin(delta / 2.0)
+    np.testing.assert_allclose(torque, expected, rtol=2e-3, atol=1e-5)
+    h = 2e-4
+    fd = (at_angle(delta + h)[:, 3].sum(dtype=np.float64) - at_angle(delta - h)[:, 3].sum(dtype=np.float64)) / (2 * h)
+    np.testing.assert_allclose(fd, torque, rtol=2e-3, atol=4e-4)
+    print(f"delta={deg:5.2f} deg: analytic torque={torque:.7f} FD={fd:.7f} eV/rad", flush=True)
+print("PN SIGMA ANGLE PASS", flush=True)
+
+unrestrained = evaluate(apos0)
+constr = np.zeros((natoms, 4), dtype=np.float32)
+constrK = np.zeros_like(constr)
+constr[host] = [*(apos0[host, :3] + [0.2, 0.0, -0.1]), 1.0]
+constrK[host, :3] = [2.0, 0.0, 3.0]
+box = np.zeros((3, 4), dtype=np.float32)
+box[0, 2] = apos0[:natoms, 2].min() - 1.0
+box[1, 2] = apos0[host, 2] - 0.25
+box[2, 2] = 4.0
+md.toGPU('constr', constr)
+md.toGPU('constrK', constrK)
+md.toGPU('bboxes', box)
+restrained = evaluate(apos0)
+disp = constr[host, :3] - apos0[host, :3]
+delta = np.zeros((natoms, 4), dtype=np.float32)
+delta[host, :3] = constrK[host, :3] * disp
+delta[host, 3] = 0.5 * (disp @ delta[host, :3])
+z = apos0[:natoms, 2]
+dz = np.clip(z, box[0, 2], box[1, 2]) - z
+delta[:, 2] += box[2, 2] * dz
+delta[:, 3] += 0.5 * box[2, 2] * dz**2
+np.testing.assert_allclose(restrained[:natoms] - unrestrained[:natoms], delta, atol=2e-6)
+radial = np.sum(restrained[natoms:, :3] * apos0[natoms:, :3], axis=1)
+np.testing.assert_allclose(radial, 0.0, atol=2e-6)
+print("PN RESTRAINT, WALL AND PI PROJECTION PASS", flush=True)

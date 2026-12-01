@@ -9,16 +9,34 @@ status: design-pending-user-review
 
 # Production QC response plan — remediation of review blockers
 
-**STATUS 2026-12-02 (commits `bb4ccc9c`..`6e52620f`): R0/R1/R2(py)/R4(py) DONE — the python-only
-release gate is essentially unlocked.** R0: record corrected + predeclared scan gates with negative
-tests. R1: `run_step_PN`/`run_MD_PN` canonical dispatch, legacy steppers reject PN state (3/3
-verified), regression exact. R2 python-side: raw pre-clamp force store, bonded energy export
-(+π double-add fix), `gatherRecoilMMFFf4` + `evaluate_forces_PN`, FD consistency ratios
-0.9977–1.0016, driver convergence gate FTOL=0.01 eV/Å with negative test. R4 python-side: pack
-preflight + loader validation, all ten monomers pass. OPEN: R2.3/R3 (C++ host), pi-system energy
-oracle validation (fix correct by inspection, water exercises no π terms), R5/R6/R7. Note: the
-total objective now includes intramolecular angular strain (~+0.28 eV constant offset in water) —
-binding energies are difference quantities and unaffected.
+**Status after the R2 follow-up: the isolated water fixture passed on the GTX 1650.**
+The first R0/R1/R2/R4 changes added scan gates, explicit PN dispatch, bonded energy export,
+and stricter input checks. Review found that the earlier PN mover passed the batch length
+as an inter-system neighbor count, and that the convergence gate omitted π forces even
+though water has active π–σ terms. The dedicated PN finalizer now shares recoil, restraints,
+wall energy and π projection between evaluation and the damped move. The movie tests atom
+and π residuals on the saved coordinates. The angle/force probe and fused and split
+SR3 water relaxations passed on device. Multi-species qualification, C++ FIRE and
+fitted-model alignment, production contact handling, PBC, and the performance campaign
+remain open. See the [validation report](../../DevNotes/Hbond_epair_validation_report.md)
+for how to interpret the earlier water energies and trajectory.
+
+**Post-review open items surfaced 2026-12-03 (none resolved):**
+- **12 meV minimization gap** — tighter CPU minimization reached +0.07258 eV vs the 400-step
+  endpoint +0.0843 eV, at Fmax=0.003 eV/Å. Too large for harmonic modes at that residual;
+  either very soft intermolecular orientational modes or a residual force/energy inconsistency
+  the single-geometry FD test cannot exclude. Resolution path: mode/Hessian analysis or a
+  stiff-minimizer comparison on the GPU objective. Until resolved, treat relaxation endpoints
+  as approximate minima.
+- **Torsions unevaluated GPU-wide** — `relax_multi.cl` contains no torsion evaluation at all
+  (only UFF.cl has one); the python side builds torsion topology but no kernel consumes it.
+  `_pn_preflight_step` correctly rejects `ntors>0`, but this blocks torsional species
+  (HCONH2, C4H3NO2, ...) in the generalization matrix. Open question for Paolo: does the fit
+  include torsion penalties? Prerequisite audit item for the generalization plan.
+- **Legacy non-PN path still carries the `nDOFs.w` landmine** — host packs `perBatch`, kernel
+  reads `nMaxSysNeighs`; benign only because zeroed memory yields zero-stiffness self-coupling.
+  The PN path is fixed by `finishForcesPN` dropping the machinery; legacy `updateAtomsMMFFf4`
+  is still exposed. Either fix the host packing or gate the coupling loop on a real count.
 
 Responds to [../../DevNotes/Hbond_epair_production_QC.md](../../DevNotes/Hbond_epair_production_QC.md).
 The review checked source, host inputs, archived output, and offline compilation. Device

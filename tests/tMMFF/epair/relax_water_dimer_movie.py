@@ -129,10 +129,11 @@ def main(nsteps=400, frame_every=5, mode='split'):
         cl.enqueue_copy(md.queue, buf, md.buffer_dict['aforce'])
         cl.enqueue_copy(md.queue, posbuf, md.buffer_dict['apos'])
         md.queue.finish()
-        # energy/forces meaningful on atom rows only; Fmax = max per-atom force-vector NORM (not Cartesian component) — R2.4 declared units eV/A
-        E = float(buf[:natoms, 3].astype(np.float64).sum())
-        Fn = float(np.linalg.norm(buf[:natoms, :3].astype(np.float64), axis=1).max())
-        return E, Fn, posbuf[:natoms, :3].copy()
+        if not np.isfinite(buf).all() or not np.isfinite(posbuf[:, :3]).all():
+            raise FloatingPointError("PN evaluation returned nonfinite positions, forces or energies")
+        norms = np.linalg.norm(buf[:, :3].astype(np.float64), axis=1)
+        E = float(buf[:, 3].sum(dtype=np.float64))
+        return E, float(norms[:natoms].max()), float(norms[natoms:].max(initial=0.0)), posbuf[:natoms, :3].copy()
 
     movie_path = os.path.join(out_dir, f"water_dimer_relax_{mode}.xyz")
     log_path = os.path.join(out_dir, f"water_dimer_relax_{mode}.log")
@@ -141,20 +142,19 @@ def main(nsteps=400, frame_every=5, mode='split'):
     # initial nonbonded oracle check print (informational)
     with open(movie_path, 'w') as fmovie, open(log_path, 'w') as flog:
         nframes = 0
-        # warm up / initial evaluation
-        md.run_cleanForceMMFFf4()
-        md.run_nonbondPN()
-        E0, Fmax0, p0 = readback()
-        print(f"initial: Etotal(post-move approximate)={E0:.6f} Fmax={Fmax0:.4f}", flush=True)
-        flog.write(f"# step Etotal Fmax O-O_dist H-bond_angle  (in-loop diagnostics are post-move approximate; final verdict uses evaluate_forces_PN on final coordinates)\n")
+        md.evaluate_forces_PN()
+        E0, Fmax0, Fpi0, _ = readback()
+        print(f"initial: Etotal={E0:.6f} Fmax={Fmax0:.4f} Fpi_max={Fpi0:.4f}", flush=True)
+        flog.write("# step Etotal Fmax O-O_dist H-bond_angle (evaluated on saved coordinates)\n")
 
         def oxy_indices():
             return [i for i, s in enumerate(species) if s == 'O']
 
         for istep in range(nsteps):
-            md.run_step_PN()   # canonical production entry point (R1): clean -> nonbondPN -> bonded(+=) -> update(gather+move)
+            md.run_step_PN()
             if istep % frame_every == 0 or istep == nsteps - 1:
-                E, Fmax, pos = readback()
+                md.evaluate_forces_PN()
+                E, Fmax, Fpi, pos = readback()
                 io = oxy_indices()
                 doo = float(np.linalg.norm(pos[io[1]] - pos[io[0]])) if len(io) == 2 else -1.0
                 # H-bond angle: donor O-H vector vs O-O axis, using the H closest to the acceptor
@@ -180,32 +180,29 @@ def main(nsteps=400, frame_every=5, mode='split'):
                     fmovie.write(f"{species[ia]} {pos[ia][0]:.6f} {pos[ia][1]:.6f} {pos[ia][2]:.6f}\n")
                 nframes += 1
                 if istep % (frame_every * 10) == 0:
-                    print(f"  step {istep:4d}/{nsteps}: E={E:9.5f} Fmax={Fmax:8.4f} O-O={doo:.3f} ang={ang:6.1f}", flush=True)
+                    print(f"  step {istep:4d}/{nsteps}: E={E:9.5f} Fmax={Fmax:8.4f} Fpi_max={Fpi:8.4f} O-O={doo:.3f} ang={ang:6.1f}", flush=True)
         print(f"movie written: {nframes} frames -> {movie_path}", flush=True)
 
-    # final geometry analysis — R2.1/R2.4: evaluate the full objective and RAW unclamped forces on the
-    # FINAL coordinates (evaluate_forces_PN performs no move, no clamp, no constraint additions), so the
-    # convergence residual is physically meaningful. Declared norm: max per-atom force-vector norm [eV/A].
-    FTOL = 0.01   # predeclared convergence gate [eV/A] — validated relaxed state reaches ~0.003-0.005
+    FTOL = 0.01   # largest atom/dummy force norm in eV/Å
+    PITOL = 0.01  # largest projected pi force norm in eV/rad
     md.evaluate_forces_PN()
-    E, Fmax, pos = readback()
+    E, Fmax, Fpi, pos = readback()
     io = [i for i, s in enumerate(species) if s == 'O']
     doo = float(np.linalg.norm(pos[io[1]] - pos[io[0]]))
-    print(f"FINAL: Etotal={E:.6f} eV (nonbonded+bonded objective)  Fmax_raw={Fmax:.5f} eV/A  O-O distance={doo:.4f} A", flush=True)
+    print(f"FINAL: Etotal={E:.6f} eV  Fmax_raw={Fmax:.5f} eV/A  Fpi_max={Fpi:.5f} eV/rad  O-O distance={doo:.4f} A", flush=True)
     # dummy positions relative to oxygens: report dummy-host distances (spring stretch)
     for ia in range(idum0, natoms):
         h = int(mm.epairHost[ia - idum0])
         dh = float(np.linalg.norm(pos[ia] - pos[h]))
         print(f"  dummy {ia} (host {h}): host distance {dh:.4f} A", flush=True)
     fails = []
-    if not np.isfinite(E):    fails.append("total energy is NaN/inf")
-    if not np.isfinite(Fmax): fails.append("forces are NaN/inf")
     if Fmax > FTOL:           fails.append(f"not converged: Fmax {Fmax:.5f} eV/A exceeds predeclared threshold {FTOL} eV/A (run longer or check physics)")
+    if Fpi > PITOL:           fails.append(f"not converged: projected pi force {Fpi:.5f} eV/rad exceeds threshold {PITOL} eV/rad")
     if fails:
         print(f"RELAX_MOVIE FAIL ({len(fails)}):", flush=True)
         for f_ in fails: print(f"  - {f_}", flush=True)
         return 1
-    print(f"RELAX_MOVIE PASS (converged: Fmax {Fmax:.5f} <= {FTOL} eV/A)", flush=True)
+    print(f"RELAX_MOVIE PASS (Fmax {Fmax:.5f} <= {FTOL} eV/A, Fpi_max {Fpi:.5f} <= {PITOL} eV/rad)", flush=True)
     return 0
 
 

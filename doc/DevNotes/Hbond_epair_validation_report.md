@@ -24,7 +24,7 @@ review by an agent with no prior context on the campaign.
 | rigid scan z00 minimum (production GPU) | −0.1914 eV @ x0=2.00 Å | wb97m −0.1927 eV @ 2.00 Å |
 | **port residual: production vs Paolo's fitref** | **RMS 0.0077 meV, max 0.0147 meV over x0<5 Å** | recomputed 2026-12-02 from the archived curves, aligned at the identical x0=20 Å point — see note below |
 | model error: fitref vs wb97m (same window) | RMS 34.8 meV, max 134.2 meV | fit quality, NOT implementation — concentrated at short range/tail, shared identically by both evaluators |
-| relaxation | E=−0.1946 eV, O–O 3.003 Å, Fmax 0.003 | experiment −0.22 eV, 2.98 Å |
+| historical water relaxation | nonbonded energy −0.1946 eV, O–O 3.003 Å | The reported energy omitted bonded terms and monomer references. See the R2 follow-up below. |
 | sigma-hole geometry after relaxation | e–H–O = 179.8–180.0° | (fit assumes exactly linear) |
 | lone-pair geometry | X–O–X = 109.5–109.8°, X–O–H = 109.7–109.9° | tetrahedral |
 
@@ -141,7 +141,7 @@ convention (ssK=24 for Kss=6). FD-verified exact at 150–179°.
 - Recoil force in `fneigh` on a 20°-displaced sigma hole: measured |F|=1.7365 eV/Å —
   exactly the numpy FD prediction; exactly zero at 180° construction.
   Probe: `tests/tMMFF/epair/probe_sigma_angle_force.py`.
-- Relaxed water dimer: sigma angles 179.8–180.0°, binding −0.1946 eV.
+- Relaxed water dimer: sigma angles 179.8–180.0°, reported nonbonded energy −0.1946 eV.
   The binding is slightly *shallower* than the pre-restraint −0.198 eV — physically correct:
   holes can no longer swing to over-optimize attraction beyond the fitted geometry, so production
   dynamics now matches the fitting constraint.
@@ -290,6 +290,31 @@ Key input files: `tests/tMMFF/epair/Paolos_Data/mol_xyzs/H2O.xyz` (typed+charged
 angular stiffnesses). Production config: `md.init_PN(sr_model=3, SRcut=4.0, sEpairs=1.0,
 mode='split'|'fused', idum0=..., ndum=..., Rdamp=0.0, alphaMorse=1.6)` — **the defaults are
 now correct; do not silently override them back**.
+
+## R2 follow-up — water relaxation and convergence
+
+The historical −0.1946 eV is the dimer's nonbonded energy. The later +0.084 eV is its
+total at a comparable endpoint. An independent double-precision CPU reconstruction,
+using the builder's parameters and exact half-angle energies, gave +0.08459 eV total
+after 400 damped steps, split into −0.19432 eV nonbonded and +0.27890 eV bonded. It found
+four active π–σ terms. Referencing monomers frozen at the dimer geometry gave −196.40 meV
+of interaction energy. Referencing separately relaxed monomers gave −193.64 meV at
+that endpoint, including +2.76 meV of deformation. The oxygen angle terms vary with geometry.
+
+The archived GPU log has samples only through step 19 and combines pre-move forces
+with post-move positions. The CPU reconstruction exhibited uphill potential-energy
+steps under the damped update. A tighter CPU minimization reached +0.07258 eV, about
+12 meV below the 400-step endpoint. These are CPU checks of the energy interpretation.
+
+The PN path now uses a shared force finalizer for evaluation and movement. It gathers
+recoil, adds harmonic Cartesian restraints and z walls with their energy, and projects
+π forces onto the tangent plane. The move clips only its local force and uses a separate
+velocity-damping parameter. The movie evaluates at each saved geometry and gates the
+final result on separate atom and π residuals. The PN linear-equilibrium angle evaluates
+the analytic antiparallel limit. The sigma-angle, restraint, wall and π projection probe
+passed on the NVIDIA GeForce GTX 1650. Both 400-step SR3 water runs passed, with final
+energies +0.084302 eV (split) and +0.084307 eV (fused). Both reported atom and π residuals
+of 0.00336 eV/Å and 0.00172 eV/rad, respectively, and O–O distance 3.0033 Å.
 
 ## 6. Crosslinks
 

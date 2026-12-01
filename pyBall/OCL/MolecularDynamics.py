@@ -87,6 +87,8 @@ class MolecularDynamics(OpenCLBase):
         self._nb_small_ready  = False
         self._nb_prg_small    = None
         self._nb_bufs         = {}
+        self.pn_config = None
+        self._pn_incompatible_uploads = set()
         self.surface_atoms    = None
         self.surface_REQs     = None
         self.surface_lvec     = None
@@ -106,6 +108,10 @@ class MolecularDynamics(OpenCLBase):
         print(f"MolecularDynamics::realloc() natoms={mmff.natoms}, nvecs={mmff.nvecs}, nnode={mmff.nnode}")
         self.nSystems = nSystems
         self.mmff_list = [mmff] * nSystems  # Assuming all systems use the same MMFF parameters
+        self.pn_config = None
+        self._pn_incompatible_uploads.clear()
+        self.kernel_args_getMMFFf4PN = None
+        self.kernel_args_finishForcesPN = None
         # Recreate command queue to ensure validity after reallocation/resizing
         self.queue = cl.CommandQueue(self.ctx)
         self.allocate_cl_buffers(mmff)
@@ -181,6 +187,14 @@ class MolecularDynamics(OpenCLBase):
     def ensure_queue(self):
         if self.queue is None:
             self.queue = cl.CommandQueue(self.ctx)
+
+    def toGPU(self, buf_name, host_data, byte_offset=0):
+        coupled = buf_name in ('TDrives', 'sysbonds') and np.any(host_data)
+        if coupled and self.pn_config is not None:
+            raise ValueError(f"PN does not support active {buf_name} settings")
+        super().toGPU(buf_name, host_data, byte_offset)
+        if coupled:
+            self._pn_incompatible_uploads.add(buf_name)
 
     def allocate_host_buffers(self):
         self.atoms  = np.zeros((self.nSystems, self.nvecs, 4), dtype=np.float32)
@@ -283,7 +297,7 @@ class MolecularDynamics(OpenCLBase):
         
         # Zero-initialize dynamical state buffers to prevent NaN from uninitialized GPU memory
         zero4 = np.zeros(1, dtype=np.float32)
-        for bname in ('avel', 'cvf', 'aforce', 'aforce_old', 'fneigh', 'constr', 'constrK', 'TDrives'):
+        for bname in ('avel', 'cvf', 'aforce', 'aforce_old', 'fneigh', 'constr', 'constrK', 'TDrives', 'bboxes'):
             buf = self.buffer_dict.get(bname)
             if buf is not None and buf.size > 0:
                 cl.enqueue_fill_buffer(self.queue, buf, zero4, 0, buf.size)
@@ -548,13 +562,14 @@ class MolecularDynamics(OpenCLBase):
             else:
                 warn_skip("updateAtomsMMFFf4_rot", missing)
         #self.kernel_args_updateAtomsMMFFf4_RATTLE = self.generate_kernel_args("updateAtomsMMFFf4_RATTLE")
-        self.kernel_args_gatherRecoilMMFFf4 = None
-        if "gatherRecoilMMFFf4" in self.kernelheaders:
-            ok, missing = can_bind_kernel("gatherRecoilMMFFf4")
+        for kname in ("getMMFFf4PN", "finishForcesPN"):
+            ok, missing = can_bind_kernel(kname)
             if ok:
-                self.kernel_args_gatherRecoilMMFFf4 = self.generate_kernel_args("gatherRecoilMMFFf4")
+                setattr(self, "kernel_args_" + kname, self.generate_kernel_args(kname))
             else:
-                warn_skip("gatherRecoilMMFFf4", missing)
+                setattr(self, "kernel_args_" + kname, None)
+                if kname in self.kernelheaders:
+                    warn_skip(kname, missing)
         self.kernel_args_cleanForceMMFFf4 = None
         ok, missing = can_bind_kernel("cleanForceMMFFf4")
         if ok:
@@ -586,6 +601,7 @@ class MolecularDynamics(OpenCLBase):
             # Common scalar parameters
             'npbc':         np.int32(self.npbc),
             'bSubtractVdW': np.int32(0),
+            'movePN':       np.int32(0),
             'grid_ns':      np.array([0,0,0,0], dtype=np.int32),
             'grid_invStep': np.array([0.0,0.0,0.0,0.0], dtype=np.float32),
             'grid_p0':      np.array([0.0,0.0,0.0,0.0], dtype=np.float32),
@@ -774,7 +790,7 @@ class MolecularDynamics(OpenCLBase):
     # Fused kernel getNonBondPN_ex2 / split pair getNonBondReal_ex2 + addEpairPN_ex2,
     # validated standalone in out_a7/out_a8 and in the C++ host (see out_a9/driver_report.txt).
     # ------------------------------------------------------------------
-    def init_PN(self, sr_model=3, SRcut=4.0, sEpairs=1.0, mode='fused', idum0=None, ndum=None, Rdamp=0.0, alphaMorse=1.6, cl_src_dir=None):
+    def init_PN(self, sr_model=3, SRcut=4.0, sEpairs=1.0, mode='fused', idum0=None, ndum=None, Rdamp=0.0, alphaMorse=1.6, cl_src_dir=None, *, force_limit=0.9):
         """Configure PN nonbonded evaluation. Composes and builds the PN programs into explicit separate
         handles (self.prg_pn / self.prg_epair) — self.prg is never touched (load_program short-circuits once set).
         Must be called after realloc() (needs natoms/nnode/nSystems) and before pack_system() (srParams upload).
@@ -782,6 +798,11 @@ class MolecularDynamics(OpenCLBase):
         print(f"MolecularDynamics::init_PN(sr_model={sr_model},SRcut={SRcut},sEpairs={sEpairs},mode={mode},idum0={idum0},ndum={ndum},Rdamp={Rdamp},alphaMorse={alphaMorse})")
         if sr_model not in (3, 4): raise ValueError(f"init_PN(): unsupported sr_model={sr_model} (supported: 3=SR3 sech [Paolo's production fit], 4=SR4 polynomial)")
         if mode not in ('fused', 'split'): raise ValueError(f"init_PN(): unsupported mode='{mode}' (use 'fused' or 'split')")
+        if self.nloc != 32: raise ValueError(f"init_PN(): PN kernels require nloc=32; got {self.nloc}")
+        if not np.all(np.isfinite([SRcut, sEpairs, Rdamp, alphaMorse, force_limit])) or SRcut <= 0 or Rdamp < 0 or alphaMorse <= 0 or force_limit < 0:
+            raise ValueError("init_PN(): invalid PN cutoff, scale, damping radius, Morse exponent or force limit")
+        if self._pn_incompatible_uploads:
+            raise ValueError(f"init_PN(): unsupported thermostat or replica coupling buffers were populated: {sorted(self._pn_incompatible_uploads)}")
         # PBC supported since the follow-up: kernels enumerate images over nPBC extents; exclusion keys
         # must be image-aware (pack_system upgrades plain keys to self-image keys automatically).
         if idum0 is None or ndum is None: raise ValueError("init_PN(): idum0 and ndum are required (from the PN layout export)")
@@ -812,6 +833,7 @@ class MolecularDynamics(OpenCLBase):
         self.pn_config = {
             'sr_model': sr_model, 'SRcut': float(SRcut), 'sEpairs': float(sEpairs), 'mode': mode,
             'idum0': int(idum0), 'ndum': int(ndum), 'Rdamp': float(Rdamp), 'alphaMorse': float(alphaMorse),
+            'force_limit': float(force_limit),
             'iSRcut2': float(np.float32(1.0 / (SRcut * SRcut))),
             'sha_fused': hashlib.sha256(src_fused).hexdigest(),
         }
@@ -880,26 +902,26 @@ class MolecularDynamics(OpenCLBase):
         else:                      self.run_getNonBondPN_split()
 
     def _pn_preflight_step(self):
-        """Hard preflight for the PN production step (R1/R4): correct kernel wiring and launch geometry.
-        The PN kernels index fixed local tiles of width 32 — a different nloc would write outside local memory."""
+        """Check the supported domain of the complete bonded PN objective."""
         cfg = getattr(self, 'pn_config', None)
         if cfg is None: raise RuntimeError("PN step requested but init_PN() was not called")
         if self.nloc != 32: raise RuntimeError(f"PN kernels require nloc=32 (fixed width-32 local tiles in relax_nonbond_pn.cl/relax_epair.cl); got nloc={self.nloc}")
-        if self.kernel_args_getMMFFf4 is None:       raise RuntimeError("bonded kernel getMMFFf4 not set up — call setup_kernels() first")
-        if self.kernel_args_updateAtomsMMFFf4 is None: raise RuntimeError("update kernel updateAtomsMMFFf4 not set up — call setup_kernels() first")
-        return cfg
+        if self.kernel_args_getMMFFf4PN is None or self.kernel_args_finishForcesPN is None:
+            raise RuntimeError("PN bonded or finalization kernel is unbound — call setup_kernels() first")
+        if any(self.nPBC) or self.ntors or getattr(self, 'has_gridff', False):
+            raise ValueError("PN bonded evaluation and relaxation currently require isolated, non-torsional systems without GridFF")
 
-    def run_step_PN(self):
-        """Canonical PN production step (R1): the complete correct force sequence for the fitted model.
-        cleanForce -> nonbondPN (fused overwrite, or real overwrite + additive SR gather in split mode)
-        -> bonded getMMFFf4 (accumulate; recoil into fneigh slots) -> updateAtomsMMFFf4 (gather recoil
-        onto atoms via bkNeighs, clamp, move). The clean is required for pi-row correctness; atom rows
-        are overwritten by the nonbonded pass anyway (optimization to omit it is R7 business)."""
+    def _run_PN(self, move):
         self._pn_preflight_step()
         self.run_cleanForceMMFFf4()
         self.run_nonbondPN()
-        self.run_getMMFFf4()
-        self.run_updateAtomsMMFFf4()
+        self.prg.getMMFFf4PN(self.queue, self.sz_node, self.sz_loc, *self.kernel_args_getMMFFf4PN)
+        sz = (int(self.nvecs), int(self.nSystems))
+        self.prg.finishForcesPN(self.queue, sz, None, *self.kernel_args_finishForcesPN[:-1], np.int32(move))
+
+    def run_step_PN(self):
+        """Evaluate the PN objective and advance one damped step in the same force pass."""
+        self._run_PN(move=True)
 
     def run_MD_PN(self, nsteps, step_callback=None):
         """Production PN relaxation/MD loop through the canonical entry point. step_callback(istep, md)
@@ -1004,26 +1026,9 @@ class MolecularDynamics(OpenCLBase):
         sz = (int(self.nvecs), int(self.nSystems))
         self.prg.updateAtomsMMFFf4(self.queue, sz, None, *self.kernel_args_updateAtomsMMFFf4)
 
-    def run_gatherRecoilMMFFf4(self):
-        """Evaluation-only recoil gather (R2.1): completes aforce in-place to the full raw force-field
-        force on the CURRENT positions without moving anything. Must run after getMMFFf4."""
-        if self.kernel_args_gatherRecoilMMFFf4 is None: raise RuntimeError("run_gatherRecoilMMFFf4(): kernel not set up (gatherRecoilMMFFf4 missing from composed source or buffers incomplete)")
-        sz = (int(self.nvecs), int(self.nSystems))
-        self.prg.gatherRecoilMMFFf4(self.queue, sz, None, *self.kernel_args_gatherRecoilMMFFf4)
-        self.queue.finish()
-
     def evaluate_forces_PN(self):
-        """R2.1 force/energy evaluation on fixed positions, separated from any move (the diagnostic and
-        convergence-test counterpart of run_step_PN). Sequence: clean -> nonbondPN -> bonded(+=) ->
-        gatherRecoil. Afterwards aforce holds the complete RAW unclamped force-field forces AND the
-        energies (.w: nonbonded + bonded per atom) on the CURRENT positions — no clamping, no motion,
-        no constraint/wall additions. Cost: one full force evaluation; use for convergence tests,
-        scan/FD oracles and final-coordinate reporting, not inside the production loop."""
-        self._pn_preflight_step()
-        self.run_cleanForceMMFFf4()
-        self.run_nonbondPN()
-        self.run_getMMFFf4()
-        self.run_gatherRecoilMMFFf4()
+        """Evaluate energy and unclipped forces (tangent-projected on pi sites) at fixed positions."""
+        self._run_PN(move=False)
         self.queue.finish()
     
     def run_updateAtomsMMFFf4_rot(self):
@@ -1856,12 +1861,24 @@ class MolecularDynamics(OpenCLBase):
                     idx += 1
         return shifts
 
-    def _pn_pack_preflight(self, mmff):
+    def _pn_pack_preflight(self, iSys, mmff):
         """R4.2 packed-state preflight — validate every array BEFORE any upload when PN is configured.
         A bad record must fail here, not as silent wrong physics or NaN mid-simulation."""
         cfg = self.pn_config
         natoms = int(mmff.natoms); idum0 = cfg['idum0']; ndum = cfg['ndum']
-        if not np.all(np.isfinite(mmff.apos[:natoms, :3])): raise ValueError("pack_system preflight: NaN/inf in positions")
+        if (mmff.idum0, mmff.ndum) != (idum0, ndum):
+            raise ValueError("pack_system preflight: replica dummy layout differs from PN configuration")
+        if not np.all(np.isfinite([mmff.dt, mmff.damp])) or mmff.dt <= 0 or not (0 <= mmff.damp <= 1):
+            raise ValueError("pack_system preflight: PN step requires positive dt and velocity damping in [0,1]")
+        if mmff.apos.shape != (mmff.nvecs, 4) or not np.isfinite(mmff.apos[:, :3]).all():
+            raise ValueError("pack_system preflight: invalid atom or pi position array")
+        if not any(self.nPBC):
+            real_pos = np.asarray(mmff.apos[:idum0, :3], dtype=np.float32)
+            _, keys, counts = np.unique(real_pos, axis=0, return_inverse=True, return_counts=True)
+            repeated = np.flatnonzero(counts > 1)
+            if repeated.size:
+                i, j = np.flatnonzero(keys == repeated[0])[:2]
+                raise ValueError(f"pack_system preflight: coincident real atoms {i}, {j} in replica {iSys}, zero image")
         srp = getattr(mmff, 'srParams', None)
         if srp is None: raise ValueError("pack_system preflight: PN configured but mmff.srParams is None — build with toMMFFsp3_loc_PN()")
         if srp.shape[0] < natoms: raise ValueError(f"pack_system preflight: srParams shape {srp.shape} < natoms {natoms}")
@@ -1892,7 +1909,7 @@ class MolecularDynamics(OpenCLBase):
         # Homogeneous rectangle contract: all replicas share natoms/nvecs/nnode. Packing a heterogeneous
         # replica would silently corrupt per-system buffer offsets -> fail loud instead.
         if getattr(self, 'pn_config', None) is not None:
-            self._pn_pack_preflight(mmff)
+            self._pn_pack_preflight(iSys, mmff)
         if hasattr(self, 'natoms') and self.natoms is not None:
             if int(mmff.natoms) != int(self.natoms) or int(mmff.nvecs) != int(self.nvecs) or int(mmff.nnode) != int(self.nnode):
                 raise ValueError(f"pack_system() heterogeneous replica rejected: system nvecs/natoms/nnode=({mmff.nvecs},{mmff.natoms},{mmff.nnode}) does not match homogeneous rectangle ({self.nvecs},{self.natoms},{self.nnode}); heterogeneous multi-replica is unsupported by design")
@@ -1996,9 +2013,11 @@ class MolecularDynamics(OpenCLBase):
 
         #print("pack_system() iSys=%d" % iSys, "offset_atoms=%d" % offset_atoms, "offset_REQs=%d" % offset_REQs, "offset_neighs=%d" % offset_neighs, "offset_apars=%d" % offset_apars)
         #print("pack_system() iSys=%d" % iSys, "atoms.nbytes=%d" % mmff.apos.nbytes, "REQs.nbytes=%d" % mmff.REQs.nbytes, "neighs.nbytes=%d" % mmff.neighs.nbytes, "apars.nbytes=%d" % mmff.apars.nbytes)
-        # MDparams layout expected by kernels: (dt, damp, friction)
-        # Note: kernels currently hardcode Flimit; third component is used as velocity multiplier
-        self.toGPU('MDparams',  np.array([mmff.dt, mmff.damp, mmff.damp], dtype=np.float32), byte_offset=iSys*float4_size)
+        if self.pn_config is None:
+            md_params = [mmff.dt, mmff.damp, mmff.damp]  # legacy mover ABI
+        else:
+            md_params = [mmff.dt, mmff.damp, self.pn_config['force_limit'], 0.0]
+        self.toGPU('MDparams', np.array(md_params, dtype=np.float32), byte_offset=iSys*float4_size)
 
 
 

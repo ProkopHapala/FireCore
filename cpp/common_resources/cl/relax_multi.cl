@@ -136,6 +136,18 @@ inline float evalAngleCosHalf( const float4 hr1, const float4 hr2, const float2 
     return E;
 }
 
+// For theta0=pi, E=k*(1-sin(theta/2)). The force has a finite antiparallel limit.
+inline float evalLinearAnglePN( const float4 hr1, const float4 hr2, float k, __private float3* f1, __private float3* f2 ){
+    const float3 h = hr1.xyz + hr2.xyz;
+    const float c2 = 0.25f * dot(h,h);
+    const float s = 0.5f * length(hr1.xyz - hr2.xyz);
+    // At the parallel endpoint this potential has a cusp, so the gradient is undefined.
+    const float fr = -k / (4.f*s);
+    *f1 = (h - 2.f*c2*hr1.xyz) * (fr*hr1.w);
+    *f2 = (h - 2.f*c2*hr2.xyz) * (fr*hr2.w);
+    return k*c2/(1.f+s);
+}
+
 // evaluate angular force and energy for pi-pi alignment interaction
 inline float evalPiAling( const float3 h1, const float3 h2,  float K, __private float3* f1, __private float3* f2 ){  // interaction between two pi-bonds
     float  c = dot(h1,h2); // cos(a) (assumes that h1 and h2 are normalized)
@@ -400,7 +412,7 @@ float4 getR4repulsion( float3 d, float R, float Rcut, float A ){
 // 1.  getMMFFf4() - computes bonding interactions between atoms and nodes and its neighbors (max. 4 neighbors allowed), the resulting forces on atoms are stored "fapos" array and recoil forces on neighbors are stored in "fneigh" array
 //                   kernel run over all atoms and all systems in parallel to exploit GPU parallelism
 //__attribute__((reqd_work_group_size(1,1,1)))
-__kernel void getMMFFf4(
+static inline void evalMMFFf4(
     const int4 nDOFs,               // 1   (nAtoms,nnode) dimensions of the system
     // Dynamical
     __global float4*  apos,         // 2  [natoms]     positions of atoms (including node atoms [0:nnode] and capping atoms [nnode:natoms] and pi-orbitals [natoms:natoms+nnode] )
@@ -419,7 +431,8 @@ __kernel void getMMFFf4(
     __global cl_Mat3* ilvecs,       // 13 inverse lattice vectors for each system
     __global float4*  pbc_shifts,   // 14 pbc shifts for each system
     const int npbc,                 // 15 number of pbc shifts
-    const int bSubtractVdW          // 16 subtract vdW energy
+    const int bSubtractVdW,         // 16 subtract vdW energy
+    const bool pn
 ){
 
     const int iG = get_global_id (0);   // intex of atom   (iG<nAtoms)
@@ -556,7 +569,11 @@ __kernel void getMMFFf4(
                 const float4 hj = hs[j];
 
                 if( par.z != 0.0f ){   // zero angular stiffness => angular term is identically zero; skip also avoids the exactly-180deg singularity (sigma-hole dummy collinear with bond => cso.x=0 => 0/0 NaN in evalAngleCosHalf)
-                    E += evalAngleCosHalf( hi, hj, par.xy, par.z, &f1, &f2 );    // evaluate angular force and energy using cos(angle/2) formulation
+                    if(pn && fabs(par.x)<=1.e-7f && par.y>0.f){
+                        E += evalLinearAnglePN(hi, hj, par.z, &f1, &f2);
+                    }else{
+                        E += evalAngleCosHalf(hi, hj, par.xy, par.z, &f1, &f2);
+                    }
                     fa    -= f1+f2;
                 } else {
                     f1 = float3Zero; f2 = float3Zero;   // vdW subtraction below accumulates into f1,f2 — must start from zero
@@ -597,6 +614,49 @@ __kernel void getMMFFf4(
 
 }
 
+
+__kernel void getMMFFf4(
+    const int4 nDOFs,
+    __global float4* apos,
+    __global float4* fapos,
+    __global float4* fneigh,
+    __global int4* neighs,
+    __global int4* neighCell,
+    __global float4* REQKs,
+    __global float4* apars,
+    __global float4* bLs,
+    __global float4* bKs,
+    __global float4* Ksp,
+    __global float4* Kpp,
+    __global cl_Mat3* lvecs,
+    __global cl_Mat3* ilvecs,
+    __global float4* pbc_shifts,
+    const int npbc,
+    const int bSubtractVdW
+){
+    evalMMFFf4(nDOFs, apos, fapos, fneigh, neighs, neighCell, REQKs, apars, bLs, bKs, Ksp, Kpp, lvecs, ilvecs, pbc_shifts, npbc, bSubtractVdW, false);
+}
+
+__kernel void getMMFFf4PN(
+    const int4 nDOFs,
+    __global float4* apos,
+    __global float4* fapos,
+    __global float4* fneigh,
+    __global int4* neighs,
+    __global int4* neighCell,
+    __global float4* REQKs,
+    __global float4* apars,
+    __global float4* bLs,
+    __global float4* bKs,
+    __global float4* Ksp,
+    __global float4* Kpp,
+    __global cl_Mat3* lvecs,
+    __global cl_Mat3* ilvecs,
+    __global float4* pbc_shifts,
+    const int npbc
+){
+    evalMMFFf4(nDOFs, apos, fapos, fneigh, neighs, neighCell, REQKs, apars, bLs, bKs, Ksp, Kpp, lvecs, ilvecs, pbc_shifts, npbc, 0, true);
+}
 
 //__attribute__((reqd_work_group_size(1,1,1)))
 __kernel void getMMFFf4_bak(
@@ -1085,39 +1145,70 @@ unsigned int hash_wang(unsigned int bits) {
 
 float hashf_wang( float val, float xmin, float xmax) {
     //return ( (float)(bits)*(2147483647.0f );
-    return (((float)( hash_wang(  __float_as_int(val) ) )) * 4.6566129e-10 )  *(xmax-xmin)+ xmin;
+    return (((float)( hash_wang( as_uint(val) ) )) * 4.6566129e-10 )  *(xmax-xmin)+ xmin;
 }
 
-// Assemble recoil forces from neighbors and  update atoms positions and velocities
-//__attribute__((reqd_work_group_size(1,1,1)))
-// Gather recoil forces from fneigh onto atoms WITHOUT moving them (R2.1) — the evaluation-only counterpart
-// of updateAtomsMMFFf4's gather stage. After clean->nonbonded->getMMFFf4, atom rows of aforce contain only
-// the direct (node-own + nonbonded) forces; capping/dummy atoms have nothing — their forces live in the
-// recoil slots of fneigh. This kernel completes the force field evaluation in-place: aforce becomes the
-// complete RAW (unclamped) force on the CURRENT positions, enabling force/energy reporting on identical
-// positions, separated from any integration step.
-__kernel void gatherRecoilMMFFf4(
-    const int4        n,            // 1 // (natoms,nnode) dimensions of the system
-    __global float4*  aforce,       // 2 // forces on atoms (in-place completion)
-    __global float4*  fneigh,       // 3 // recoil forces on neighbors (and pi-orbitals)
-    __global int4*    bkNeighs      // 4 // back neighbors indices (for recoil forces)
+// PN force completion and optional damped step share the same objective and recoil gather.
+__kernel void finishForcesPN(
+    const int4 nDOFs,
+    __global float4* apos,
+    __global float4* avel,
+    __global float4* aforce,
+    __global const float4* fneigh,
+    __global const int4* bkNeighs,
+    __global const float4* constr,
+    __global const float4* constrK,
+    __global const cl_Mat3* bboxes,
+    __global const float4* MDparams,
+    const int movePN
 ){
-    const int natoms=n.x;
-    const int nnode =n.y;
-    const int nvec  = natoms+nnode;
+    const int natoms = nDOFs.x;
+    const int nvec = natoms+nDOFs.y;
     const int iG = get_global_id(0);
     if(iG>=nvec) return;
     const int iS = get_global_id(1);
     const int iav = iG + iS*nvec;
-    float4 fe = aforce[iav];           // direct force so far (.w carries accumulated energy — preserved)
-    const int4 ngs = bkNeighs[iav];    // back-neighbor recoil slots (packed ia*4+ib, system-shifted on CPU)
+    const float3 p = apos[iav].xyz;
+    const bool bPi = iG>=natoms;
+    float4 fe = aforce[iav];
+    const int4 ngs = bkNeighs[iav];
     float4 frec = float4Zero;
     if(ngs.x>=0){ frec += fneigh[ngs.x]; }
     if(ngs.y>=0){ frec += fneigh[ngs.y]; }
     if(ngs.z>=0){ frec += fneigh[ngs.z]; }
     if(ngs.w>=0){ frec += fneigh[ngs.w]; }
-    fe.xyz        += frec.xyz;         // complete the force; energy (.w) must NOT gather recoil slots (they carry none)
-    aforce[iav]    = fe;
+    fe.xyz += frec.xyz;
+    if(bPi){
+        fe.xyz -= p * dot(p,fe.xyz);
+    }else{
+        const int iaa = iG + iS*natoms;
+        const float4 c = constr[iaa];
+        if(c.w>0.f){
+            const float3 d = c.xyz - p;
+            const float3 f = max(constrK[iaa].xyz, 0.f) * d;
+            fe.xyz += f;
+            fe.w += 0.5f * dot(d,f);
+        }
+        const cl_Mat3 box = bboxes[iS];
+        if(box.c.z>0.f){
+            const float dz = clamp(p.z, box.a.z, box.b.z) - p.z;
+            const float fz = box.c.z*dz;
+            fe.z += fz;
+            fe.w += 0.5f*dz*fz;
+        }
+    }
+    aforce[iav] = fe;
+    if(!movePN || !all(isfinite(fe))) return;
+    const float4 md = MDparams[iS];  // dt, velocity damping, force limit
+    const float f2 = dot(fe.xyz,fe.xyz);
+    if(md.z>0.f && f2>md.z*md.z) fe.xyz *= md.z/sqrt(f2);
+    float3 v = avel[iav].xyz;
+    if(bPi) v -= p * dot(p,v);
+    v = md.y*v + md.x*fe.xyz;
+    float3 pnext = p + md.x*v;
+    if(bPi) pnext = normalize(pnext);
+    avel[iav] = (float4)(v,0.f);
+    apos[iav] = (float4)(pnext,0.f);
 }
 
 __kernel void updateAtomsMMFFf4(
