@@ -137,9 +137,8 @@ def write_xyz_movie(traj, energies, mm, info, types, atom_types, path):
         delems.append('Li' if ht.startswith('H') else 'He')
     n = idum0 + ndum
     with open(path, 'w') as f:
-        f.write("# multiframe xyz: real atoms = true elements, lone pairs = He, sigma holes = Li\n")
         for it, pos in enumerate(traj):
-            f.write(f"{n}\nframe {it}  E={energies[it]:.6f} eV\n")
+            f.write(f"{n}\nframe {it}  E={energies[it]:.6f} eV  (lone pairs = He, sigma holes = Li)\n")
             for ib in range(idum0):
                 p = pos[ib]
                 f.write(f"{elems[ib]:2s} {p[0]:15.8f} {p[1]:15.8f} {p[2]:15.8f}\n")
