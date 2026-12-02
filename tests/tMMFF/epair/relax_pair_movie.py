@@ -124,6 +124,30 @@ def render_frames(traj, energies, mm, info, types, atom_types, outdir, tag, azim
         if it % 20 == 0: print(f"  rendered frame {it}/{len(traj)}", flush=True)
     return pngs
 
+def write_xyz_movie(traj, energies, mm, info, types, atom_types, path):
+    """Multiframe xyz trajectory — open in any molecular viewer. Real atoms by element;
+    lone pairs written as He, sigma holes as Li (small universal dummy species, never present
+    in these molecules); comment line carries step energy."""
+    idum0 = info['idum0']; ndum = info['ndum']
+    a2o = np.asarray(mm.atom2orig, dtype=np.int32)
+    elems = [atom_types[types[int(a2o[ib])]].element_name.strip('_') for ib in range(idum0)]
+    delems = []
+    for idum in range(ndum):
+        ht = types[int(a2o[int(mm.epairHost[idum])])]
+        delems.append('Li' if ht.startswith('H') else 'He')
+    n = idum0 + ndum
+    with open(path, 'w') as f:
+        f.write("# multiframe xyz: real atoms = true elements, lone pairs = He, sigma holes = Li\n")
+        for it, pos in enumerate(traj):
+            f.write(f"{n}\nframe {it}  E={energies[it]:.6f} eV\n")
+            for ib in range(idum0):
+                p = pos[ib]
+                f.write(f"{elems[ib]:2s} {p[0]:15.8f} {p[1]:15.8f} {p[2]:15.8f}\n")
+            for idum in range(ndum):
+                p = pos[idum0 + idum]
+                f.write(f"{delems[idum]:2s} {p[0]:15.8f} {p[1]:15.8f} {p[2]:15.8f}\n")
+    print(f"xyz movie written: {path} ({len(traj)} frames, {n} atoms/frame)", flush=True)
+
 def make_gif(pngs, gifpath, duration=90):
     from PIL import Image
     imgs = [Image.open(p) for p in pngs]
@@ -140,6 +164,7 @@ def run(scanfile, x0=3.0, nsteps=400, every=4, azim=-60.0, elev=18.0, slice_tag=
     traj, energies, fmaxs = relax_with_trajectory(mm, info, nsteps, every)
     outdir = os.path.join(this_dir, 'out_relax', f"movie_{tag}")
     os.makedirs(outdir, exist_ok=True)
+    write_xyz_movie(traj, energies, mm, info, types, atom_types, os.path.join(outdir, f"movie_{tag}.xyz"))
     pngs = render_frames(traj, energies, mm, info, types, atom_types, outdir, tag, azim=azim, elev=elev)
     make_gif(pngs, os.path.join(outdir, f"movie_{tag}.gif"))
     return outdir
