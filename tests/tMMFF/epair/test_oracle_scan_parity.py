@@ -31,7 +31,10 @@ from paolo_sr import load_paolo_atom_types
 OUTDIR = os.path.join(this_dir, 'out_scan')
 RMS_TOL_meV = 0.5
 MAX_TOL_meV = 2.0
-STARTER = [('H2O', 'H2O'), ('HCOOH', 'HCOOH'), ('HCONH2', 'H2O'), ('CH2O', 'H2O')]
+STARTER = [
+    ('H2O', 'H2O'), ('HCOOH', 'HCOOH'), ('HCONH2', 'H2O'), ('CH2O', 'H2O'),
+    ('NH3', 'HCONH2'), ('C4H3NO2', 'C4H5N'),  # shared scan label H_N, distinct fitted types
+]
 
 
 def compare_rows(rows_gpu, rows_ref, pairname):

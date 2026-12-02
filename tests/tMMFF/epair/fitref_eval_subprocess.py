@@ -1,58 +1,45 @@
 #!/usr/bin/env python3
-"""Standalone subprocess runner for the compiled FitREQH reference evaluator.
-
-MUST be import-clean of FireCore's pyBall (both repos ship a 'pyBall' package — same-process
-import is impossible). Inputs are fully prepared: injected type table + scan file.
-Writes per-frame model energies in FILE order to the output dat (one 'x0 tag E' per line).
-
-Usage: python3 fitref_eval_subprocess.py <scanfile> <injected_AtomTypes.dat> <out.dat>
-"""
+"""FitREQH process boundary for an evaluation-only typed bundle and frozen scan."""
+import json
+from pathlib import Path
 import sys
-import os
 import numpy as np
-
-FITREQH = '/home/prokophapala/git/FireCore-fitREQH'
-TDIR = os.path.join(FITREQH, 'tests/tFitREQ_PN')
 
 
 def main():
-    scanfile, injfile, outdat = sys.argv[1], sys.argv[2], sys.argv[3]
-    print(f"fitref subprocess: {os.path.basename(scanfile)}", flush=True)
-    sys.path.insert(0, FITREQH)
-    os.chdir(TDIR)   # reference harness resolves some resources relative to cwd
+    ref, work = map(Path, sys.argv[1:])
+    sys.path.insert(0, str(ref))
     from pyBall import FitREQ_PN as fit
-    fit.setVerbosity(verbosity=0, idebug=0, PrintDOFs=0, PrintfDOFs=0, PrintBeforReg=0, PrintAfterReg=0, PrintOverRepulsive=0)
-    fit.setModel(ivdW=4, iCoul=1, iHbond=2, Epairs=1, iEpairs=3, kMorse=1.6, Lepairs=1.2, bPN=True,
-                 svdW=1.0, sCoul=1.0, sHcorr=1.0, sEpairs=1.0, SRcut=4.0, SR4m=2, SR4n=2)
-    fit.loadTypes(fEtypes='data/ElementTypes.dat', fAtypes=injfile)
-    ndof = fit.loadDOFSelection('data/dofSelection_run.dat')   # required for internal allocation even in evaluation-only mode (skipping segfaults)
-    nsamp = fit.loadXYZ(scanfile, bAddEpairs=True, bAppend=False)   # reference constructs its OWN sites
-    print(f"  loaded {nsamp} samples, evaluating...", flush=True)
-    fit.getBuffs()
-    Eerr, Es, Fs = fit.getEs(bDOFtoTypes=False, bEs=True)
-    Es = np.array(Es, dtype=float)
-    if not np.all(np.isfinite(Es)):
-        raise RuntimeError(f"reference evaluator produced NaN/inf energies on {scanfile}")
 
-    # parse frame headers in file order for x0/tag alignment
-    lines = open(scanfile).read().splitlines()
-    rows = []
-    i = 0
-    while i < len(lines):
-        n = int(lines[i].split()[0])
-        tk = lines[i + 1].split()
-        ix = tk.index('x0')
-        rows.append((float(tk[ix + 1]), ' '.join(tk[ix + 2:])))
-        i += 2 + n
-    if len(rows) != len(Es):
-        raise RuntimeError(f"frame count {len(rows)} != energy count {len(Es)}")
-    with open(outdat, 'w') as f:
-        f.write("# x0 tag E_model_eV   (file order)\n")
-        for (x0, tag), E in zip(rows, Es):
-            f.write(f"{x0:10.4f} {E:.10f} {tag}\n")
-    print(f"  wrote {len(Es)} energies -> {outdat}", flush=True)
-    return 0
+    cfg = json.loads((work/'config.json').read_text())
+    expected = np.load(work/'expected_frames.npz')
+    split = int(expected['split'])
+    fit.setVerbosity(verbosity=0, idebug=0, PrintDOFs=0, PrintfDOFs=0, PrintBeforReg=0,
+                     PrintAfterReg=0, PrintOverRepulsive=0)
+    fit.setModel(ivdW=4, iCoul=1, iHbond=int(cfg['ihbond']), Epairs=1, iEpairs=int(cfg['sr_model']),
+                 kMorse=cfg['kMorse'], Lepairs=cfg['Lepairs'], bPN=True, svdW=1, sCoul=1,
+                 sHcorr=1, sEpairs=cfg['sEpairs'], SRcut=cfg['SRcut'], SR4m=2, SR4n=2)
+    elements = ref.parent/'FireCore/cpp/common_resources/ElementTypes.dat'
+    fit.loadTypes(fEtypes=str(elements), fAtypes=str(work/'types.dat'))
+    fit.loadDOFSelection(str(work/'dummy_charge_dofs.dat'))
+    nsamp = fit.loadXYZ(str(work/'typed_scan.xyz'), bAddEpairs=True, bAppend=False)
+    if nsamp != len(expected['coordinates']):
+        raise RuntimeError(f'FitREQH returned {nsamp} samples for {len(expected["coordinates"])} input frames')
+
+    for i, (xyz, q) in enumerate(zip(expected['coordinates'], expected['charges'])):
+        pos, _, qs, host, n0 = fit.getSampleGeom(i)
+        np.testing.assert_array_equal(qs[host >= 0], 0)
+        np.testing.assert_allclose(qs[host < 0], q, atol=1e-12, rtol=0)
+        np.testing.assert_allclose(pos[host < 0], xyz, atol=1e-12, rtol=0)
+        if np.count_nonzero(host[:n0] < 0) != split:
+            raise RuntimeError(f'FitREQH changed the fragment split at frame {i}')
+
+    fit.getBuffs()
+    _, energies, _ = fit.getEs(bDOFtoTypes=False, bEs=True)
+    if not np.isfinite(energies).all():
+        raise FloatingPointError('Nonfinite FitREQH energy')
+    np.save(work/'energies.npy', energies)
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    main()

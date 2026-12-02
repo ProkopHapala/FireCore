@@ -38,11 +38,21 @@ def load_scan_type_map(fname=SCAN_TYPE_MAP):
     types come from explicit data, never runtime inference). Regenerate ONLY via gen_scan_type_map.py;
     any diff is a reviewable event."""
     out = {}
-    for line in open(fname):
-        line = line.strip()
-        if not line or line.startswith('#'): continue
-        a = line.split()
-        out[(a[0], a[1])] = (a[2], float(a[3]))
+    with open(fname) as src:
+        for lineno, line in enumerate(src, 1):
+            fields = line.split('#', 1)[0].split()
+            if not fields:
+                continue
+            if len(fields) != 4:
+                raise ValueError(f"{fname}:{lineno}: expected species, scan label, fitted type and representative charge")
+            species, label, fitted, charge = fields
+            key = (species, label)
+            if key in out:
+                raise ValueError(f"{fname}:{lineno}: duplicate scan type map key {key}")
+            q = float(charge)
+            if not np.isfinite(q):
+                raise ValueError(f"{fname}:{lineno}: nonfinite representative charge for {key}")
+            out[key] = (fitted, q)
     if not out: raise RuntimeError(f"ScanTypeMap {fname} is empty or unreadable — typing provenance missing")
     return out
 

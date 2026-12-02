@@ -14,6 +14,8 @@ postmortem in [../../DevNotes/Hbond_epair_validation_report.md](../../DevNotes/H
 reviewer blockers in [../../DevNotes/Hbond_epair_production_QC.md](../../DevNotes/Hbond_epair_production_QC.md)
 (items this plan absorbs are marked [QC]).
 
+See the [converged HCOOH results](#converged-hcooh-results) and the [remaining frozen-map follow-ups](#required-follow-ups-after-reviewing-319d74e8).
+
 ## Core semantics — typing-driven activation (user directive, this is the design axiom)
 
 **The explicit force-field type in a production XYZ determines eligibility for H-bond
@@ -155,8 +157,10 @@ are fine — solve those first.
   the charge-fingerprint remapping machinery implemented in epair_scan is the wrong design
   wherever explicit labels exist.)
 
-**D-types resolution (implemented 2026-12-03)**: investigation of Paolo's fit pipeline
-(01-set_inputs.sh / 01-init_dofs.sh / dofSelection_run.dat in fitREQH) established the ground truth:
+**D-types resolution (implemented in `319d74e8`)**: Paolo's fit scripts
+(`01-set_inputs.sh`, `01-init_dofs.sh`) establish the group-specific inputs and selected labels.
+Paolo's typed `mol_xyzs` establish the exported atom code. The scripts do not by themselves
+establish which run produced the released coefficient table or which scans were held out.
 Paolo fits PER SYSTEM-GROUP, keyed by scan-file reference labels (H_N, O_3...); the same reference
 label legitimately yields different fitted values per species context (H_N->H1 ammonia, H6 formamide...);
 the email's H1-H8/N1-N7/O1-O4 are the exported species-resolved "big set" production types, and the
@@ -172,34 +176,33 @@ frozen DATA, not runtime inference. Implemented:
 - Verified numerically transparent: oracle parity 4/4 PASS at <=0.001 meV (unchanged), scan curves
   bit-identical (HCONH2-H2O -0.1457 @2.05, RMS 3.10 meV).
 
-**D-G3 finding (implemented, 2026-12-03)**: intramolecular distortion test — the oracle
-offsets are ordinary 1-4+ vdW/Coulomb (production monomer intramolecular total −0.999432 eV
-matches the HCOOH offset −0.99945 eV exactly); epair/H2-specific intramolecular forces are
-small (max 0.037 eV/Å along the O-H torsion, REPULSIVE at cis, ~19 meV torsion bias) —
-NO significant bending, selective exclusions NOT mandatory on current evidence. Standing
-test: test_intramolecular_hbond_distortion.py; larger acceptors still unchecked.
+**D-G3 preliminary evidence**: the HCOOH monomer intramolecular total (−0.999432 eV)
+is close to the observed offset (−0.99945 eV per monomer). This total alone cannot
+identify the individual channels. The distortion and O–H rotation probes are implemented.
+Their displacement and force summaries require the corrections below before deciding
+which contacts, if any, need exclusions.
 
 ## Review-completion implementation (2026-12-03, third session)
 
-- **G4.2 standing oracle test DONE** — `fitref_oracle.py` + `fitref_eval_subprocess.py` +
+- **G4.2 starter oracle test implemented** — `fitref_oracle.py` + `fitref_eval_subprocess.py` +
   `test_oracle_scan_parity.py`. Reference evaluation runs subprocess-isolated (both repos ship
-  a `pyBall` package). Injection generalized: reference-label keyed, derived from the
-  charge-fingerprint mapping; fails loudly on label collision (same label → different Paolo
-  types across species — needs per-atom override machinery, documented limitation).
+  a `pyBall` package). Injection is keyed by reference label and now takes fitted names
+  from the frozen map. It rejects a shared reference label with different fitted types
+  across fragments.
   Predeclared gates RMS≤0.5/max≤2.0 meV. **RESULT: all 4 starter pairs PASS at ≤0.001 meV**
-  shifted-curve residual (H2O-H2O, HCOOH-HCOOH, HCONH2-H2O, CH2O-H2O). Since the two
-  constructions are independent, this validates kernels + coefficients + construction
-  simultaneously — the port question is closed for these species.
+  shifted-curve residual (H2O-H2O, HCOOH-HCOOH, HCONH2-H2O, CH2O-H2O). This verifies
+  sampled total-energy differences through both end-to-end paths. Mixed-label,
+  force and per-channel coverage remain open.
 - **G3 evidence surfaced quantitatively**: absolute GPU-oracle offsets are perfectly constant
   within each pair (std 0.000 meV) but species-dependent: water +2.57, CH2O-H2O +1.29 meV vs
   HCOOH-HCOOH **−1998.9**, HCONH2-H2O **−1399.8 meV**. Constant under rigid translation ⇒
-  intramolecular nonbonded content difference: production includes intramolecular epair
-  interactions (D3: 1-2/1-3 exclusions only) that the reference treats differently. Carbonyl
-  lone pairs have strong intramolecular contacts — this is the G3 question, now measured.
-  Interaction-energy (shifted) curves are unaffected — correct for scan validation.
-- Permutation invariance test DONE (site sets invariant under input atom reordering, all 10
-  monomers) — note: construction is set-covariant, not site-by-site, since identical lone
-  pairs may swap under neighbor-order changes.
+  a separation-independent difference in these rigid scans. FireCore includes intra-fragment
+  nonbonded interactions under D3, while the fitting oracle evaluates intermolecular
+  interactions. Use controlled ablations to attribute any offset or force to SR or H2.
+  Shifted curves answer the rigid interaction-energy question.
+- Permutation smoke test implemented (one seeded permutation per monomer). Identical lone
+  pairs may swap. Strengthen matching by host and site role and test targeted neighbor
+  permutations before generalizing the result to all orderings.
 - Sigma-hole parent validation DONE (12 sigma holes across monomers: donor-type H declaring
   epair sites, exactly one real heavy-atom parent).
 - H2 dispatch verified: kernel hardcodes iHbond=2 semantics (`sH=1-min(REQ.w,0)`, REQ.w=Hb_i·Hb_j
@@ -207,6 +210,202 @@ test: test_intramolecular_hbond_distortion.py; larger acceptors still unchecked.
   parity. Loader hardened to reject ihbond≠2 and Rdamp≠0 exactly (same strictness as sr_model).
 - Atom-map persistence DONE: per-pair JSON in `out_scan/atommap_*.json` with scan-file hash,
   per-atom label→type assignment, fragment membership.
+
+## Converged HCOOH results
+
+The corrected G3 probe minimizes four variants of the same production PN energy on the
+GTX 1650. The base, SR-only, H2-only and full replicas share the topology, charges,
+springs and rigid exclusions. Parameters are packed once. L-BFGS and a local
+force-based refinement move coordinates only. The gate requires every atom/dummy
+and projected π residual to be below 0.001 eV/Å and 0.001 eV/rad, respectively.
+For the planar diagnostic, the atom criterion applies to allowed displacements.
+The geometry comparison removes rigid motion by aligning the heavy atoms.
+
+| Start and angular stiffness | Largest heavy-atom shift (Å) | Hydroxyl H shift (Å) | Change in O=C–O–H angle |
+|---|---:|---:|---:|
+| Supplied geometry, 1× | 0.00046 | 0.03636 | 2.20° dihedral |
+| O–H initially rotated 180°, 1× | 0.00045 | 0.03583 | 2.16° dihedral |
+| Supplied geometry, 0.5× | 0.00288 | 0.05800 | 3.17° dihedral |
+| Supplied geometry, 2× | 0.00068 | 0.02868 | 1.79° dihedral |
+| Nuclei constrained to the input plane, 1× | 0.00230 | 0.01044 | 0.35° C–O–H bend |
+
+The stiffness sweep scales the existing sigma angular parameters as a sensitivity
+test. It does not refit them. The 1× unconstrained dihedral changes from −41.74° in the
+base to −39.55° with both corrections. The input is planar. Most of the twist is already
+present in the baseline PN bonded and ordinary nonbonded model. Keep this as a separate
+monomer-geometry issue before relying on flexible HCOOH assemblies. The current carbonyl
+site springs also leave the common azimuth around C=O weakly determined. Site directions
+can move considerably while the real atoms hardly move. Check this freedom in assembly
+orientation tests before qualifying G5.
+
+The corrected frozen O–H scan reads the hydroxyl H8 row, tracks only carbonyl O4 sites
+for the contact distance, and computes force-vector differences at identical geometries.
+Over a full turn, the corrected maximum H8 force is 0.01976 eV/Å and the largest
+combined torque is 12.65 meV/rad. The combined correction spans −0.249 to +19.131 meV.
+The force-projected torque agrees with finite differences along the rebuilt path.
+**Keep the D3 exclusions for HCOOH.** The changes fall within the existing deformation
+budget. These results do not qualify other monomers.
+
+### Reproduce on a fresh machine
+
+The numerical results above were obtained with OpenCL on a GTX 1650. The Python
+probes need NumPy, SciPy, PyOpenCL and Matplotlib. Start in the FireCore checkout
+root. Check `cl.get_platforms()` from the process that will run the tests. If the
+host sees NVIDIA but a sandboxed process returns `PLATFORM_NOT_FOUND_KHR`, run on
+the host or expose the GPU devices to the sandbox. The error occurs at platform
+discovery, before any kernel build. The PN device code uses single precision and
+one writer per force destination.
+
+```bash
+set -e
+cd tests/tMMFF
+out="$PWD/epair/out_relax/g3_hcooh_review"
+python3 -u epair/test_intramolecular_hbond_distortion.py --out "$out"
+python3 -u epair/test_intramolecular_hbond_distortion.py --out "$out" --rotation 180
+python3 -u epair/test_intramolecular_hbond_distortion.py --out "$out" --angle-scale 0.5
+python3 -u epair/test_intramolecular_hbond_distortion.py --out "$out" --angle-scale 2
+python3 -u epair/test_intramolecular_hbond_distortion.py --out "$out" --planar-nuclei
+python3 -u epair/probe_intramolecular_torsion.py --out "$out"
+```
+
+Expect five `G3 PASS` lines, plus the frozen scan's reported force, torque and energy
+range above. Each minimization writes a two-view overlay and an NPZ with positions,
+alignment, labels, site hosts, atom mapping, and force residuals. The rotation probe
+writes `HCOOH_frozen_rotation.dat` and its plot. The
+[local output directory](../../../tests/tMMFF/epair/out_relax/g3_hcooh_review)
+is gitignored and regenerated by these commands. The source inputs are
+`Paolos_Data/mol_xyzs/HCOOH.xyz`, `AtomTypes.dat` and `EpairTypes.dat`. At review their
+SHA-256 prefixes were `1a50853ed57d`, `dbba96ba8db99` and `4d97dcbd2a7c`,
+respectively. The frozen `ScanTypeMap.dat` prefix was `d0a98b6bbc2d`.
+
+The shifted-energy oracle also requires the sibling `FireCore-fitREQH` checkout at
+`34bc2664ac547926759403f627cc0b829b711adb`, including `tests/tFitREQ_PN/wb97m-split`
+and the compiled `cpp/Build/libs/Molecular/libFitREQ_PN_lib.so`. Build the reference
+using its normal build, or use the standalone compile flags in
+[`gen_goldens.py`](../../../tests/tMMFF/epair/gen_goldens.py#L178) with the library
+output at that path. The current reference subprocess expects the sibling folders
+to be named `FireCore` and `FireCore-fitREQH`. The snippet below overrides the legacy
+absolute scan directory without modifying checked-in source. Run it from
+`FireCore/tests/tMMFF` after the commands above.
+
+```bash
+python3 -u - <<'PY'
+from pathlib import Path
+import sys
+
+root = Path.cwd().parents[1]
+sys.path.insert(0, str(Path.cwd() / 'epair'))
+import test_oracle_scan_parity as suite
+
+suite.SCAN_DIR = str(root.parent / 'FireCore-fitREQH/tests/tFitREQ_PN/wb97m-split')
+raise SystemExit(suite.main())
+PY
+```
+
+Expect `ORACLE_PARITY PASS (6/6)`, including `NH3:HCONH2` and `C4H3NO2:C4H5N`.
+The observed maximum displayed residual was 0.001 meV against the harness's
+0.5 meV RMS and 2.0 meV maximum gates. This is shifted rigid total-energy
+parity. Per-channel and force parity across the matrix remain open.
+
+The FitREQH oracle now uses an evaluation-only copy with fitted labels, a bundle-driven
+model and explicitly zero dummy-charge DOFs. All six starter cases pass on the GTX 1650,
+including the two pairs with conflicting legacy labels. The frozen-map loader also now
+rejects duplicate keys, nonfinite charges and malformed row lengths. Freezing the bond
+transport permutation and expanding the matrix manifest remain open.
+
+### Commit handoff and unresolved physics
+
+- Include the **new** [`intramolecular_probe.py`](../../../tests/tMMFF/epair/intramolecular_probe.py)
+  along with the edited probes, oracle wrapper/subprocess and its test, map loader,
+  and this plan. Both G3 scripts import the helper. It was an untracked source file
+  during the review. The log, plot and NPZ outputs are regenerated locally.
+- Keep HCOOH D3 unchanged. To diagnose the baseline twist, start from the same
+  planar input with SR and H2 disabled. Compare forces and energy changes under
+  controlled O–H rotations by ordinary nonbonded, σ-angle, π–σ and π–π terms.
+  The measured twist establishes that the base model can prefer a nonplanar
+  geometry. Its responsible term has yet to be isolated. Also check how the
+  nearly free carbonyl-site azimuth changes dimer orientation and ranking.
+  The planar diagnostic is a sensitivity test. It adds no production constraint
+  or general torsion term.
+- Preserve production XYZ labels. The oracle collision and malformed map rows
+  are fixed. The scan loader still computes a runtime charge-based permutation
+  for bond transfer, so a fully frozen atom correspondence remains open.
+  The audit checked 396 files: 320 passed first-frame mapping, 76 lack the typed
+  HF input, and 108 of the 320 contained legacy-label collisions. The six passing
+  oracle cases are a starter suite. Full manifest coverage, atom-map provenance,
+  planar-N face behavior, and G5 assembly validation remain open.
+
+## Required follow-ups after reviewing `319d74e8`
+
+The four starter GPU↔FitREQH scans passed again on the GTX 1650. The largest displayed
+shifted residual was 0.001 meV (the code gates RMS at 0.5 meV and maximum at 2.0 meV).
+Retain this regression and the carbonyl π-frame construction.
+
+1. **Freeze atom identity as well as type spelling (G1/G2/G4.1).** Preserve production
+   XYZ labels verbatim. Keep `ScanTypeMap.dat` in the legacy-scan import path. It selects
+   fitted types, yet `load_species_mapping` still uses greedy charge matching to choose
+   the permutation that transports bonds from the monomer. Store the accepted bijection
+   for each distinct fragment ordering under a revision-pinned manifest. At load time
+   verify labels, connectivity, geometry and charges against it. The generator can propose
+   mappings across both roles and site variants. Any equivalent graph mappings must
+   preserve types and site roles. Validate map rows strictly: a temporary map probe with
+   a duplicate key, NaN and a trailing field was accepted and the earlier row was
+   overwritten. Require exact arity, unique keys, known types, and finite values. The
+   charge column is currently an unused representative, and some labels cover atoms with
+   different charges. Remove it or store per-atom charge evidence with the permutation.
+   Have the generator write a candidate or check the committed file before explicit
+   replacement. `load_fragment` still perceives bonds on isolated XYZs. Keep that
+   operation distinct from typing, and save or qualify the resulting graph for pinned
+   fixtures. [Map loader](../../../tests/tMMFF/epair/paolo_sr.py#L34) ·
+   [Runtime mapping](../../../tests/tMMFF/epair/epair_scan.py#L88) ·
+   [Generator](../../../tests/tMMFF/epair/gen_scan_type_map.py#L25)
+2. **Remove the oracle label collision at the input boundary (G4.2/G4.3).** A first-frame
+   audit of 396 orientation files validated the map for all 320 files with supplied
+   typed monomers. The other 76 require HF. Of the 320 mapped files, 108 reuse at least
+   one reference label for different fitted types across fragments. For example,
+   `C4H3NO2-A1_C4H5N-D1-y.xyz` has `H_N → H5/H4`. Export an evaluation-only typed copy of
+   the checked frames, retaining atom order, coordinates, RESP and `n0`. Use the compiled
+   FitREQH adapter with the production type and site tables, or give it explicit fitted
+   type IDs and coordinates. Run the independent reference builder for site parity and
+   its explicit-coordinate evaluator for kernel parity. Feed both from the same bundle.
+   The current subprocess hardcodes model scalars and loads a fitting DOF file. Verify
+   effective coefficients and zero dummy charges after setup. Compare cross-fragment
+   energy differences by channel and compare forces on selected frames. Include an
+   `H_N` collision and a type/charge mismatch as regressions. Use the actual chosen
+   slice for mapping. [Current oracle](../../../tests/tMMFF/epair/fitref_oracle.py#L50) ·
+   [Subprocess settings](../../../tests/tMMFF/epair/fitref_eval_subprocess.py#L24) ·
+   [Explicit reference adapter](../../../tests/tMMFF/epair/gen_goldens.py#L63)
+3. **Make the mandatory G3 comparison a convergence test.** On the GTX 1650 the current
+   HCOOH test printed `PASS` with terminal atom residuals of **0.61742 and 0.61650 eV/Å**
+   in the full and ablated runs. Its small 600-step displacement is inconclusive.
+   Require both runs to pass atom and projected π residual gates and check finite
+   values. Align by stable atom identity, remove rigid body motion and report internal
+   bond/angle changes and geometry overlays. Use `orig2atom` before indexing packed
+   arrays. Hydroxyl H8 is input atom 4 and builder atom 3, so the current rotation
+   probe's `F[iH8]` is for the formyl hydrogen. Its nearest-site distance can also select
+   the hydroxyl hydrogen's own dummy. Measure the intended carbonyl-site/H8 contacts and
+   subtract force **vectors** at identical positions before taking norms. For the
+   conformer scan use finite differences of channel energy along the rebuild path,
+   which includes motion of the affected sites. Use H2-only and SR-only ablations to
+   locate any distortion. Keep D3 and add a selective reciprocal exclusion if an
+   identified contact is shown to matter at realistic stiffness. This geometry probe
+   requires no bonded torsion term.
+   [Distortion test](../../../tests/tMMFF/epair/test_intramolecular_hbond_distortion.py#L37) ·
+   [Rotation probe](../../../tests/tMMFF/epair/probe_intramolecular_torsion.py#L39)
+4. **Separate dataset coverage from relaxation scope (G4.4/G5).** The matrix CLI
+   constructs only `A1/D1-y` names. The snapshot contains 198 files with the first
+   fragment labeled acceptor and 198 with it labeled donor. Use a manifest of full
+   filenames and slices and use `n0` for fragment order. Record the full file/site/slice
+   identity in every artifact path. The current atom-map JSON filename omits site and
+   slice, and the curve names still omit site/orientation. Record data and bundle
+   revisions and validate unique frame keys and finite energies, charges and distances
+   before writing. Reuse OpenCL contexts and upload static topology at setup. Preserve
+   single-precision, one-writer gather. Continue rigid coverage with the current
+   planar-N reference geometry. Keep planar-N removal or face symmetrization pending
+   Paolo's answer, and add mirrored approaches and neighbor-order tests. Torsions,
+   halide setup and small water angular refinements remain outside the immediate work.
+   [Matrix driver](../../../tests/tMMFF/epair/eval_scan_matrix.py) ·
+   [Scan outputs](../../../tests/tMMFF/epair/eval_scan_pairs.py#L44)
 
 ## Independent review of `abf3a1ed`
 
@@ -398,6 +597,9 @@ can have 1–4+ mixed contacts inside SRcut, so quantify the extra production te
   can continue through the matrix and still return a failing aggregate status.
 
 ### G5 — Relaxation validation beyond water [after G3/G4 and R1/R2/R5]
+
+Begin with the qualified in-plane and pyramidal sites. Keep the planar-N decision open
+and apply the current scope decisions above when reading earlier restraint proposals.
 
 - Multi-molecule relaxation through the generic driver: hetero-dimers (e.g. H2O–HCONH2),
   verify binding energies/geometries against literature or scan minima as first approximation.
