@@ -118,6 +118,67 @@ site actually declared by the type.
   constrains the total; channel-level would aid debugging if a failure appears); G5 role-specific
   bonded restraints (detailed guidance in the review below).
 
+## USER DIRECTIVES (2026-12-03) — binding decisions, do not lose
+
+**D-G3 (intramolecular epair policy)**: user confirms fitting computes only cross-fragment
+interactions; the general forcefield does not distinguish fragments — exclusions 1-2/1-3,
+1-4 ARE computed. Constant energy offsets do not matter (compare energy DIFFERENCES in parity,
+never absolute). **The real problem is FORCES**: strong intramolecular epair/H2 interactions
+with steep gradients can bend molecular geometry. Canonical worst case: HCOOH — carbonyl =O-e
+lone pairs sit close to the H-O hydrogen intramolecularly with opposite H-bond pseudocharges
+(strong e···H attraction), resisted only by angular stiffness of C=O-e, C-O-H, O-C=O.
+**MANDATORY TEST (user: "extremely important, NOTE IT BEFORE WE FORGET")**: relax monomer
+geometry WITH and WITHOUT the intramolecular H-bond/SR effect (zeroing the H-bond correction
+amplitude / epair SR lanes — for a monomer this is exactly the intramolecular ablation),
+measure how much the geometry bends for REALISTIC angular stiffness, and **plot the relaxed
+geometries directly, with and without**. If distortion is too strong for realistic stiffness,
+add the offending pairs to exclusions — but SELECTIVELY (only the H-bond-critical pairs,
+NOT a blanket all-1-4 exclusion).
+
+**D-N (planar conjugated nitrogen)**: user inclination — the perpendicular epair on planar
+conjugated N (amide HCONH2, pyrrole C4H5N/C4H3NO2) should probably be REMOVED (lone pair is
+delocalized in the pi-system, not a localized acceptor). BUT uncertain how Paolo fitted it —
+keep OPEN for discussion with Paolo — **the symmetry breaking (single-face epair) is the core
+problem to raise with him**. Pyridine N (in-plane sp2 lone pair) and aliphatic pyramidal N
+are fine — solve those first.
+
+**D-misc answers (user, 2026-12-03)**:
+- Torsions: Paolo fitted ONLY H-bonds, nothing else. MMFF deliberately has no torsions —
+  pi-pi alignment plays that role. NOT in scope for this campaign.
+- HF/HCl/HBr: SHOULD have one epair or sigma hole each (linear s-H-F-e arrangement) —
+  but low priority here.
+- Water 104.5-vs-109.5 angular equilibrium split: tiny effect, explicitly not important.
+- 12 meV relaxation gap: small error, worth noting, not a priority.
+- **TYPE ASSIGNMENT MUST COME DIRECTLY FROM XYZ LABELS**: atom types are the first-column
+  labels of the .xyz file and MUST be preserved as-is. Topology-based type assignment is a
+  fallback for UNLABELED input only — never override explicit labels. (User is emphatic:
+  the charge-fingerprint remapping machinery implemented in epair_scan is the wrong design
+  wherever explicit labels exist.)
+
+**D-types resolution (implemented 2026-12-03)**: investigation of Paolo's fit pipeline
+(01-set_inputs.sh / 01-init_dofs.sh / dofSelection_run.dat in fitREQH) established the ground truth:
+Paolo fits PER SYSTEM-GROUP, keyed by scan-file reference labels (H_N, O_3...); the same reference
+label legitimately yields different fitted values per species context (H_N->H1 ammonia, H6 formamide...);
+the email's H1-H8/N1-N7/O1-O4 are the exported species-resolved "big set" production types, and the
+mol_xyzs files ARE the authoritative atom-code key ("without the atom code, the parameters are useless").
+Therefore species-context-dependent correspondence is real and unavoidable — but it must be explicit
+frozen DATA, not runtime inference. Implemented:
+- `Paolos_Data/ScanTypeMap.dat` — frozen, versioned per-species scan-label -> production-type table
+  (36 entries, generated once by `gen_scan_type_map.py` with full charge/geometry evidence; any
+  regeneration diff is a reviewable event)
+- `epair_scan.load_species_mapping` rewired: frozen table is the AUTHORITATIVE typing source (missing
+  entry = hard error); the charge/geometry matching is retained purely as fail-loud cross-validation
+  that scan data and monomer xyz have not drifted
+- Verified numerically transparent: oracle parity 4/4 PASS at <=0.001 meV (unchanged), scan curves
+  bit-identical (HCONH2-H2O -0.1457 @2.05, RMS 3.10 meV).
+
+**D-G3 finding (implemented, 2026-12-03)**: intramolecular distortion test — the oracle
+offsets are ordinary 1-4+ vdW/Coulomb (production monomer intramolecular total −0.999432 eV
+matches the HCOOH offset −0.99945 eV exactly); epair/H2-specific intramolecular forces are
+small (max 0.037 eV/Å along the O-H torsion, REPULSIVE at cis, ~19 meV torsion bias) —
+NO significant bending, selective exclusions NOT mandatory on current evidence. Standing
+test: test_intramolecular_hbond_distortion.py; larger acceptors still unchecked.
+
 ## Review-completion implementation (2026-12-03, third session)
 
 - **G4.2 standing oracle test DONE** — `fitref_oracle.py` + `fitref_eval_subprocess.py` +

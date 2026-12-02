@@ -96,8 +96,21 @@ def load_species_mapping(species, scan_labels, scan_pos, scan_qs, i0, i1, atom_t
     mono_types, mono_pos, mono_qs = load_paolo_xyz(fname)
     fr = load_fragment(fname, atom_types)   # bonds perceived once per isolated monomer
     labels = scan_labels[i0:i1]; pos = scan_pos[i0:i1]; qs = scan_qs[i0:i1]
+    # AUTHORITATIVE typing: the frozen per-species scan-label -> production-type table (user directive
+    # 2026-12-03: types come from explicit versioned data, not runtime inference). cmap below is retained
+    # purely as fail-loud validation that scan charges/geometry still match the authoritative monomer xyz.
+    from paolo_sr import load_scan_type_map
+    tmap = load_scan_type_map()
+    types_local = []
+    for i in range(len(labels)):
+        key = (species, labels[i])
+        if key not in tmap:
+            raise KeyError(f"ScanTypeMap.dat has no entry for {key} — the frozen correspondence table is incomplete; regenerate with gen_scan_type_map.py and REVIEW THE DIFF")
+        types_local.append(tmap[key][0])
     cmap = map_fragment_types(labels, pos, qs, mono_types, mono_pos, mono_qs, atom_types, species)
-    types_local = [mono_types[cmap[i]] for i in range(len(labels))]
+    for i in range(len(labels)):   # evidence validation: independent charge/geometry matching must reproduce the frozen table exactly
+        if mono_types[cmap[i]] != types_local[i]:
+            raise ValueError(f"{species}: scan atom {i} ({labels[i]}): frozen table says {types_local[i]} but charge/geometry evidence says {mono_types[cmap[i]]} — scan data or monomer xyz drifted; DO NOT patch, review provenance")
     inv = np.empty_like(cmap); inv[cmap] = np.arange(len(cmap))
     bonds_local = [(int(inv[a]), int(inv[b])) for a, b in fr['bonds']]
     if verbose:

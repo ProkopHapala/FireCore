@@ -28,6 +28,24 @@ BUNDLE = os.path.join(DATA, "EpairTypes.dat")
 
 REQUIRED_CONFIG = ('sr_model', 'SRcut', 'Lepairs', 'kMorse', 'Rdamp', 'ihbond', 'sEpairs')
 
+SCAN_TYPE_MAP = os.path.join(DATA, "ScanTypeMap.dat")
+
+
+def load_scan_type_map(fname=SCAN_TYPE_MAP):
+    """Load the FROZEN scan-label -> production-type correspondence (ScanTypeMap.dat).
+    Returns dict (species, scan_label) -> (production_type, scan_charge).
+    This table is the AUTHORITATIVE typing source for scan validation (user directive 2026-12-03:
+    types come from explicit data, never runtime inference). Regenerate ONLY via gen_scan_type_map.py;
+    any diff is a reviewable event."""
+    out = {}
+    for line in open(fname):
+        line = line.strip()
+        if not line or line.startswith('#'): continue
+        a = line.split()
+        out[(a[0], a[1])] = (a[2], float(a[3]))
+    if not out: raise RuntimeError(f"ScanTypeMap {fname} is empty or unreadable — typing provenance missing")
+    return out
+
 
 def load_paolo_xyz(fname):
     """Parse Paolo's typed+charged xyz format: natom / comment / 'type x y z Qresp' per atom.
