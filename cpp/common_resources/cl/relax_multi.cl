@@ -149,6 +149,10 @@ inline float evalLinearAnglePN( const float4 hr1, const float4 hr2, float k, __p
 }
 
 // evaluate angular force and energy for pi-pi alignment interaction
+// NOTE (conjugation rule, user directive 2026-12-03 — see doc/Tasks/HbondEpair/design_axioms_and_architecture.md):
+// this alignment is what keeps conjugated systems planar in MMFFsp3 (replacing UFF torsions). For it to act on
+// carboxylic -OH / phenol / aniline type groups, the O_3/N_3 atoms adjacent to pi-systems must carry pi-orbitals
+// even though strictly they have none — deliberate MMFFsp3 parameterization rule, unnecessary in UFF.
 inline float evalPiAling( const float3 h1, const float3 h2,  float K, __private float3* f1, __private float3* f2 ){  // interaction between two pi-bonds
     float  c = dot(h1,h2); // cos(a) (assumes that h1 and h2 are normalized)
     float3 hf1,hf2;        // working forces or direction vectors

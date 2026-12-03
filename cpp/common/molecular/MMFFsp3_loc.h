@@ -31,6 +31,12 @@
 /// @details  MMFFsp3_loc stores and evaluates bonds and angles by functions and datastructures localized on "node" atoms (e.g. carbon, not capping atoms like hydrogen)     
 /// The dihedral angles and "inproper" dihedrals are not evaluated directly, but are simulated by angular terms invoilving explicit orientation of pi-orbitals on node atom (which are stored as 3D vectors, and dynamically updated)
 //  Torsions (proper dihedrals) are simulated by k_pp term (pi-pi alignment interaction) and plane-inversions (inproper dihedrals) are simulated by k_sp term (pi-sigma alignment interaction)
+//  CONJUGATION RULE (user directive 2026-12-03, see doc/Tasks/HbondEpair/design_axioms_and_architecture.md):
+//  strictly, hydroxyl/ether -O- and -NH- have no pi-orbital; but in MMFFsp3, O_3/N_3 atoms ADJACENT to a pi-system
+//  (benzene ring, carbonyl, ...) conjugate into it and MUST be assigned pi-orbitals, so that pi-pi alignment keeps
+//  the system planar (e.g. carboxylic -OH, phenols, anilines). In UFF this rule is unnecessary — explicit torsions
+//  play the same role. Whether a hydroxyl type carries npi>0 is therefore a deliberate forcefield-design choice,
+//  not a chemistry error.
 /// This is a local version of MMFFsp3, i.e. we store all parameters per atom, and we compute energy and forces for each atom separately. 
 /// The recoil forces on neighbors are stored in a temporary array fneigh. Which is latter assembled into the global force array fapos.
 /// This allows for efficient parallelization, since we avoid synchronization of the global force array fapos or using atomic operations.

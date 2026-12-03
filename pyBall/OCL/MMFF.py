@@ -545,6 +545,10 @@ class MMFF:
                 # Assign parameters
                 conf_index = 0  # Default configuration index, no longer using iconf
                 # Try to get neighbors for this atom, if available
+                # CONJUGATION RULE (user directive 2026-12-03, design_axioms_and_architecture.md axiom 3):
+                # O_3/N_3 adjacent to pi-systems (carbonyl, aromatic) MUST carry pi-orbitals in MMFFsp3
+                # although strictly they have none — pi-pi alignment is what keeps carboxylic -OH etc. planar.
+                # npi in the type table is therefore a deliberate forcefield-design choice, not chemistry.
                 conf_npi = max(int(getattr(atom_type, 'npi', 0)), int(npi_list[ia]))
                 conf_ne  = int(nep_list[ia])
                 if conf_npi <= 0:
@@ -613,6 +617,10 @@ class MMFF:
                         self.bKs[ia, k] = np.float32(kij)
 
                     # Assign Ksp
+                    # TODO CRITICAL (user directive 2026-12-03, design_axioms_and_architecture.md item D1):
+                    # this loop covers only REAL bonds (k < nbond); epair slots (nbond..nbond+ne) keep Ksp=0,
+                    # so lone pairs are NOT orthogonalized to the pi system and rotate freely around the bond
+                    # axis of terminal hosts (measured on carbonyl O). Epairs MUST be pi-coupled — mandatory fix.
                     if conf_npi > 0 or conf_ne > 0:
                         self.Ksp[ia, k] = atom_type.Ksp
                     else:

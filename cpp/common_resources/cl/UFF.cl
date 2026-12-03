@@ -18,6 +18,9 @@
 #define IDBG_ANGLE (0)    // angle index to trace, -1 disables
 #endif
 #ifndef IDBG_DIH
+// UFF: explicit torsions/inversions enforce planarity directly — the MMFFsp3 conjugation rule
+// (pi-orbitals on O_3/N_3 adjacent to pi-systems) is NOT needed here. See
+// doc/Tasks/HbondEpair/design_axioms_and_architecture.md (user directive 2026-12-03).
 #define IDBG_DIH   (0)    // dihedral index to trace, -1 disables
 #endif
 #ifndef IDBG_INV

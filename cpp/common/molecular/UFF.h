@@ -51,6 +51,13 @@ bool checkVec3Matches( int n, Vec3d* v, Vec3d* v_, const char* label, int iPrint
 }
 
 /// @brief Implements universal forcefield accodring to article J. Am. Chem. Soc. 1992, 114, 25, 10024–10035 @link https://doi.org/10.1021/ja00051a040 [ref] @endlink, or generally any bond-topology forcefield composed of bonds, angles, torsions (proper-dihedrals) and plane-inversions (improper-dihedrals)
+/// NOTE (user directive 2026-12-03 — see doc/Tasks/HbondEpair/design_axioms_and_architecture.md):
+/// MMFFsp3 is a simplification of this model replacing the costly 4-center terms — proper torsions by pi-pi
+/// alignment (Kpp), plane-inversions by pi-sigma orthogonalization (Ksp). Consequently the MMFFsp3 conjugation
+/// rule (pi-orbitals on O_3/N_3 adjacent to pi-systems) is NOT needed here — torsions/inversions enforce the
+/// same planarity directly. The epair/H-bond correction is a pure nonbonded spherical term, independent of
+/// which bonded model is used; porting it here requires only restraint parameters for epairs/sigma holes,
+/// no re-derivation.
 class UFF : public NBFF { public:
 
     // === inherited

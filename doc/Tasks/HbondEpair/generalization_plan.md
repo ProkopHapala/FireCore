@@ -16,6 +16,15 @@ reviewer blockers in [../../DevNotes/Hbond_epair_production_QC.md](../../DevNote
 
 See the [converged HCOOH results](#converged-hcooh-results) and the [remaining frozen-map follow-ups](#required-follow-ups-after-reviewing-319d74e8).
 
+**READ FIRST (2026-12-03)**: [design_axioms_and_architecture.md](design_axioms_and_architecture.md) —
+binding design axioms (bonded/nonbonded independence, conjugation rule, verbatim typing, epair pi-coupling
+mandate), architecture inventory (what exists where, incl. the python-builder duplication debt), and the
+prioritized mandatory-fix list D1–D7. Current top priorities from it:
+1. **D1**: Ksp/Kpp never assigned to epair slots — lone pairs azimuthally free (measured). MUST FIX.
+2. **D3/D4**: hydroxyl npi=0 contradicts the conjugation rule for carboxylic -OH (forcefield-author
+   decision needed) + baseline HCOOH planar twist (−41.7°) isolation.
+3. **D5/D6**: epair construction is python-only — port to C++ builder; production C++ driver after validation.
+
 ## Core semantics — typing-driven activation (user directive, this is the design axiom)
 
 **The explicit force-field type in a production XYZ determines eligibility for H-bond
