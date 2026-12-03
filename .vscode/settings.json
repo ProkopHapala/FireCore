@@ -1,0 +1,12 @@
+{
+    "cmake.sourceDirectory": "/home/prokophapala/git/FireCore/cpp",
+    "search.useIgnoreFiles": false,
+    "search.exclude": {
+        "**/cpp/Build*/**": true,
+        "**/node_modules/**": true,
+        "**/.git/**": true,
+        "**/__pycache__/**": true,
+        "**/*.npy": true,
+        "**/Bspline_PLQd*": true
+    }
+}

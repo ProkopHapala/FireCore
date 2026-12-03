@@ -42,7 +42,8 @@ tests/tSiNCs/sila_adamantane_dftb_vib/cache*.json
 node_modules
 .cache/
 .skeletons/
-.vscode/
+.vscode/*
+!.vscode/settings.json
 .devin/
 .dirac-symbol-index/
 tests/tSiNCs/OUT_*/
