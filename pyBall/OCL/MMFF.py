@@ -572,6 +572,15 @@ class MMFF:
                 self.apars[ia, 1] = np.sin(ang0)    # ssC1
                 self.apars[ia, 2] = atom_type.Kss * 4.0  # ssK
                 self.apars[ia, 3] = np.sin(atom_type.Asp * deg2rad)  # piC0
+                # CONJUGATION RULE (design_axioms_and_architecture.md axiom 3, fix D3/D4): an atom without own pi (npi=0,
+                # e.g. carboxylic -OH O_3, amine N_3) adjacent to a pi-system conjugates into it — its pi-vector must be a
+                # TRUE pi (orthogonal to its sigma bonds, piC0=0) so Kpp alignment with the neighbor pi keeps the group planar.
+                # With the table sp3 Asp (O_3: -37.745 deg) Kpp drags the pseudo-pi toward the neighbor pi and twists
+                # HCOOH to -41.7 deg (measured). Epairs of npi=0 hosts carry no Ksp, so the fitted sp3 epair geometry is untouched.
+                # Mirrors the C++ intent in MMFFBuilder::assignSp3Params (npi_neigh>0 && npi==0).
+                npi_neigh = sum(1 for k in range(nbond) if 0 <= int(ngi[k]) < natom and int(npi_list[int(ngi[k])]) > 0)
+                if conf_npi == 0 and npi_neigh > 0:
+                    self.apars[ia, 3] = 0.0
 
 
                 if verbosity > 0: print( "nbond", nbond )
