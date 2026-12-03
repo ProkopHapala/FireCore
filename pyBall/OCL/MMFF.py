@@ -7,6 +7,11 @@ from . import MMparams
 Lepair = 1.5    # Example bond length for electron pairs
 Kepair = 100.0  # Example bond stiffness for electron pairs
 deg2rad = np.pi / 180.0
+# G.1.7 (design_axioms_and_architecture.md): C++ MMFFBuilder::Ksp_Scale=3 is INTENTIONAL production
+# semantics (compensates UFF↔MMFFsp3 stiffness). Apply to Ksp AND Kpp on real bonds so python PN
+# matches C++. Legacy bEPairs epair slots stay unscaled (C++ line ~3780); PN epair slots ARE scaled
+# because C++ PN inserts dummies before export so they go through the scaled real-bond path.
+Ksp_Scale = 3.0
 
 verbosity = 0
 
@@ -625,21 +630,13 @@ class MMFF:
                         self.bLs[ia, k] = np.float32(rij)
                         self.bKs[ia, k] = np.float32(kij)
 
-                    # Assign Ksp
-                    # TODO CRITICAL (user directive 2026-12-03, design_axioms_and_architecture.md item D1):
-                    # this loop covers only REAL bonds (k < nbond); epair slots (nbond..nbond+ne) keep Ksp=0,
-                    # so lone pairs are NOT orthogonalized to the pi system and rotate freely around the bond
-                    # axis of terminal hosts (measured on carbonyl O). Epairs MUST be pi-coupled — mandatory fix.
+                    # Assign Ksp / Kpp (×Ksp_Scale = C++ production; see module Ksp_Scale comment)
                     if conf_npi > 0 or conf_ne > 0:
-                        self.Ksp[ia, k] = atom_type.Ksp
+                        self.Ksp[ia, k] = atom_type.Ksp * Ksp_Scale
                     else:
                         self.Ksp[ia, k] = 0.0
-
-                    # Assign Kpp
-                    #nej  = nep_list[ja]
-                    #npij = npi_list[ja]
                     if atom_type.Kpp > 0 and jtyp.Kpp > 0:
-                        self.Kpp[ia, k] = np.sqrt(atom_type.Kpp * jtyp.Kpp)
+                        self.Kpp[ia, k] = np.sqrt(atom_type.Kpp * jtyp.Kpp) * Ksp_Scale
                     else:
                         self.Kpp[ia, k] = 0.0
 
@@ -919,9 +916,10 @@ class MMFF:
             # evaluates evalAngCos(hpi,h,Ksp,par.w) for ANY slot with Ksp>0, so lone pairs of pi-bearing hosts
             # (carbonyl O) are held in the sigma plane and cannot rotate freely around the bond axis. Hosts
             # without pi (npi=0: water/hydroxyl O, amine N) rely on sigma-sigma angles, which is correct for sp3.
+            # G.1.7: ×Ksp_Scale — C++ PN inserts dummies before toMMFFsp3_loc so epair slots take the scaled real-bond path.
             if int(self.npi_list[host]) > 0:
                 htname = self._pn_atom_type_name(mol, host, atom_types)
-                self.Ksp[host,k] = atom_types[htname].Ksp
+                self.Ksp[host,k] = atom_types[htname].Ksp * Ksp_Scale
 
         # Validate reciprocal connectivity before exposing the export.
         for ia in range(natoms1):
@@ -963,9 +961,9 @@ class MMFF:
 
         self.make_back_neighs()
         self.excl = self._make_excl_pn(self.neighs)
-        if pipos0 is not None:
-            self.pipos = np.zeros((natoms1,3), dtype=np.float32)
-            self.pipos[:min(natom0,pipos0.shape[0])] = pipos0[:min(natom0,pipos0.shape[0])]
+        # pipos must match the vector-tail DOFs (apos[natoms:natoms+nnode]); pi1_hosts overwrite was only
+        # applied to apos1 — copying stale pipos0 left self.pipos out of sync (G.1.4 parity trap).
+        self.pipos = apos1[natoms1:natoms1+nnode, :3].copy()
         print(f"MMFF::toMMFFsp3_loc_PN() DONE natoms={self.natoms} nnode={self.nnode} idum0={self.idum0} ndum={self.ndum}", flush=True)
 
     def _propagate_pi_dirs(self, mol, npi_list, *, min_norm=0.7, max_iter=4):

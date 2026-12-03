@@ -1147,7 +1147,8 @@ void printPBCshifts(){
         //if( builder.checkNeighsRepeat( true ) ){ printf( "ERROR: some atoms has repating neighbors => exit() \n"); exit(0); };
         builder.autoAllConfEPi  (           ); 
         builder.setPiLoop       ( 0, -1, 10 ); // setup pi-orbitals
-        if(bEpairs)builder.addAllEpairsByPi( );    
+        if(bEpairs)builder.addAllEpairsByPi( );
+        if(bEpairs)builder.addSigmaHoles( );   // G.1.1/G.1.2: donor-H sigma holes (was only in buildBondsAndEpairs)
         //builder.printAtomConfs(false, false );
         //builder.printAtomConfs(false, true );
         // TBD here FF params are assigned already, but types are not yet found out...
@@ -1360,7 +1361,8 @@ void printPBCshifts(){
         if( builder.checkNeighsRepeat( true ) ){ printf( "ERROR: some atoms has repating neighbors => exit() \n"); exit(0); };
         builder.autoAllConfEPi  ( ia0 );
         builder.setPiLoop       ( ic0, -1, 10 );
-        if(bEpairs)builder.addAllEpairsByPi( ia0=0 ); 
+        if(bEpairs)builder.addAllEpairsByPi( ia0=0 );
+        if(bEpairs)builder.addSigmaHoles( );   // G.1.1/G.1.2: donor-H sigma holes
 
         builder.checkConfsValid( );
         //builder.printAtomConfs(false, false );
@@ -1407,13 +1409,40 @@ void printPBCshifts(){
         builder.checkBondsOrdered( true, false );
 
         if( bUFF ){  // according to UFF
-            MM::UFFBuilder uff_builder;
-            uff_builder.cloneFrom(builder);
-            uff_builder.assignUFFtypes( 0, bCumulene, true, b141, bSimple, bConj); 
-            uff_builder.assignUFFparams( 0, true );
-            uff_builder.toUFF( ffu, true );
+            if(bPNLayout){
+                // G.2 / F.5: shared epair construction already on `builder`; export UFF restraints + PN metadata.
+                // Verbatim XYZ types (no assignUFFtypes) — same axiom-4 ruling as the MMFFsp3 PN path.
+                // Dihedral/inversion azimuth restraints for sp2 hosts are still TODO (bonds+angles cover water).
+                printf("makeMMFFs: bUFF+bPNLayout → toUFF_PN (verbatim types, epair Lepair/Kepair restraints)\n");
+                const int nBuilderAtoms = (int)builder.atoms.size();
+                builder.sortConfAtomsFirstDummiesTail();
+                MM::UFFBuilder uff_builder;
+                uff_builder.cloneFrom(builder);
+                uff_builder.assignUFFparams_PN( builder.Lepair, builder.Kepair, 0, true );
+                uff_builder.toUFF( ffu, true );
+                builder.setupPNMetadataUFF( ffu, (int)builder.atoms.size() );
+                // Copy PN nonbonded config onto UFF (setPNConfig writes ffl; makeMMFFs syncs after construction)
+                ffu.sr_model=ffl.sr_model; ffu.SRcut=ffl.SRcut; ffu.sEpairs=ffl.sEpairs;
+                ffu.Rdamp=ffl.Rdamp; ffu.alphaMorse=ffl.alphaMorse;
+                ffu.bSubtractBondNonBond=false; ffu.bSubtractAngleNonBond=false; // PN uses direct excl rows
+                ffu.bNonBondNeighs=true; ffu.bExclusion2=true;
+                printf("makeMMFFs UFF+PN: natoms=%i idum0=%i ndum=%i nbonds=%i nangles=%i sr_model=%i (builderAtoms was %i)\n",
+                    ffu.natoms, ffu.idum0, ffu.ndum, ffu.nbonds, ffu.nangles, ffu.sr_model, nBuilderAtoms);
+            }else{
+                MM::UFFBuilder uff_builder;
+                uff_builder.cloneFrom(builder);
+                uff_builder.assignUFFtypes( 0, bCumulene, true, b141, bSimple, bConj); 
+                uff_builder.assignUFFparams( 0, true );
+                uff_builder.toUFF( ffu, true );
+            }
         }else{      // according to MMFF
-            builder.assignTypes();
+            // Axiom 4 / G.1: typed XYZ labels are authoritative — assignTypes() rewrote C_2→C_R on C4H3NO2
+            // and broke Kpp/apars parity with the python reference. Skip under PN layout.
+            if(bPNLayout){
+                printf("makeMMFFs: bPNLayout → skip assignTypes (verbatim XYZ types)\n");
+            }else{
+                builder.assignTypes();
+            }
             if( ffl.bTorsion ){ builder.assignTorsions( true, true ); }  //exit(0);
 
             builder.printAtomConfs();
@@ -1490,7 +1519,12 @@ void printPBCshifts(){
             ffu.go = &go;
             nbmol.evalPLQs(gridFF.alphaMorse);
             if(bExclusion2){
-                ffu.makeSecondNeighs();
+                if(bPNLayout){
+                    if(!ffu.excl){ printf("ERROR MolWorld_sp3::makeFFs(): UFF+PN requires prebuilt excl from setupPNMetadataUFF => Exit()\n"); exit(0); }
+                    printf("makeFFs: UFF+PN keeping prebuilt excl rows\n");
+                }else{
+                    ffu.makeSecondNeighs();
+                }
                 ffu.printSecondNeighs();
             }
             ffu.atomForceFunc = [&](int ia,const Vec3d p,Vec3d& f)->double{    
@@ -1558,6 +1592,8 @@ void printPBCshifts(){
             if(bCheckInit){
                 idebug=1;
                 ffl.checkREQlimits();
+                // #35: Ass=180 sigma-hole hosts used to NaN in legacy evalAngleCosHalf (fr/=4*c*s at θ=180).
+                // Fixed via evalAngleCosHalf_dispatch → _linearEq; re-enable CPU NaN gate for PN.
                 ffl.eval_check();
                 //ff4.eval_check();
                 //ff .eval_check();
@@ -1806,28 +1842,39 @@ virtual void clear( bool bParams=true, bool bSurf=false ){
     }
 
     /// Configure additive PN nonbonded evaluation. Activation must happen before molecule initialization because D4 disables legacy charge transfer in the PN path.
-    void setPNConfig( int sr_model_, double SRcut_, double sEpairs_ ){
-        if( sr_model_!=0 && sr_model_!=4 ){ printf("ERROR MolWorld_sp3::setPNConfig(): unsupported sr_model=%i (v1 supports only 0=off,4=SR4) => Exit()\n", sr_model_); exit(EXIT_FAILURE); }
+    /// Production FitREQ_PN: sr_model=3 (SR3 sech), SRcut=4.0, Rdamp=0 (exact Coulomb), alphaMorse=1.6. sr_model=4 kept for campaign/legacy SR4 tests.
+    void setPNConfig( int sr_model_, double SRcut_, double sEpairs_, double Rdamp_=0.0, double alphaMorse_=1.6 ){
+        if( sr_model_!=0 && sr_model_!=3 && sr_model_!=4 ){ printf("ERROR MolWorld_sp3::setPNConfig(): unsupported sr_model=%i (supported: 0=off,3=SR3 production,4=SR4) => Exit()\n", sr_model_); exit(EXIT_FAILURE); }
         if( !std::isfinite(SRcut_) || SRcut_<=0.0 ){ printf("ERROR MolWorld_sp3::setPNConfig(): invalid SRcut=%.17g => Exit()\n", SRcut_); exit(EXIT_FAILURE); }
         if( !std::isfinite(sEpairs_) ){ printf("ERROR MolWorld_sp3::setPNConfig(): non-finite sEpairs=%.17g => Exit()\n", sEpairs_); exit(EXIT_FAILURE); }
+        if( !std::isfinite(Rdamp_) || Rdamp_<0.0 ){ printf("ERROR MolWorld_sp3::setPNConfig(): invalid Rdamp=%.17g => Exit()\n", Rdamp_); exit(EXIT_FAILURE); }
+        if( !std::isfinite(alphaMorse_) || alphaMorse_<=0.0 ){ printf("ERROR MolWorld_sp3::setPNConfig(): invalid alphaMorse=%.17g => Exit()\n", alphaMorse_); exit(EXIT_FAILURE); }
         ffl.sr_model=sr_model_;
         ffl.SRcut=SRcut_;
         ffl.sEpairs=sEpairs_;
-        printf("MolWorld_sp3::setPNConfig(sr_model=%i,SRcut=%.17g,sEpairs=%.17g)\n", ffl.sr_model, ffl.SRcut, ffl.sEpairs );
+        ffl.Rdamp=Rdamp_;           // NBFF default 1.0 is wrong for production PN (was the ~25% underbinding bug)
+        ffl.alphaMorse=alphaMorse_; // NBFF default 1.5; production kMorse=1.6
+        printf("MolWorld_sp3::setPNConfig(sr_model=%i,SRcut=%.17g,sEpairs=%.17g,Rdamp=%.17g,alphaMorse=%.17g)\n", ffl.sr_model, ffl.SRcut, ffl.sEpairs, ffl.Rdamp, ffl.alphaMorse );
     }
 
     /// Validate world-level mode restrictions for active PN evaluation. Legacy sr_model=0 returns immediately.
+    /// UFF+PN is allowed when bPNLayout (bonded UFF + OCL_UFF PN nonbond kernels).
     void validatePNActiveForEval(){
-        if(ffl.sr_model==0) return;
-        if(bUFF){ printf("ERROR MolWorld_sp3::validatePNActiveForEval(): PN nonbonded evaluation does not support UFF => Exit()\n"); exit(EXIT_FAILURE); }
-        if(!bMMFF){ printf("ERROR MolWorld_sp3::validatePNActiveForEval(): PN nonbonded evaluation requires bMMFF => Exit()\n"); exit(EXIT_FAILURE); }
+        const int sr = bUFF ? ffu.sr_model : ffl.sr_model;
+        if(sr==0) return;
+        if(!bUFF && !bMMFF){ printf("ERROR MolWorld_sp3::validatePNActiveForEval(): PN requires bMMFF or bUFF => Exit()\n"); exit(EXIT_FAILURE); }
         if(!bPNLayout){ printf("ERROR MolWorld_sp3::validatePNActiveForEval(): PN nonbonded evaluation requires bPNLayout=1 => Exit()\n"); exit(EXIT_FAILURE); }
         if(bPBC){ printf("ERROR MolWorld_sp3::validatePNActiveForEval(): periodic PN evaluation is unsupported in v1 (D8 isolated molecules) => Exit()\n"); exit(EXIT_FAILURE); }
         if(bSurfAtoms){ printf("ERROR MolWorld_sp3::validatePNActiveForEval(): surface/GridFF PN evaluation is unsupported in v1 => Exit()\n"); exit(EXIT_FAILURE); }
         if(!bNonBondNeighs){ printf("ERROR MolWorld_sp3::validatePNActiveForEval(): PN requires direct neighbor-driven evaluation bNonBondNeighs=1 => Exit()\n"); exit(EXIT_FAILURE); }
         if(!bExclusion2){ printf("ERROR MolWorld_sp3::validatePNActiveForEval(): PN requires direct 1-2/1-3 exclusions bExclusion2=1 => Exit()\n"); exit(EXIT_FAILURE); }
-        if(ffl.bSubtractBondNonBond || ffl.bSubtractAngleNonBond){ printf("ERROR MolWorld_sp3::validatePNActiveForEval(): PN direct exclusions require bSubtractBondNonBond=0 and bSubtractAngleNonBond=0 (got %i,%i) => Exit()\n", (int)ffl.bSubtractBondNonBond, (int)ffl.bSubtractAngleNonBond); exit(EXIT_FAILURE); }
-        ffl.validatePNConfig();
+        if(bUFF){
+            if(ffu.bSubtractBondNonBond || ffu.bSubtractAngleNonBond){ printf("ERROR MolWorld_sp3::validatePNActiveForEval(): UFF+PN requires bSubtractBondNonBond=0 and bSubtractAngleNonBond=0 (got %i,%i) => Exit()\n", (int)ffu.bSubtractBondNonBond, (int)ffu.bSubtractAngleNonBond); exit(EXIT_FAILURE); }
+            ffu.validatePNConfig();
+        }else{
+            if(ffl.bSubtractBondNonBond || ffl.bSubtractAngleNonBond){ printf("ERROR MolWorld_sp3::validatePNActiveForEval(): PN direct exclusions require bSubtractBondNonBond=0 and bSubtractAngleNonBond=0 (got %i,%i) => Exit()\n", (int)ffl.bSubtractBondNonBond, (int)ffl.bSubtractAngleNonBond); exit(EXIT_FAILURE); }
+            ffl.validatePNConfig();
+        }
     }
 
     __attribute__((hot))  

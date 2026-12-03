@@ -41,10 +41,16 @@ def parse_scan_frames(fname, slice_tag='z 00'):
 
 
 def parse_pair_name(fname):
-    """'H2O-A1_HCONH2-D1-y.xyz' -> ('H2O','HCONH2') acceptor/donor species names."""
+    """Return (frag0_species, frag1_species) from basename.
+
+    For acceptor-first files ('H2O-A1_HCONH2-D1-y.xyz') this is (acceptor, donor).
+    For donor-first files ('HCONH2-D1_H2O-A1-y.xyz') it is (donor, acceptor) — role names
+    in callers are labels for fragment order, not physics roles. Rigid scans keep frag0 fixed
+    and translate frag1 in both orientations.
+    """
     base = os.path.basename(fname).replace('.xyz', '')
-    acc, don = base.split('_')
-    return acc.split('-')[0], don.split('-')[0]
+    a, b = base.split('_')
+    return a.split('-')[0], b.split('-')[0]
 
 
 def label_element(label):

@@ -1890,15 +1890,29 @@ class MolecularDynamics(OpenCLBase):
             R = srp[idum0:idum0 + ndum, 0]
             if np.any(R <= 0): raise ValueError(f"pack_system preflight: SR3 requires positive epair radii R0; found min {R.min():.4f} (negative/zero R0 overflows sech exponent — the SR3 NaN channel)")
         if getattr(mmff, 'excl', None) is not None:
+            # Exclusion keys may be bare atom IDs (isolated / pre-encode) OR image-encoded
+            # ((ipbc+1)<<24)|atom for PBC. Preflight must not treat encoded keys as bare IDs
+            # (that falsely fails chain_1_3 / multi_image before the kernel runs).
             rows = mmff.excl.reshape(-1, 16)
+            nPBC = getattr(self, 'nPBC', (0, 0, 0))
+            nx, ny, nz = (int(nPBC[0]), int(nPBC[1]), int(nPBC[2]))
+            nimg = (2 * nx + 1) * (2 * ny + 1) * (2 * nz + 1)
             for ia in range(rows.shape[0]):
                 r = rows[ia]; valid = r[r != -1]
                 if len(valid):
-                    if np.any(valid < 0) or np.any(valid >= natoms): raise ValueError(f"pack_system preflight: excl row {ia} has out-of-range atom id")
-                    if np.any(np.diff(valid) <= 0): raise ValueError(f"pack_system preflight: excl row {ia} not sorted ascending / has duplicates: {valid}")
-                    # -1 entries must trail: no valid id may follow a -1
+                    vu = valid.astype(np.uint32)
+                    atoms = (vu & np.uint32(0x00FFFFFF)).astype(np.int64)
+                    imgs  = (vu >> np.uint32(24)).astype(np.int64)  # 0 = bare atom; >=1 = +1-encoded image key
+                    if np.any(atoms < 0) or np.any(atoms >= natoms):
+                        raise ValueError(f"pack_system preflight: excl row {ia} has out-of-range atom id (decoded): {atoms}")
+                    encoded = imgs > 0
+                    if np.any(encoded) and (np.any(imgs[encoded] < 1) or np.any(imgs[encoded] > nimg)):
+                        raise ValueError(f"pack_system preflight: excl row {ia} has out-of-range +1-encoded image key imgs={imgs[encoded]} (allowed 1..{nimg})")
+                    if np.any(np.diff(valid.astype(np.int64)) <= 0):
+                        raise ValueError(f"pack_system preflight: excl row {ia} not sorted ascending / has duplicates: {valid}")
                     firstm1 = np.argmax(r == -1) if np.any(r == -1) else 16
-                    if np.any(r[firstm1:] != -1): raise ValueError(f"pack_system preflight: excl row {ia} has entries after -1 terminator (not -1-terminated packing)")
+                    if np.any(r[firstm1:] != -1):
+                        raise ValueError(f"pack_system preflight: excl row {ia} has entries after -1 terminator (not -1-terminated packing)")
         if getattr(mmff, 'epairHost', None) is not None:
             hosts = np.asarray(mmff.epairHost)
             if np.any(hosts < 0) or np.any(hosts >= idum0): raise ValueError(f"pack_system preflight: epairHost out of real-atom range [0,{idum0}): min {hosts.min()} max {hosts.max()}")

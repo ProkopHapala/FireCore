@@ -1,56 +1,162 @@
 ---
 type: TaskMaster
-title: H-bond epair corrections — multi-agent implementation plan
-description: Shared contracts and dependency-ordered tasks for porting FitREQ_PN into CPU and OpenCL MMFF
-tags: [FitREQ_PN, epair, orchestration, task-master]
-timestamp: 2026-12-01
+title: H-bond epair corrections — campaign inventory (done/open)
+description: Living ledger of all HbondEpair workstreams — original multi-agent waves plus production, generalization, C++ parity, UFF
+tags: [FitREQ_PN, epair, orchestration, task-master, inventory]
+timestamp: 2026-12-03
 contract_version: 4
-status: gate-0-passed-wave-1-authorized
+status: inventory-live-v1-open-pbc-prod-and-scale-perf
 ---
 
-# HbondEpair — task master
+# HbondEpair — task master (inventory)
 
-Port the FitREQ_PN dummy–real short-range law and explicit Cartesian forces to FireCore. Establish frozen-fragment reference parity, verify the production CPU, C++ OpenCL and PyOpenCL paths, then compare fused and split OpenCL gathers. Read the [source review](../../DevNotes/Hbond_epair_implementation_review.md), this master and your assigned packet. FireCore baseline is `85cf4f32cb8b3ff3c5c2cb017669edda9eae9e97` and the FitREQH reference is `34bc2664ac547926759403f627cc0b829b711adb`. Capture actual source revisions, fixture hashes, commands and build flags in each handoff.
+Living done/open ledger for the whole H-bond / FitREQ_PN campaign. Original multi-agent packets and contracts (C1–C5) remain below as the frozen v1 record. Checkboxes use `[*]` = done / closed, `[ ]` = open. Cross-refs: [production_completion_plan.md](production_completion_plan.md), [generalization_plan.md](../generalization_plan.md), [design_axioms_and_architecture.md](../design_axioms_and_architecture.md).
 
-## Agent dispatch checklist — copy/paste assignments
+## Campaign inventory (2026-12-03)
 
-Copy the assigned line into a worker session. Workers own only their packet's files and artifact paths. Paths given relative to a test or source directory resolve within that directory. Send results to the coordinator with changed files, commands, observed errors and artifact paths. The coordinator records acceptance and edits this master. Run tests synchronously with full output. Serialize jobs using the same GPU. Independent work in a wave can proceed without the GPU while another worker uses it. No execution is authorized by this plan review.
+### Phase 0 — Gate / contracts
+
+0. [*] Gate 0 C1 decisions frozen (SR4 initially; later production = SR3+H2+Rdamp=0+α=1.6). Contract v4.
+
+### Phase 1 — Multi-agent v1 waves (isolated PN, synthetic coeffs) — ALL CLOSED 2026-12-01
+
+1. [*] A1 CPU radial evaluators (`agent01_sr_evaluators_cpu.md`)
+2. [*] A2 OpenCL radial evaluators (`agent02_sr_evaluators_ocl.md`)
+3. [*] A3 Topology / layout (`agent03_topology.md`) — clone excl deep-copy fixed; v1 sigma-holes deferred then restored in production phase
+4. [*] A4 Reference goldens (`agent04_goldens.md`)
+5. [*] A5 OpenCL baseline + real-only pass (`agent05_gpu_baseline.md`)
+6. [*] A6 CPU integration (`agent06_cpu_integration.md`) — D5 REQ.y mixing fix
+7. [*] A7 Fused OpenCL (`agent07_gpu_fused.md`)
+8. [*] A8 Split OpenCL (`agent08_gpu_split.md`) — fused↔split device PASS
+9. [*] A9 C++/Python OpenCL host integration (`agent09_python_driver.md`) — 13/13 driver tests
+10. [*] A10 End-to-end parity (`agent10_validation_parity.md`)
+11. [*] A11 Benchmarks (`agent11_benchmarks.md`) — split preferred above ~40 atoms/sys
+12. [*] Final v1 integration + supported-scope record
+13. [*] PBC follow-up (`pbc_followup_design.md`) — image-aware excl keys; oracle matrix PASS
+
+### Phase 2 — Production completion (Paolo SR3+H2+sigma holes) — [production_completion_plan.md](production_completion_plan.md)
+
+14. [*] S1 SR3 kernel mixing oracle-validated (~5e-6)
+15. [*] S2 Native typed+charged xyz pipeline (Paolo AtomTypes / mol_xyzs)
+16. [*] S3 Sigma holes via typed donor-H nodes; 180° angle singularity fix; ndum=8 water dimer
+17. [*] S4 H2 isotropic Morse attractive-branch correction (GPU + oracle)
+18. [*] S5 CPU SR3+H2 / production config unlock — closed by later C++ work (F.2): `setPNConfig`/`validatePNConfig`/`makeKernels_PN` SR3+SR_MIX_SR3; Rdamp=0 α=1.6; `test_cpp_production_relax.py` PASS
+19. [*] S6 Water dimer scan acceptance vs wb97m (−0.1914 vs −0.1927 eV @ 2.00 Å)
+
+### Phase 3 — Generalization (any-molecule / scans) — [generalization_plan.md](../generalization_plan.md)
+
+20. [*] G1 Parameter bundle `EpairTypes.dat` + strict loader (`paolo_sr.py`)
+21. [*] G2 Generic builder/driver (`epair_system.py`, `test_build_monomers.py` 10/10); typed donor-H exemption; carbonyl local-frame fix
+22. [*] G3 Intramolecular policy characterization — HCOOH monomer ablation; **decision keep 1–2/1–3 excl as-is** (`test_intramolecular_hbond_distortion.py`)
+23. [*] G4.1 Scan harness + type map (`ScanTypeMap.dat`, charge-fingerprint → frozen map)
+24. [*] G4.2 Fitref-oracle starter — 4/4 then 6/6 pair oracle PASS @ ≤0.001 meV
+25. [*] G4.3 Float64 oracle tolerances / channel-level force decomposition — `test_g43_channel_forces.py` PASS (water RMS 0.0002 meV ≤0.02; H_N collision pair ≤0.5; channel additivity + FD plateau; 3 seeded perm freezes)
+26. [*] G4.4 Partial scan matrix (selected pairs + angular slices); HCOOH cyclic anomaly closed by carbonyl frame fix
+27. [*] G4.4 Full 198-pair wb97m-split matrix — `eval_scan_matrix.py --full`: **160 evaluated ok** / **38 skipped** (`no_monomer`, mostly HF — not physics-validated), 0 hard fail, **10.7 s**; CSV `out_scan/matrix_summary_full198.csv`. Gate = finite eval only; GPU↔DFT rms informational (fit-dominated; worst RMS ~81 meV / max ~273 meV on HCOOH-A2/NH3)
+28. [*] G5 starter assembly ranking — cyclic vs single HCOOH dimer (`test_g5_hcooh_ranking.py` −0.73 vs −0.45 eV)
+29. [*] G5 fuller assemblies — `test_g5_assemblies.py` PASS (hetero H2O↔HCONH2, CH2O–H2O, NH3–H2O + H2O trimer; movies `out_g5/movies/`); planar-N still #30
+30. [ ] Planar conjugated-N epair policy — PARKED until Paolo discussion
+
+### Phase 4 — C++ MMFFsp3 parity + production driver — [design_axioms_and_architecture.md](../design_axioms_and_architecture.md) F/G.1
+
+31. [*] G.1.1–G.1.10 C++↔python topology parity — `test_topology_typed.py` **10/10 PASS**
+32. [*] F.2 C++ production driver SR3 unlock + smoke (`test_cpp_production_relax.py`)
+33. [*] F.3 Intramolecular exclusion re-measure (HCOOH) — keep excl
+34. [*] F.4 G5 ranking starter (same as #28)
+35. [*] CPU `eval_check` NaN under bPNLayout — root cause: Ass=180 sigma-hole → `evalAngleCosHalf` `fr/=4*c*s` at θ=180; fixed via `evalAngleCosHalf_linearEq` + `_dispatch` (legacy body untouched); `ffl.eval_check()` re-enabled; H2O/HCOOH/… + topology 10/10 PASS
+36. [*] Per-channel/force parity + bond-transfer permutation freeze — covered by `test_g43_channel_forces.py` (additivity/FD + 3 perms; |dE|~1e-8 eV)
+37. [*] Perf: GPU context reuse — `eval_scan_pairs._get_shared_md` (matrix 160 pairs / 10.7 s); FIRE polish — CPU UFF must use `run_FIRE` (`run(dt=-1)` pre-existing-unstable cdamp=2); GPU UFF uses damped `run_uff_ocl`
+
+### Phase 5 — UFF path (axiom 1: shared construction, UFF-native restraints) — F.5 / G.2
+
+38. [*] UFF+PN shared construction — `assignUFFparams_PN` / `setupPNMetadataUFF` / dummies-tail sort
+39. [*] Epair bond+Ass-angle restraints (Lepair/Kepair; Ass≈180 → linear cosine); Bond.order≥1 before calcrij
+40. [*] CPU UFF+PN smoke — `test_uff_pn_build.py` PASS (FIRE; typed H2O ndum=4)
+41. [*] **GPU PN under UFF** — `OCL_UFF::makeKernels_PN` + `run_uff_ocl` (clear→PN→bonded ADD); validatePN allows UFF; Rdamp/α preserved; `test_uff_pn_gpu_smoke.py` PASS (Fmax finite nonzero)
+42. [*] UFF sp2 azimuth dihedrals/inversions — `assignUFFparams_azimuth_PN` (E–host–R–W, n=2,d=−1, k=Ksp×3) + `assignUFFparams_inversions_PN` (type.npi>0, nbond==3); `test_uff_pn_azimuth.py` PASS (H2O 0 dih; CH2O/HCOOH 4 dih + 6 inv)
+43. [*] PN xyz movies batch — `make_all_xyz_movies.py` → `out_relax/movies_xyz/` (monomers + pairs + UFF+PN H2O); G5 extras in `out_g5/movies/`
+44. [*] Deferred-end package closed 2026-12-03 except Paolo #30 — see #25/#27/#29/#36/#37
+
+### Phase 5b — Isolated release blockers (BEFORE Phase 6/7) — from production readiness review
+
+Order: **fitted inputs + isolated host parity first**, then qualify PBC, then benchmark verified paths.
+Full acceptance text: [design_axioms_and_architecture.md §Production readiness](../design_axioms_and_architecture.md).
+
+54. [ ] **C++ fitted-bundle loader** — Python loads `EpairTypes.dat`; C++ `loadSRTypeRecord` still defaults to synthetic table + parent walk. Smoke tests checking nonzero SR rows can PASS on synthetic data. Require same fitted bundle, resolved atom types, input charges, and per-atom SR coeffs across Python/C++/FP32 device buffers. Synthetic params only as explicit fixtures. Negative tests: missing/malformed/unknown/inactive types; successive in-process init.
+55. [ ] **Shared PN evaluation contract (MMFF + UFF)** — UFF CPU FIRE currently hits MMFF PN nonbond from a UFF calc; multi UFF CPU run modes use legacy LJ; GPU `eval_UFF_ocl`/scan is bonded-only while `run_uff_ocl` adds PN and ignores `Fconv`. One shared PN evaluator on active-backend buffers; ordered GPU force eval exposing nonbond+bonded totals at identical frozen coords; C++ MMFFsp3 bonded dispatch vs Python `getMMFFf4PN`. Gate: displaced multi-molecule fixture with mixed pairs + nonzero H2 — channel energies and **every** force component (real+dummy; MMFF pi tangents); assert PN increment ≠ bonded-only. Two replicas + disabled-mode check.
+56. [ ] **Scientific acceptance gates** — frozen site/slice manifest; FitREQH-attribute DFT residuals case-by-case (HCOOH-A2/NH3 done: GPU↔FitREQH 0.0002 meV → 81 meV DFT residual is **fit**, not impl); continue for other high-RMS pairs; float64 frozen-force + step-size sweep + torque balance; HCOOH deformation = relaxed-dimer fragment vs separately converged monomer under same objective; G5 soft Fmax/bind gates are smoke only until then. UFF azimuth collective curvature vs coordination.
+
+### Phase 6 — Production PBC + epair (MMFFsp3 and UFF) — NEW 2026-12-03
+
+v1 item #13 closed **kernel/oracle** PBC under synthetic fixtures — not production periodic assembly.
+Builder still does not auto-compose boundary-crossing 1–3 excl keys.
+
+45. [ ] **PBC production MMFFsp3+PN** — SR3+H2+sigma-holes under nonzero `nPBC` on C++ MMFFsp3 driver. Image-aware 1–2/1–3 (+ dummy) excl composition; neighCell reciprocity. Lift or document pyOpenCL `_pn_preflight_step` PBC reject for `run_step_PN`. Gate: CPU↔GPU↔explicit-image oracle; wrap equivalence; excl overflow / image OOB fail-loud.
+46. [ ] **PBC production UFF+PN** — same under UFF + `run_uff_ocl`. Parity vs MMFFsp3 on identical PN nonbond state (not smoke Fmax).
+47. [ ] **PBC topology contract + scenarios** — one canonical pack/validate for reciprocal image offsets, composed 1–3, row ordering, key limits; charged-cell parity on the *same* finite image window (convergence separate). Scenarios: water box/ice, hetero across face, straddling 1–3 chain. `chain_1_3` host preflight fixed 2026-12-03 (image-key decode); keep as regression.
+
+### Phase 7 — Scale performance (C++ OpenCL driver primary) — NEW 2026-12-03
+
+Prerequisite: #54–#55 closed (and isolated fused/split already agrees ~6e-8 eV/Å). Keep tiled FP32 gather, coalesced reads, no force atomics.
+
+48. [ ] **C++ OpenCL scale benchmark harness** — 50–1000 atoms/replica × 100–5000 replicas; split/fused; nPBC=0 + one small nPBC. Report cold build, setup, steady enqueue, **device event time by pass**, transfers, wall-to-force-threshold. `out_bench/`.
+49. [ ] **Performance optimization** — measure repeated host packing/upload of **static** data (Python `evaluate_pair` re-packs every frame; UFF `run` re-packs replicas) separately from device time. Cache programs/kernel objects; upload static on setup/change; resident buffers. Then act on measured bottlenecks only.
+50. [ ] **pyOpenCL overhead check** — same workload vs C++; do not block C++ opts.
+
+### Hygiene from reviews (2026-12-03)
+
+51. [*] PN-path `exit(0)` → `exit(1)`: `OCL_UFF`, `MolWorld_sp3_multi` PN, `Forces.h` linearEq, `MMFFBuilder` `makeSecondNeighsPN*` / `setupPNMetadata*`. Broader MolWorld/UFF `exit(0)` debt remains (#53).
+52. [*] Clarified `parse_pair_name` = frag0/frag1 species.
+53. [ ] Audit remaining ERROR→`exit(0)`; tighten G5 when references exist.
+57. [*] `_pn_pack_preflight` accepts image-encoded excl keys — `test_pbc_oracle.py chain_1_3` PASS on GTX 1650 after fix.
+
+### Active next
+
+→ **First:** #54 fitted C++ bundle, #55 shared PN eval contract, #56 scientific gates.
+→ **Then:** #45–#47 production PBC; **then** #48–#50 scale perf.
+→ Parked: **#30** planar-N (Paolo).
+
+---
+
+## Agent dispatch checklist — original waves (historical; all accepted)
+
+Packets remain under `done/` for provenance. Do not re-dispatch closed waves.
 
 ### Gate 0 — user approval
 
-0. [x] Coordinator records approved C1 values, parameter/fixture provenance and baseline before dispatching implementation. — APPROVED by USER 2026-12-01, values and the exponential-repulsion clarification are recorded in C1 (contract v4). Use the revised packets.
+0. [*] Coordinator records approved C1 values, parameter/fixture provenance and baseline before dispatching implementation. — APPROVED by USER 2026-12-01, values and the exponential-repulsion clarification are recorded in C1 (contract v4).
 
 ### Wave 1 — independent component work
 
-1. [ ] Agent_1, execute [CPU radial evaluators](agent01_sr_evaluators_cpu.md). Implement and verify the analytical laws with compiled reference energies.
-2. [ ] Agent_2, execute [OpenCL radial evaluators](agent02_sr_evaluators_ocl.md). Compile each model separately with the shared build contract and verify on device.
-3. [ ] Agent_3, execute [Topology and layout](agent03_topology.md). Own the topology producers, stable IDs and both Python data paths.
-4. [ ] Agent_4, execute [Reference goldens](agent04_goldens.md). Generate independent energies and finite-difference forces with reference settings and labels.
-5. [ ] Agent_5, execute [OpenCL baseline and real-only pass](agent05_gpu_baseline.md). Build a separate corrected comparison kernel and deliver the range-limited first pass for split execution.
+1. [*] Agent_1, execute [CPU radial evaluators](agent01_sr_evaluators_cpu.md).
+2. [*] Agent_2, execute [OpenCL radial evaluators](agent02_sr_evaluators_ocl.md).
+3. [*] Agent_3, execute [Topology and layout](agent03_topology.md).
+4. [*] Agent_4, execute [Reference goldens](agent04_goldens.md).
+5. [*] Agent_5, execute [OpenCL baseline and real-only pass](agent05_gpu_baseline.md).
 
 ### Wave 2 — independent backend work on accepted inputs
 
-6. [ ] Agent_6, execute [CPU integration](agent06_cpu_integration.md) after A1, A3 and A4. Wire the supported real CPU entry point and verify production force/energy separately from FitREQH transfer.
-7. [ ] Agent_7, execute [Fused OpenCL](agent07_gpu_fused.md) after A2, A3 and A5. Add the fused variant to the corrected source.
-8. [ ] Agent_8, execute [Split OpenCL](agent08_gpu_split.md) after A2, A3 and A5. Own the separate SR kernel. Validate its composition with A5's real-only pass using A5's accepted source revision. A7's edits are unnecessary for A8's local gate.
+6. [*] Agent_6, execute [CPU integration](agent06_cpu_integration.md).
+7. [*] Agent_7, execute [Fused OpenCL](agent07_gpu_fused.md).
+8. [*] Agent_8, execute [Split OpenCL](agent08_gpu_split.md).
 
 ### Wave 3 — host integration
 
-9. [ ] Agent_9, execute [C++ and Python OpenCL host integration](agent09_python_driver.md) after A6, A7 and A8. Bind and dispatch the real kernels through both supported host paths.
+9. [*] Agent_9, execute [C++ and Python OpenCL host integration](agent09_python_driver.md).
 
 ### Wave 4 — independent correctness verdict
 
-10. [ ] Agent_10, execute [End-to-end parity](agent10_validation_parity.md) after A9. Use the actual public routes, accepted goldens and separate acceptance verdicts for each GPU candidate. Report defects to the coordinator.
+10. [*] Agent_10, execute [End-to-end parity](agent10_validation_parity.md).
 
 ### Wave 5 — performance after parity
 
-11. [ ] Agent_11, execute [Benchmarks](agent11_benchmarks.md) after accepted A10 parity for the variants measured. Use the integrated host path for step timing and report the device-specific crossover.
+11. [*] Agent_11, execute [Benchmarks](agent11_benchmarks.md).
 
 ### Final integration
 
-12. [ ] Coordinator integrates the accepted result after A11, reruns any affected parity and performance checks, and records the supported scope and measured result. Any correctness fix goes back through the appropriate acceptance gate. Track the original kernel hazards as a separate legacy maintenance item. Start the approved PBC follow-up after isolated parity, using its acceptance checklist below. Close with the applicable C4 checks and user review. Mini/SR support remains separate.
+12. [*] Coordinator final integration + PBC follow-up. v1 CLOSED 2026-12-01; PBC COMPLETE 2026-12-01.
 
-Dependency graph (arrows from prerequisite to consumer) is `A1+A3+A4 → A6`, `A2+A3+A5 → A7`, `A2+A3+A5 → A8`, `A6+A7+A8 → A9 → A10 → A11 → final`. The new `relax_nonbond_pn.cl` source transfers from A5 to A7. The shipped legacy kernel files are read-only. The world topology and MMFF ownership transfer from A3 to A6. A9 owns both GPU launchers. A8 reads A5's accepted snapshot while A7 edits the live source. Artifacts are isolated by agent and the coordinator alone updates the master ledger.
+Dependency graph (historical): `A1+A3+A4 → A6`, `A2+A3+A5 → A7|A8`, `A6+A7+A8 → A9 → A10 → A11 → final → PBC`.
 
 ## C1. Decisions approved at Gate 0 (USER, 2026-12-01 — frozen)
 

@@ -25,8 +25,9 @@ def build_monomer(filename, atom_types, rotation=0.0, angle_scale=1.0):
     return mm, info
 
 
-class MonomerEvaluator:
-    """Four replicas share exactly one topology. Only H2 and SR amplitudes differ."""
+class ChannelEvaluator:
+    """Four replicas share exactly one topology. Only H2 and SR amplitudes differ.
+    Works for monomers or dimers — formerly MonomerEvaluator (alias kept below)."""
 
     def __init__(self, mm, info):
         from pyBall.OCL.MolecularDynamics import MolecularDynamics
@@ -63,7 +64,7 @@ class MonomerEvaluator:
             self.md.evaluate_forces_PN()
         self.md.fromGPU('aforce', self.forces)
         if not np.isfinite(self.forces).all():
-            raise FloatingPointError('Nonfinite PN monomer energy or force')
+            raise FloatingPointError('Nonfinite PN energy or force')
         return self.forces[..., 3].sum(axis=1, dtype=np.float64), self.forces[..., :3].astype(np.float64)
 
     def channel_differences(self, xyz, *, nonbonded_only=False):
@@ -72,6 +73,10 @@ class MonomerEvaluator:
         np.testing.assert_allclose(de[2], de[0]+de[1], atol=2e-6)
         np.testing.assert_allclose(df[2], df[0]+df[1], atol=2e-5)
         return de, df
+
+
+# Backward-compatible alias (G3 probes import MonomerEvaluator)
+MonomerEvaluator = ChannelEvaluator
 
 
 def angle(p, a, b, c):

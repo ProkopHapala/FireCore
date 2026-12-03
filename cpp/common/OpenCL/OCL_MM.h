@@ -54,9 +54,10 @@ void Mat3_from_cl( Mat3d& m, const cl_Mat3& clm ){
 
 class OCL_MM: public OCLsystem { public:
     cl_program program_relax=0;
-    cl_program program_nonbond_pn=0;   // composed EpairSR.cl+relax_nonbond_pn.cl (fused getNonBondPN_ex2 + getNonBondReal_ex2), -DSR_EVAL=getSR4_EF
-    cl_program program_epair_sr=0;     // composed EpairSR.cl+relax_epair.cl       (split addEpairPN_ex2),                    -DSR_EVAL=getSR4_EF
-    float4 GFFparams_pn{1.0f,1.5f,0.f,0.f}; // dedicated D5 parameters for PN kernels (Rdamp,alphaMorse,0,0), bound from ffl at setup — never share legacy GFFparams mutations
+    cl_program program_nonbond_pn=0;   // composed EpairSR.cl+relax_nonbond_pn.cl (fused + real-only); build opts bind SR3 or SR4
+    cl_program program_epair_sr=0;     // composed EpairSR.cl+relax_epair.cl (split addEpairPN_ex2); same SR binding as program_nonbond_pn
+    int        pn_sr_model_built=0;    // 0=none; compile-time SR model already built into the PN programs
+    float4 GFFparams_pn{0.0f,1.6f,0.f,0.f}; // PN D5 (Rdamp,alphaMorse,0,0); production defaults Rdamp=0,kMorse=1.6 — rebound from ffl at setup
 
     // dimensions
     int nAtoms=0, nGroup=0, nGroupTot=0; 
@@ -259,25 +260,34 @@ class OCL_MM: public OCLsystem { public:
         return err;
     }
 
-    /// Build the composed PN programs and create kernel tasks. sr_model is compile-time bound; v1 supports only SR4.
+    /// Build the composed PN programs and create kernel tasks. sr_model is compile-time bound (3=SR3+MIX, 4=SR4).
     void makeKernels_PN( const char* cl_src_dir, int sr_model=4 ){
         printf( "OCL_MM::makeKernels_PN(sr_model=%i)\n", sr_model );
-        if( sr_model!=4 ){ printf("ERROR in OCL_MM::makeKernels_PN(): unsupported sr_model=%i (v1 supports only 4=SR4) => Exit()\n", sr_model); exit(0); }
+        if( sr_model!=3 && sr_model!=4 ){ printf("ERROR in OCL_MM::makeKernels_PN(): unsupported sr_model=%i (supported: 3=SR3,4=SR4) => Exit()\n", sr_model); exit(0); }
+        if( pn_sr_model_built!=0 && pn_sr_model_built!=sr_model ){
+            printf("ERROR in OCL_MM::makeKernels_PN(): programs already built for sr_model=%i, cannot rebuild as %i in same context => Exit()\n", pn_sr_model_built, sr_model); exit(0);
+        }
         char srcEpair[1024], srcNonbond[1024], srcEpSR[1024];
         sprintf( srcEpair,  "%s/EpairSR.cl",          cl_src_dir );
         sprintf( srcNonbond,"%s/relax_nonbond_pn.cl", cl_src_dir );
         sprintf( srcEpSR,   "%s/relax_epair.cl",      cl_src_dir );
-        const char* build_options="-cl-std=CL2.0 -DSR_EVAL=getSR4_EF";
+        // Mirror pyBall/OCL/MolecularDynamics.py::init_PN build options exactly.
+        const char* build_options = (sr_model==3)
+            ? "-cl-std=CL2.0 -DSR_EVAL=getSR3_EF -DSR_MIX_SR3"
+            : "-cl-std=CL2.0 -DSR_EVAL=getSR4_EF";
         if( program_nonbond_pn==0 ){
             buildProgramComposed2( srcEpair, srcNonbond, build_options, program_nonbond_pn, "nonbond_pn" );
         }
         if( program_epair_sr==0 ){
             buildProgramComposed2( srcEpair, srcEpSR,    build_options, program_epair_sr,   "epair_sr"   );
         }
-        newTask( "getNonBondPN_ex2",   program_nonbond_pn, 2 );
-        newTask( "getNonBondReal_ex2", program_nonbond_pn, 2 );
-        newTask( "addEpairPN_ex2",     program_epair_sr,   2 );
-        printf( "... OCL_MM::makeKernels_PN() DONE \n" );
+        if( pn_sr_model_built==0 ){
+            newTask( "getNonBondPN_ex2",   program_nonbond_pn, 2 );
+            newTask( "getNonBondReal_ex2", program_nonbond_pn, 2 );
+            newTask( "addEpairPN_ex2",     program_epair_sr,   2 );
+            pn_sr_model_built = sr_model;
+        }
+        printf( "... OCL_MM::makeKernels_PN() DONE build_options(%s)\n", build_options );
     }
 
     /// Fused PN kernel setup. Arguments in the exact C5 order; first 8 identical to setup_getNonBond_ex2.

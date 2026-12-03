@@ -301,6 +301,10 @@ void realloc( int nSystems_ ){
         // Allocate constraint buffers for UFF (shared with MMFF)
         _realloc0( constr,    uff_ocl->nAtomsTot , Quat4fOnes*-1. );
         _realloc0( constrK,   uff_ocl->nAtomsTot , Quat4fOnes*-1. );
+        // PN packing hosts (same layout as MMFF path); used when ffu.sr_model!=0
+        _realloc( excl,      uff_ocl->nAtoms*nSystems*EXCL_MAX );
+        _realloc0( srParams, uff_ocl->nAtoms*nSystems, Quat4fZero );
+        for(int i=0;i<uff_ocl->nAtoms*nSystems*EXCL_MAX;i++){ excl[i]=-1; }
     }else{
         printf( "MolWorld_sp3_multi::realloc() MMFF Systems %i nAtoms %i nnode %i \n", nSystems, ffl.natoms,  ffl.nnode );
         ocl.initAtomsForces( nSystems, ffl.natoms,  ffl.nnode, npbc+1 );
@@ -401,12 +405,18 @@ virtual int init() override {
 
     if(bUFF){
         printf("MolWorld_sp3_multi::init() for UFF_OCL\n");
-        ffu.Rdamp = 1.0;
+        // Legacy LJ default Rdamp=1.0; do NOT overwrite production PN Rdamp (setPNConfig → makeMMFFs synced to ffu).
+        if(ffu.sr_model==0){ ffu.Rdamp = 1.0; }
         ffu.FmaxNonBonded = 1000.0;
         ffu.SubNBTorsionFactor = 0.0;
         uff_ocl = new OCL_UFF();
         uff_ocl->init(i_nvidia); // Initialize the uff_ocl object
         uff_ocl->makeKernels("common_resources/cl" );
+        // Sync GPU bonded subtract flags from ffu BEFORE setup_kernels binds them (PN requires both false).
+        uff_ocl->bSubtractNB       = ffu.bSubtractBondNonBond  && ffu.bNonBonded;
+        uff_ocl->bSubtractNB_angle = ffu.bSubtractAngleNonBond && ffu.bNonBonded;
+        printf("MolWorld_sp3_multi::init() UFF GPU subtract flags bSubtractNB=%i bSubtractNB_angle=%i (ffu sr_model=%i Rdamp=%g alpha=%g)\n",
+            (int)uff_ocl->bSubtractNB, (int)uff_ocl->bSubtractNB_angle, ffu.sr_model, ffu.Rdamp, ffu.alphaMorse);
         // The base class MolWorld_sp3::init() already takes care of building the UFF force field (ffu)
         // when bUFF is set. We just need to initialize the OpenCL part here.
         // The redundant calls below were likely causing inconsistencies.
@@ -893,6 +903,31 @@ void pack_uff_system( int isys, const UFF& ff, bool bParams=false, bool bForces=
         for(int i=0; i<nA2F; ++i){
             host_a2f_indices[i0F + i] = ff.a2f.cell2obj[i];
         }
+        // PN excl + srParams (mirror pack_system)
+        if(excl && bExclusion2 && ff.excl){
+            copy( ff.natoms*EXCL_MAX, ff.excl, excl + i0a*EXCL_MAX );
+            if( nPBC.x || nPBC.y || nPBC.z ){
+                const int nxim  = 2*nPBC.x+1;
+                const int nyim  = 2*nPBC.y+1;
+                const int ipbc0 = nPBC.x + nxim*( nPBC.y + nyim*nPBC.z );
+                int* dstex = excl + i0a*EXCL_MAX;
+                for(int iv=0; iv<ff.natoms*EXCL_MAX; iv++){
+                    const int v = dstex[iv];
+                    if( (v!=-1) && ((v & 0xFF000000)==0) ){ dstex[iv] = ((ipbc0+1)<<24) | v; }
+                }
+            }
+        }else if(excl){
+            for(int ia=0; ia<nAtoms; ia++){
+                int* row = excl + (i0a+ia)*EXCL_MAX;
+                for(int k=0; k<EXCL_MAX; k++){ row[k] = -1; }
+            }
+        }
+        if(srParams && ff.srParams){
+            for(int i=0; i<nAtoms; i++){
+                const Quat4d s = ff.srParams[i];
+                srParams[i0a+i] = (Quat4f){ (float)s.x, (float)s.y, (float)s.z, (float)s.w };
+            }
+        }
     }
 
     if(blvec){
@@ -1019,6 +1054,13 @@ void upload_uff( bool bParams, bool bForces, bool bVel, bool blvec, bool bPrint=
     err|= uff_ocl->upload( uff_ocl->ibuff_a2f_offsets, host_a2f_offsets.data(), nAtomsTot, 0, bPrint );
     err|= uff_ocl->upload( uff_ocl->ibuff_a2f_counts,  host_a2f_counts.data(),  nAtomsTot, 0, bPrint );
     err|= uff_ocl->upload( uff_ocl->ibuff_a2f_indices, host_a2f_indices.data(), nA2FTot,   0, bPrint );
+    if(bParams && ffu.sr_model!=0){
+        if(!excl || !srParams){ printf("ERROR MolWorld_sp3_multi::upload_uff(): PN active but excl/srParams host null => Exit()\n"); exit(1); }
+        if(uff_ocl->ibuff_excl<0 || uff_ocl->ibuff_srParams<0){ printf("ERROR MolWorld_sp3_multi::upload_uff(): PN buffers missing on OCL_UFF => Exit()\n"); exit(1); }
+        err|= uff_ocl->upload( uff_ocl->ibuff_excl,     excl,     nAtomsTot*EXCL_MAX, 0, bPrint );
+        err|= uff_ocl->upload( uff_ocl->ibuff_srParams, (float*)srParams, nAtomsTot, 0, bPrint );
+        OCL_checkError(err, "MolWorld_sp3_multi::upload_uff().PN");
+    }
     err |= uff_ocl->finishRaw(); OCL_checkError(err, "MolWorld_sp3_multi::upload_uff().finish");
 }
 
@@ -1419,8 +1461,11 @@ double eval_UFF_ocl( int niter=1 ){
 }
 
 void setup_UFF_ocl(){
-    printf("MolWorld_sp3_multi::setup_UFF_ocl() bGridFF=%i bSurfAtoms=%i bNonBonded=%i\n", bGridFF, bSurfAtoms, bNonBonded);
+    printf("MolWorld_sp3_multi::setup_UFF_ocl() bGridFF=%i bSurfAtoms=%i bNonBonded=%i sr_model=%i Rdamp=%g\n", bGridFF, bSurfAtoms, bNonBonded, ffu.sr_model, ffu.Rdamp);
     if(!uff_ocl){ printf("ERROR: setup_UFF_ocl() called but uff_ocl is null!\n"); return; }
+    // Keep GPU subtract flags aligned with ffu (PN: both must be false; bound into kernels at setup_kernels).
+    uff_ocl->bSubtractNB       = ffu.bSubtractBondNonBond  && ffu.bNonBonded;
+    uff_ocl->bSubtractNB_angle = ffu.bSubtractAngleNonBond && ffu.bNonBonded;
     // Ensure kernels are prepared if they haven't been already.
     if(!uff_ocl->bKernelPrepared){
         float Rdamp        = (float)ffu.Rdamp;
@@ -1438,9 +1483,25 @@ void setup_UFF_ocl(){
         uff_ocl->task_NBFF_Grid_Bspline     = uff_ocl->setup_getNonBond_GridFF_Bspline    (ffu.natoms, nPBC_, uff_ocl->task_NBFF_Grid_Bspline    );
         uff_ocl->task_NBFF_Grid_Bspline_ex2 = uff_ocl->setup_getNonBond_GridFF_Bspline_ex2(ffu.natoms, nPBC_, uff_ocl->task_NBFF_Grid_Bspline_ex2);
     }else if(bNonBonded){
-        printf("MolWorld_sp3_multi::setup_UFF_ocl() for UFF NonBonded\n");
-        uff_ocl->task_NBFF     = uff_ocl->setup_getNonBond    (ffu.natoms, nPBC_, uff_ocl->task_NBFF    );
-        uff_ocl->task_NBFF_ex2 = uff_ocl->setup_getNonBond_ex2(ffu.natoms, nPBC_, uff_ocl->task_NBFF_ex2);
+        if( ffu.sr_model!=0 ){
+            validatePNActiveForEval();
+            printf("MolWorld_sp3_multi::setup_UFF_ocl() PN nonbond sr_model=%i iPnGpuMode=%i idum0=%i\n", ffu.sr_model, iPnGpuMode, ffu.idum0 );
+            if( uff_ocl->program_nonbond_pn==0 ){ uff_ocl->makeKernels_PN( "common_resources/cl", ffu.sr_model ); }
+            uff_ocl->GFFparams_pn = (float4){ (float)ffu.Rdamp, (float)ffu.alphaMorse, 0.f, 0.f };
+            float iSRcut2 = (float)( 1.0/(ffu.SRcut*ffu.SRcut) );
+            if( iPnGpuMode==2 ){
+                if(!uff_ocl->task_NBFF_real) uff_ocl->task_NBFF_real = uff_ocl->setup_getNonBondReal_ex2( ffu.natoms, ffu.idum0, nPBC_ );
+                if(!uff_ocl->task_epair_sr ) uff_ocl->task_epair_sr  = uff_ocl->setup_addEpairPN_ex2    ( ffu.natoms, ffu.idum0, iSRcut2, (float)ffu.sEpairs, nPBC_ );
+            }else if( iPnGpuMode==1 ){
+                if(!uff_ocl->task_NBFF_pn) uff_ocl->task_NBFF_pn = uff_ocl->setup_getNonBondPN_ex2( ffu.natoms, ffu.idum0, iSRcut2, (float)ffu.sEpairs, nPBC_ );
+            }else{
+                printf( "ERROR in MolWorld_sp3_multi::setup_UFF_ocl(): unsupported iPnGpuMode=%i => Exit()\n", iPnGpuMode ); exit(1);
+            }
+        }else{
+            printf("MolWorld_sp3_multi::setup_UFF_ocl() for UFF NonBonded (legacy LJ)\n");
+            uff_ocl->task_NBFF     = uff_ocl->setup_getNonBond    (ffu.natoms, nPBC_, uff_ocl->task_NBFF    );
+            uff_ocl->task_NBFF_ex2 = uff_ocl->setup_getNonBond_ex2(ffu.natoms, nPBC_, uff_ocl->task_NBFF_ex2);
+        }
     }
     if(!uff_ocl->task_updateAtoms) uff_ocl->setup_updateAtomsMMFFf4( ffu.natoms, 0 );
     uff_ocl->bSetUp = true;
@@ -1835,7 +1896,7 @@ void setup_MMFFf4_ocl(){
         }else if( iPnGpuMode==1 ){
             if(!task_NBFF_pn  ) task_NBFF_pn   = ocl.setup_getNonBondPN_ex2  ( ffl.natoms, ffl.nnode, nPBC_, ffl.idum0, iSRcut2, (float)ffl.sEpairs );
         }else{
-            printf( "ERROR in MolWorld_sp3_multi::setup_MMFFf4_ocl(): unsupported iPnGpuMode=%i (1=fused,2=split) => Exit()\n", iPnGpuMode ); exit(0);
+            printf( "ERROR in MolWorld_sp3_multi::setup_MMFFf4_ocl(): unsupported iPnGpuMode=%i (1=fused,2=split) => Exit()\n", iPnGpuMode ); exit(1);
         }
     }
 
@@ -2042,7 +2103,7 @@ int run_uff_ocl( int niter, double dt, double damping, double Fconv, double Flim
     if(!bUFF){ printf("MolWorld_sp3_multi::run_uff_ocl(): bUFF=false\n"); return 0; }
     if(!uff_ocl){ printf("MolWorld_sp3_multi::run_uff_ocl(): uff_ocl==nullptr\n"); return 0; } // This should not happen, uff_ocl is initialized in init()
     if(!uff_ocl->bSetUp){ setup_UFF_ocl(); }
-    printf("MolWorld_sp3_multi::run_uff_ocl(  bBonding=%i, bGridFF=%i, bNonBonded=%i, bExclusion2=%i | niter=%i, dt=%f, damping=%f, Fconv=%f, Flim=%f) \n", bBonding, bGridFF, bNonBonded, bExclusion2, niter, dt, damping, Fconv, Flim);
+    printf("MolWorld_sp3_multi::run_uff_ocl(  bBonding=%i, bGridFF=%i, bNonBonded=%i, bExclusion2=%i sr_model=%i | niter=%i, dt=%f, damping=%f, Fconv=%f, Flim=%f) \n", bBonding, bGridFF, bNonBonded, bExclusion2, ffu.sr_model, niter, dt, damping, Fconv, Flim);
     picked2GPU( ipicked, 1.0f );
     // --- Prepare MD parameters for all systems, matching the kernel's expectation
     // UFF.cl -> updateAtomsMMFFf4 -> const float4 MDpars  = MDparams[iS]; // (dt,damp,Flimit)
@@ -2063,10 +2124,15 @@ int run_uff_ocl( int niter, double dt, double damping, double Fconv, double Flim
     // The user has corrected OCL_UFF.h, this signature is now correct.
     uff_ocl->setup_updateAtomsMMFFf4( uff_ocl->nAtoms, 0 ); // For UFF, nNode is 0
     // --- Run relaxation loop
+    // Force order (must match UFF.cl bond ADD + PN overwrite contract):
+    //   1) clear fapos/fint
+    //   2) nonbond/PN first (PN getNonBondReal/fused OVERWRITE; legacy NB ADDs onto zero)
+    //   3) bonded eval with clear=false (bonds ADD, assemble combines)
+    // Previous order (bonded then PN) zeroed bonded forces because getNonBondReal_ex2 overwrites.
     bBonding = ffu.bDoBond;
     for(int i=0; i<niter; i++){
-        if     (bBonding)  { uff_ocl->eval(false);                     }
-        else               { uff_ocl->task_clear_fapos->enque();       }
+        if(uff_ocl->task_clear_fapos){ uff_ocl->task_clear_fapos->enque(); }
+        if(uff_ocl->task_clear_fint ){ uff_ocl->task_clear_fint ->enque(); }
         if(bNonBonded){
             if(bGridFF && bSurfAtoms){
                 if(bExclusion2){
@@ -2077,16 +2143,24 @@ int run_uff_ocl( int niter, double dt, double damping, double Fconv, double Flim
                     uff_ocl->task_NBFF_Grid_Bspline->enque();
                 }
             }else{
-                if(bExclusion2){
-                    //if(!uff_ocl->task_NBFF_ex2){ printf("ERROR: task_NBFF_ex2 not prepared\n"); exit(0); }
+                if( ffu.sr_model!=0 ){
+                    if( iPnGpuMode==2 ){
+                        if(!uff_ocl->task_NBFF_real || !uff_ocl->task_epair_sr){ printf("ERROR run_uff_ocl: PN split tasks null => Exit()\n"); exit(1); }
+                        uff_ocl->task_NBFF_real->enque();
+                        uff_ocl->task_epair_sr ->enque();
+                    }else{
+                        if(!uff_ocl->task_NBFF_pn){ printf("ERROR run_uff_ocl: PN fused task null => Exit()\n"); exit(1); }
+                        uff_ocl->task_NBFF_pn->enque();
+                    }
+                }else if(bExclusion2){
                     uff_ocl->task_NBFF_ex2->enque();
                 }else{
-                    //if(!uff_ocl->task_NBFF){ printf("ERROR: task_NBFF not prepared\n"); exit(0); }
                     uff_ocl->task_NBFF->enque();
                 }
             }
         }
-        uff_ocl->task_updateAtoms->enque(); 
+        if(bBonding){ uff_ocl->eval(false); } // ADD onto NB/PN forces (cleared above)
+        uff_ocl->task_updateAtoms->enque();
         // --- Save current frame if trajectory is requested
         if((savePerNsteps>0) && (i%savePerNsteps==0) && (trj_fname)){
             download_uff( true, false ); // download positions for this step

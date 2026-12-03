@@ -238,6 +238,37 @@ inline double evalAngleCosHalf( const Vec3d& h1, const Vec3d& h2, double ir1, do
     return E;
 }
 
+/// PN-safe angle energy for exactly-linear equilibrium (Ass=180° ⇒ cs0.x=cos(θ0/2)=0), e.g. donor-H–sigma-hole.
+/// Legacy evalAngleCosHalf does fr/=(4*c*s) which is 0/0 at θ=180°. Algebraically
+///   fr = -k*(cs0.y*c - cs0.x*s)/(4*c*s) = -k*(cs0.y/(4*s) - cs0.x/(4*c));
+/// with cs0.x=0 this reduces to -k*cs0.y/(4*s), regular at c=0. NEVER edit the legacy function (A3/G.1).
+inline double evalAngleCosHalf_linearEq( const Vec3d& h1, const Vec3d& h2, double ir1, double ir2, const Vec2d& cs0, double k, Vec3d& f1, Vec3d& f2 ){
+    if( fabs(cs0.x) > 1e-8 ){
+        printf("ERROR evalAngleCosHalf_linearEq: requires linear Ass (cs0.x≈0), got cs0(%g,%g) => Exit()\n", cs0.x, cs0.y);
+        exit(1);  // nonzero — fail-loud (was exit(0) = false success)
+    }
+    Vec3d h; h.set_add( h1, h2 );
+    double c2 = h.norm2()*0.25;
+    double s2 = 1.0 - c2 + 1e-14;
+    double c  = sqrt(c2);
+    double s  = sqrt(s2);
+    // cs.x = cs0.x*c + cs0.y*s ≈ cs0.y*s ; E = k*(1 - cs.x)
+    double E  = k * ( 1.0 - (cs0.x*c + cs0.y*s) );
+    double fr = -k * cs0.y / ( 4.0 * s );   // cancelled limit of -k*cs.y/(4*c*s)
+    c2 *= -2.0;
+    double fr1 = fr*ir1;
+    double fr2 = fr*ir2;
+    f1.set_lincomb( fr1, h,  fr1*c2, h1 );
+    f2.set_lincomb( fr2, h,  fr2*c2, h2 );
+    return E;
+}
+
+/// Dispatch: linear Ass (cs0.x≈0) → evalAngleCosHalf_linearEq; else legacy evalAngleCosHalf. Use at PN/MMFF call sites; do not alter the legacy body.
+inline double evalAngleCosHalf_dispatch( const Vec3d& h1, const Vec3d& h2, double ir1, double ir2, const Vec2d& cs0, double k, Vec3d& f1, Vec3d& f2 ){
+    if( fabs(cs0.x) < 1e-8 ) return evalAngleCosHalf_linearEq( h1, h2, ir1, ir2, cs0, k, f1, f2 );
+    return evalAngleCosHalf( h1, h2, ir1, ir2, cs0, k, f1, f2 );
+}
+
 inline double evalAngleCos( const Vec3d& h1, const Vec3d& h2, double ir1, double ir2, double K, double c0, Vec3d& f1, Vec3d& f2 ){
     double c = h1.dot(h2);
     f1.set_add_mul( h2,h1,-c );

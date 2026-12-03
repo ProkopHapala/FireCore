@@ -1030,10 +1030,11 @@ lib.setPNLayout.restype  = None
 def setPNLayout(b=True):
     return lib.setPNLayout(bool(b))
 
-lib.setPNConfig.argtypes = [c_int, c_double, c_double]
+lib.setPNConfig.argtypes = [c_int, c_double, c_double, c_double, c_double]
 lib.setPNConfig.restype  = None
-def setPNConfig(sr_model=0, SRcut=1.5, sEpairs=1.0):
-    return lib.setPNConfig(int(sr_model), float(SRcut), float(sEpairs))
+def setPNConfig(sr_model=0, SRcut=1.5, sEpairs=1.0, Rdamp=0.0, alphaMorse=1.6):
+    """sr_model: 0=off, 3=SR3 production, 4=SR4 campaign. Rdamp/alphaMorse mirror MolecularDynamics.init_PN."""
+    return lib.setPNConfig(int(sr_model), float(SRcut), float(sEpairs), float(Rdamp), float(alphaMorse))
 
 lib.getPN_idum0.argtypes=[];     lib.getPN_idum0.restype=c_int
 lib.getPN_ndum.argtypes=[];      lib.getPN_ndum.restype=c_int
@@ -1088,14 +1089,16 @@ def init(
         bPNLayout=False,
         sr_model=None,
         SRcut=1.5,
-        sEpairs=1.0
+        sEpairs=1.0,
+        Rdamp=0.0,
+        alphaMorse=1.6,
     ):
     global glob_bMMFF, glob_bUFF
     glob_bMMFF = bMMFF
     glob_bUFF = bUFF
     nPBC=np.array(nPBC,dtype=np.int32)
     lib.setPNLayout(bool(bPNLayout))
-    lib.setPNConfig(0 if sr_model is None else int(sr_model), float(SRcut), float(sEpairs))
+    lib.setPNConfig(0 if sr_model is None else int(sr_model), float(SRcut), float(sEpairs), float(Rdamp), float(alphaMorse))
     ptr = lib.init( cstr(xyz_name), cstr(surf_name), cstr(smile_name), bMMFF, bEpairs, bUFF, b141, bSimple, bConj, bCumulene, nPBC, gridStep, cstr(sElementTypes), cstr(sAtomTypes), cstr(sBondTypes), cstr(sAngleTypes), cstr(sDihedralTypes) )
     if not ptr:
         raise RuntimeError(f"MMFF.init failed for xyz={xyz_name} surf={surf_name} smile={smile_name}")

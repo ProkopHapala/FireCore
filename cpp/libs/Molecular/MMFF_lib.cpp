@@ -195,14 +195,14 @@ void* init( char* xyz_name, char* surf_name, char* smile_name, bool bMMFF, bool 
 
 // ---- PN topology transport (additive getters; valid after init/init_buffers and invalidated by rebuild)
 void    setPNLayout( bool b ){ W.bPNLayout=b; printf("MMFF_lib::setPNLayout(%i)\n", (int)b); }
-void    setPNConfig( int sr_model, double SRcut, double sEpairs ){ W.setPNConfig(sr_model,SRcut,sEpairs); }
-int     getPN_idum0(){ return W.ffl.idum0; }
-int     getPN_ndum(){ return W.ffl.ndum; }
-int*    getPN_epairHost(){ return W.ffl.epairHost; }
-double* getPN_srParams(){ return (double*)W.ffl.srParams; }
-int*    getPN_atom2orig(){ return W.ffl.atom2orig; }
-int*    getPN_orig2atom(){ return W.ffl.orig2atom; }
-int*    getPN_excl(){ return W.ffl.excl; }
+void    setPNConfig( int sr_model, double SRcut, double sEpairs, double Rdamp, double alphaMorse ){ W.setPNConfig(sr_model,SRcut,sEpairs,Rdamp,alphaMorse); }
+int     getPN_idum0(){ return W.bUFF ? W.ffu.idum0 : W.ffl.idum0; }
+int     getPN_ndum(){ return W.bUFF ? W.ffu.ndum : W.ffl.ndum; }
+int*    getPN_epairHost(){ return W.bUFF ? W.ffu.epairHost : W.ffl.epairHost; }
+double* getPN_srParams(){ return W.bUFF ? (double*)W.ffu.srParams : (double*)W.ffl.srParams; }
+int*    getPN_atom2orig(){ return W.bUFF ? W.ffu.atom2orig : W.ffl.atom2orig; }
+int*    getPN_orig2atom(){ return W.bUFF ? W.ffu.orig2atom : W.ffl.orig2atom; }
+int*    getPN_excl(){ return W.bUFF ? W.ffu.excl : W.ffl.excl; }
 
 void makeGridFF( const char* name, int* ffshape, int mode, double z0, double* cel0, bool bSymmetrize, bool bAutoNPBC, bool bFit, bool bRefine ){
     bool bCheckEval=false;

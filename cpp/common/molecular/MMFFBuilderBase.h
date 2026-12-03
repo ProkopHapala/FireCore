@@ -913,12 +913,12 @@ class BuilderBase{  public:
             if(capAtom.type<itype_min){ capAtom.type = itypEpair; }
         }
         if(params){ if(l<0) l=params->atypes[capAtom.type].Ruff; }else{ l=-l; }
-        
-        capAtom.pos = atoms[ia].pos + hdir*l;
-        double hn = hdir.norm();
-        //if(params) { printf("MMFFBuilder::addEpair ia=%d hostT=%s capT=%s |h|=%g l=%g pos=(%g,%g,%g) host=(%g,%g,%g)\n", ia, params->atypes[atoms[ia].type].name, params->atypes[capAtom.type].name, hn, l, capAtom.pos.x,capAtom.pos.y,capAtom.pos.z, atoms[ia].pos.x,atoms[ia].pos.y,atoms[ia].pos.z); }
-        //else       { printf("MMFFBuilder::addEpair ia=%d |h|=%g l=%g\n", ia, hn, l);}
+        // G.1.3: normalize direction before placement (python PN normalizes; makeConfGeomPi can leave non-unit hs)
+        Vec3d h = hdir;
+        double hn = h.normalize();
+        //if(params) { printf("MMFFBuilder::addEpair ia=%d hostT=%s capT=%s |h|=%g l=%g\n", ia, params->atypes[atoms[ia].type].name, params->atypes[capAtom.type].name, hn, l); }
         if(hn<1e-8){ printf("WARNING addEpair(): zero direction for ia=%d -> dummy placed on host!\n", ia); }
+        capAtom.pos = atoms[ia].pos + h*l;
         if(bInsertAtoms)insertAtom(capAtom);
         if(bInsertBond){
             capBond.atoms.set(ia,ja);

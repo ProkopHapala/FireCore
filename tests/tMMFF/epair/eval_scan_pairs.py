@@ -19,12 +19,26 @@ out_dir = os.path.join(this_dir, "out_scan")
 os.makedirs(out_dir, exist_ok=True)
 
 
-def evaluate_pair(scanfile, slice_tag='z 00', verbose=True):
+# Module-level OpenCL MD handle — reused across pairs in one process (#37).
+_SHARED_MD = None
+
+
+def _get_shared_md():
+    global _SHARED_MD
+    if _SHARED_MD is None:
+        from pyBall.OCL.MolecularDynamics import MolecularDynamics
+        _SHARED_MD = MolecularDynamics(nloc=32, enable_nonbond=True)
+        print('eval_scan_pairs: created shared MolecularDynamics (OpenCL context reused for subsequent pairs)', flush=True)
+    return _SHARED_MD
+
+
+def evaluate_pair(scanfile, slice_tag='z 00', verbose=True, md=None):
+    """Evaluate one rigid scan slice. Pass md= to reuse an OpenCL context across pairs (#37);
+    default uses a process-wide shared MD (created on first call)."""
     sys.path.insert(0, os.path.abspath(os.path.join(this_dir, "../../..")))
     sys.path.insert(0, this_dir)
     import pyopencl as cl
     from pyBall.OCL.MMFF import MMFF as MMFF_pyocl   # noqa: F401  (import for side-effect-free consistency)
-    from pyBall.OCL.MolecularDynamics import MolecularDynamics
     from paolo_sr import load_paolo_atom_types, load_epair_bundle, apply_epair_bundle
     from epair_scan import parse_scan_frames, parse_pair_name, load_species_mapping
     from epair_system import build_system
@@ -52,7 +66,9 @@ def evaluate_pair(scanfile, slice_tag='z 00', verbose=True):
         'atoms': [{'i': i, 'label': f0['labels'][i], 'type': (types_acc + types_don)[i], 'frag': 0 if i < n0 else 1} for i in range(nat)],
     }
     os.makedirs(out_dir, exist_ok=True)
-    mapfile = os.path.join(out_dir, f"atommap_{acc}_{don}.json")
+    # include sites+slice so A1/A2 and orientations do not collide (#27 artifact identity)
+    base = os.path.basename(scanfile).replace('.xyz', '')
+    mapfile = os.path.join(out_dir, f"atommap_{base}_{slice_tag.replace(' ', '')}.json")
     with open(mapfile, 'w') as fh:
         json.dump(atom_map, fh, indent=1)
     if verbose: print(f"atom map persisted: {mapfile}", flush=True)
@@ -83,7 +99,7 @@ def evaluate_pair(scanfile, slice_tag='z 00', verbose=True):
     print(f"topology: natoms={natoms} nnode={info['nnode']} ndum={ndum} (sigma={info['n_sigma']} lonepair={info['n_lonepair']})", flush=True)
 
     bc = info['bconfig']
-    md = MolecularDynamics(nloc=32, enable_nonbond=True)
+    md = md if md is not None else _get_shared_md()
     md.realloc(mm, nSystems=1)
     md.setup_kernels()
     md.init_PN(sr_model=int(bc['sr_model']), SRcut=bc['SRcut'], sEpairs=bc['sEpairs'], mode='split', idum0=idum0, ndum=ndum, alphaMorse=bc['kMorse'], Rdamp=bc['Rdamp'])

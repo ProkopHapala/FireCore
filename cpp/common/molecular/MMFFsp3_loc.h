@@ -130,7 +130,7 @@ class MMFFsp3_loc : public NBFF { public:
     int*    atom2orig=0;   // [natoms] exported atom -> original builder insertion id, -1 for exporter-generated synthetic sites
     int*    orig2atom=0;   // [natoms] original builder insertion id -> exported atom, -1 when not present
     Quat4d* srParams __attribute__((aligned(64))) =0; // [natoms] PN SR records xyz=(eAmp0,eAmp1,realWeight), w=0
-    int     sr_model=0;    // PN short-range model; 0=off, 4=SR4 polynomial (v1 production model)
+    int     sr_model=0;    // PN short-range model; 0=off, 3=SR3 sech (FitREQ_PN production), 4=SR4 polynomial (campaign/legacy)
     double  SRcut=1.5;     // PN short-range cutoff [A]
     double  sEpairs=1.0;   // PN short-range amplitude scale
 
@@ -202,9 +202,11 @@ void clone( MMFFsp3_loc& from, bool bRealloc, bool bREQsDeep=true ){
     realloc( from.nnode, from.ncap  );
     idum0  =from.idum0;
     ndum   =from.ndum;
-    sr_model=from.sr_model;
-    SRcut   =from.SRcut;
-    sEpairs =from.sEpairs;
+    sr_model  =from.sr_model;
+    SRcut     =from.SRcut;
+    sEpairs   =from.sEpairs;
+    Rdamp     =from.Rdamp;      // production PN: must not silently keep NBFF defaults on replicas
+    alphaMorse=from.alphaMorse;
     lvec   =from.lvec;
     invLvec=from.invLvec;
     for(int i=0; i<nDOFs; i++){
@@ -554,7 +556,7 @@ double eval_atom(const int ia){
             //double Eai;
             //printf( "bAngleCosHalf= %i\n", bAngleCosHalf);
             if( bAngleCosHalf )[[likely]] { 
-                E += evalAngleCosHalf( hi.f, hj.f,  hi.e, hj.e,  cs0_ss,  ssK, f1, f2 );
+                E += evalAngleCosHalf_dispatch( hi.f, hj.f,  hi.e, hj.e,  cs0_ss,  ssK, f1, f2 ); // linear Ass (sigma-hole) → _linearEq
                 //Eai = evalAngleCosHalf( hi.f, hj.f,  hi.e, hj.e,  cs0_ss,  ssK, f1, f2 );
             }else{ 
                 E += evalAngleCos( hi.f, hj.f, hi.e, hj.e, ssK, ssC0, f1, f2 );     // angles between sigma bonds
@@ -725,7 +727,7 @@ __attribute__((hot))   double eval_atom_t(const int ia){
                 iang++; 
             };
             if constexpr(_bAngleCosHalf ){ 
-                E += evalAngleCosHalf( hi.f, hj.f,  hi.e, hj.e,  cs0_ss,  ssK, f1, f2 );
+                E += evalAngleCosHalf_dispatch( hi.f, hj.f,  hi.e, hj.e,  cs0_ss,  ssK, f1, f2 );
             }else{ 
                 E += evalAngleCos( hi.f, hj.f, hi.e, hj.e, ssK, ssC0, f1, f2 );     // angles between sigma bonds
             }
@@ -833,7 +835,7 @@ __attribute__((hot))   double eval_atom_t(const int ia){
                     int jng  = ings[j];
                     if(jng<0) break;
                     const Quat4d& hj = hs[j];    
-                    E += evalAngleCosHalf( hi.f, hj.f,  hi.e, hj.e,  cs0_ss,  ssK, f1, f2 );
+                    E += evalAngleCosHalf_dispatch( hi.f, hj.f,  hi.e, hj.e,  cs0_ss,  ssK, f1, f2 );
                     fa    .sub( f1+f2  );
 
                     /*
@@ -1053,7 +1055,7 @@ void cleanVelocity(){  for(int i=0; i<nvecs; i++){ vapos[i]=Vec3dZero; }  }
 /// Validate additive PN nonbonded configuration. Active mode is intentionally limited to isolated direct-exclusion CPU evaluation in v1.
 void validatePNConfig() const {
     if(sr_model==0) return;
-    if(sr_model!=4){ printf("ERROR MMFFsp3_loc::validatePNConfig(): unsupported sr_model=%i (v1 supports only 4=SR4) => Exit()\n", sr_model); exit(EXIT_FAILURE); }
+    if(sr_model!=3 && sr_model!=4){ printf("ERROR MMFFsp3_loc::validatePNConfig(): unsupported sr_model=%i (supported: 3=SR3,4=SR4) => Exit()\n", sr_model); exit(EXIT_FAILURE); }
     if(!std::isfinite(SRcut) || SRcut<=0.0){ printf("ERROR MMFFsp3_loc::validatePNConfig(): invalid SRcut=%.17g => Exit()\n", SRcut); exit(EXIT_FAILURE); }
     if(!std::isfinite(sEpairs)){ printf("ERROR MMFFsp3_loc::validatePNConfig(): non-finite sEpairs=%.17g => Exit()\n", sEpairs); exit(EXIT_FAILURE); }
     if(!std::isfinite(alphaMorse) || alphaMorse<=0.0){ printf("ERROR MMFFsp3_loc::validatePNConfig(): invalid alphaMorse=%.17g => Exit()\n", alphaMorse); exit(EXIT_FAILURE); }
@@ -1073,7 +1075,8 @@ void validatePNConfig() const {
     }
 }
 
-/// D5 real-real pair: geometric-mean epsilon Morse plus damped Coulomb, without the legacy REQH H term.
+/// D5 Morse + damped Coulomb + H2 attractive-branch amplification (mirrors relax_nonbond_pn.cl::getRealRealD5_pn).
+/// REQ.w carries per-type Hb; product H=Hb_i*Hb_j; sH=1-min(H,0) amplifies the attractive Morse branch for donor×acceptor.
 static inline double getMorseQ_PN( const Vec3d& dp, Vec3d& f, const Quat4d& REQi, const Quat4d& REQj, double alpha, double R2damp ){
     const double r2=dp.norm2();
     if(r2==0.0){ printf("ERROR MMFFsp3_loc::getMorseQ_PN(): exact real-real overlap => Exit()\n"); exit(EXIT_FAILURE); }
@@ -1081,8 +1084,10 @@ static inline double getMorseQ_PN( const Vec3d& dp, Vec3d& f, const Quat4d& REQi
     const double u=exp(-alpha*(r-(REQi.x+REQj.x)));
     const double eps=REQi.y*REQj.y; // REQ.y already stores sqrt(EvdW).
     const double Ec=COULOMB_CONST*REQi.z*REQj.z/sqrt(r2+R2damp);
-    const double E=eps*u*(u-2.0)+Ec;
-    f.set_mul( dp, -2.0*alpha*eps*u*(u-1.0)/r - Ec/(r2+R2damp) );
+    const double Hprod=REQi.w*REQj.w;
+    const double sH=1.0 - fmin(Hprod, 0.0);
+    const double E=eps*u*(u-2.0*sH)+Ec;
+    f.set_mul( dp, -2.0*alpha*eps*u*(u-sH)/r - Ec/(r2+R2damp) );
     return E;
 }
 
@@ -1133,9 +1138,16 @@ double evalPNNonBond_ex2_atom( int ia ){
                         const int ir=idum?ja:ia;
                         const Quat4d sre=srParams[ie];
                         const double rw=srParams[ir].z;
-                        const double A=sEpairs*sre.x*rw;
-                        const double B=sEpairs*sre.y*rw;
-                        E += getSR4_EF( dp, fij, A, B, SRcut );
+                        if(sr_model==3){
+                            // SR3 mixing: H=w_epair*w_real, R0=x_epair unscaled (mirrors -DSR_MIX_SR3)
+                            const double H=sEpairs*sre.y*rw;
+                            const double R0=sre.x;
+                            E += getSR3_EF( dp, fij, H, R0, SRcut );
+                        }else{
+                            const double A=sEpairs*sre.x*rw;
+                            const double B=sEpairs*sre.y*rw;
+                            E += getSR4_EF( dp, fij, A, B, SRcut );
+                        }
                     }else{
                         E += getMorseQ_PN( dp, fij, REQi, REQs[ja], alphaMorse, R2damp );
                     }
@@ -1900,7 +1912,7 @@ double eval_atom_debug(const int ia, bool bPrint=true){
             //printf( "bAngleCosHalf= %i\n", bAngleCosHalf);
             double Eai;
             if( bAngleCosHalf ){
-                Eai = evalAngleCosHalf( hi.f, hj.f,  hi.e, hj.e,  cs0_ss,  ssK, f1, f2 );
+                Eai = evalAngleCosHalf_dispatch( hi.f, hj.f,  hi.e, hj.e,  cs0_ss,  ssK, f1, f2 );
             }else{ 
                 Eai = evalAngleCos( hi.f, hj.f, hi.e, hj.e, ssK, ssC0, f1, f2 );     // angles between sigma bonds
             }

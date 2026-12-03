@@ -1360,6 +1360,210 @@ class UFFBuilder : public BuilderBase {public:
         //assignUFFparams_writedata();
           
     }
+
+    /// G.2 / F.5: epair dummy = iZ 200 (Element E). Same test as MM::Builder::isEpairType.
+    inline bool isEpairAtom( int ia )const{
+        if(params==0){ printf("ERROR UFFBuilder::isEpairAtom(): params==0 => Exit()\n"); exit(0); }
+        const int ityp=atoms[ia].type;
+        if(ityp<0 || ityp>=(int)params->atypes.size()){ printf("ERROR UFFBuilder::isEpairAtom(): bad type %i => Exit()\n", ityp); exit(0); }
+        return params->atypes[ityp].iZ==200;
+    }
+
+    /// Angle params for PN: always Ass-based Fourier (Paolo type names like O1/H7 lack UFF hybridization digit).
+    void assignUFFparams_angles_PN( int* neighs, double Kepair ){
+        angles.clear();
+        for( int j=0; j<(int)atoms.size(); j++){
+            Atom& Aj = atoms[j];
+            if(isEpairAtom(j)) continue; // dummy never an angle center
+            if(Aj.iconf<0) continue;
+            AtomType& Tj = params->atypes[Aj.type];
+            AtomConf& Cj = confs[Aj.iconf];
+            const double ang0 = Tj.Ass*deg2rad;
+            const double ct = cos(ang0);
+            const double st2 = sq(sin(ang0));
+            const bool bLinear = (st2 < 1e-8); // Ass≈180° (sigma-hole on H) or Ass≈0
+            for(int in1=j*4; in1<j*4+Cj.nbond-1; in1++){
+                int i = neighs[in1];
+                for(int in2=in1+1; in2<j*4+Cj.nbond; in2++){
+                    int k = neighs[in2];
+                    Angle a;
+                    a.atoms.x = i; a.atoms.y = j; a.atoms.z = k;
+                    a.bonds.x = getBondByAtoms( i, j );
+                    a.bonds.y = getBondByAtoms( j, k );
+                    const bool be = isEpairAtom(i) || isEpairAtom(k);
+                    if(bLinear){
+                        // UFF sp1 cosine/periodic: pin to 180° (sigma-hole collinear with donor bond)
+                        a.k = be ? Kepair : Kepair;
+                        a.C0 = 1.0; a.C1 = 1.0; a.C2 = 0.0; a.C3 = 0.0;
+                    }else{
+                        double kappa;
+                        if(be){ kappa = Kepair; }
+                        else{
+                            const ElementType* Ei = params->elementOfAtomType(atoms[i].type);
+                            const ElementType* Ek = params->elementOfAtomType(atoms[k].type);
+                            if(Ei==0 || Ek==0){ kappa = Kepair; }
+                            else{
+                                double rij = bonds[a.bonds.x].l0;
+                                double rjk = bonds[a.bonds.y].l0;
+                                double rik = sqrt( rij*rij + rjk*rjk - 2.0*rij*rjk*ct );
+                                kappa = 28.7989689090648 * Ei->Quff * Ek->Quff / (sq(rik)*sq(rik)*rik) * ( 3.0*rij*rjk*st2 - sq(rik)*ct );
+                            }
+                        }
+                        if(!isfinite(kappa)){
+                            printf("ERROR assignUFFparams_angles_PN: angle atoms(%i,%i,%i) kappa=%g (be=%i Ass=%g) => Exit()\n", i, j, k, kappa, (int)be, Tj.Ass);
+                            exit(0);
+                        }
+                        a.k = kappa;
+                        a.C2 = 1.0 / ( 4.0 * st2 );
+                        a.C1 = -4.0 * a.C2 * ct;
+                        a.C0 = a.C2 * ( 2.0*sq(ct) + 1.0 );
+                        a.C3 = 0.0;
+                    }
+                    angles.push_back(a);
+                }
+            }
+        }
+        printf("UFFBuilder::assignUFFparams_angles_PN() nangles=%zu Kepair=%g\n", angles.size(), Kepair);
+    }
+
+    /// G.2 #42: planar inversions for real atoms with nbond==3 and type.npi>0 (C_2, N_2, ...).
+    /// Uses type-table npi (Paolo names lack reliable UFF hybridization digit). Skips epair centers —
+    /// trigonal Ass angles already keep C+2E coplanar; azimuth needs dihedrals referencing a wing atom.
+    void assignUFFparams_inversions_PN( int* neighs ){
+        inversions.clear();
+        const double kcal2eV = 4.1840/60.2214076/1.602176634;
+        for(int i1=0; i1<(int)atoms.size(); i1++){
+            if(isEpairAtom(i1)) continue;
+            Atom& A1 = atoms[i1];
+            if(A1.iconf<0) continue;
+            const AtomType& T1 = params->atypes[A1.type];
+            if(T1.npi<=0) continue; // only pi-bearing planar centers
+            AtomConf& C1 = confs[A1.iconf];
+            if(C1.nbond != 3) continue;
+            int i2 = neighs[i1*4], i3 = neighs[i1*4+1], i4 = neighs[i1*4+2];
+            // UFF planar improper: C0=1,C1=-1,C2=0; k from Ksp*Ksp_Scale (axioms: MMFFsp3 Ksp ↔ UFF inversion)
+            const double Ksp_Scale = 3.0;
+            double k_base = T1.Ksp * Ksp_Scale;
+            if(!(k_base>0.0) || !isfinite(k_base)){
+                printf("ERROR assignUFFparams_inversions_PN: atom[%i] type=%s npi=%i Ksp=%g => Exit()\n", i1, T1.name, (int)T1.npi, T1.Ksp);
+                exit(0);
+            }
+            // Carbonyl-like: one neighbor is O with npi>0 → stronger (UFF used 50 kcal for carbonyl C)
+            bool bCarbonyl = false;
+            for(int kk=0; kk<3; kk++){
+                int ja = neighs[i1*4+kk];
+                if(isEpairAtom(ja)) continue;
+                const AtomType& Tj = params->atypes[atoms[ja].type];
+                if(Tj.iZ==8 && Tj.npi>0){ bCarbonyl=true; break; }
+            }
+            double k = bCarbonyl ? (50.0*kcal2eV) : k_base;
+            k /= 3.0; // UFF writes three permuted impropers sharing the barrier
+            auto push_inv = [&](int a, int b, int c, int d){
+                Inversion I;
+                I.type = -1;
+                I.atoms = Quat4i{a,b,c,d};
+                I.bonds = Vec3i{ getBondByAtoms(a,b), getBondByAtoms(a,c), getBondByAtoms(a,d) };
+                I.k=k; I.C0=1.0; I.C1=-1.0; I.C2=0.0;
+                inversions.push_back(I);
+            };
+            push_inv(i1,i2,i3,i4);
+            push_inv(i1,i4,i2,i3);
+            push_inv(i1,i3,i4,i2);
+        }
+        printf("UFFBuilder::assignUFFparams_inversions_PN() ninversions=%zu\n", inversions.size());
+    }
+
+    /// G.2 #42: Ksp→UFF azimuth dihedrals for epairs on npi>0 hosts (axiom 5).
+    /// Dihedral E–host–R–W with n=2,d=-1 (minima at 0°/180° = planar). k = host.Ksp*Ksp_Scale.
+    /// npi=0 hosts (water/hydroxyl) get none — matches MMFF epair-slot Ksp=0 rule.
+    void assignUFFparams_azimuth_PN( int* neighs ){
+        dihedrals.clear();
+        const double Ksp_Scale = 3.0;
+        for(int ih=0; ih<(int)atoms.size(); ih++){
+            if(isEpairAtom(ih)) continue;
+            Atom& Ah = atoms[ih];
+            if(Ah.iconf<0) continue;
+            const AtomType& Th = params->atypes[Ah.type];
+            if(Th.npi<=0) continue;
+            AtomConf& Ch = confs[Ah.iconf];
+            double k = Th.Ksp * Ksp_Scale;
+            if(!(k>0.0) || !isfinite(k)){
+                printf("ERROR assignUFFparams_azimuth_PN: host[%i] type=%s npi=%i Ksp=%g => Exit()\n", ih, Th.name, (int)Th.npi, Th.Ksp);
+                exit(0);
+            }
+            // Collect epair legs and real neighbors of host
+            int epairs[4]; int nep=0;
+            int reals[4];  int nre=0;
+            for(int s=0; s<Ch.nbond; s++){
+                int ja = neighs[ih*4+s];
+                if(ja<0) continue;
+                if(isEpairAtom(ja)){ if(nep<4) epairs[nep++]=ja; }
+                else               { if(nre<4) reals[nre++]=ja; }
+            }
+            if(nep==0 || nre==0) continue;
+            for(int ie=0; ie<nep; ie++){
+                int iE = epairs[ie];
+                for(int ir=0; ir<nre; ir++){
+                    int iR = reals[ir];
+                    if(atoms[iR].iconf<0) continue;
+                    AtomConf& CR = confs[atoms[iR].iconf];
+                    for(int s=0; s<CR.nbond; s++){
+                        int iW = neighs[iR*4+s];
+                        if(iW<0 || iW==ih) continue;
+                        // Prefer real wing atoms for a stable plane reference; allow epair wing only if no real exists later — skip epair wings here
+                        if(isEpairAtom(iW)) continue;
+                        Dihedral D;
+                        D.type = -1;
+                        D.atoms = Quat4i{iE, ih, iR, iW};
+                        D.bonds = Vec3i{ getBondByAtoms(iE,ih), getBondByAtoms(ih,iR), getBondByAtoms(iR,iW) };
+                        D.k = k;
+                        D.d = -1; // planar: minima at phi=0,180 for n=2
+                        D.n = 2;
+                        D.a0 = 0.0;
+                        dihedrals.push_back(D);
+                    }
+                }
+            }
+        }
+        printf("UFFBuilder::assignUFFparams_azimuth_PN() ndihedrals=%zu (Ksp*Ksp_Scale planar n=2 d=-1)\n", dihedrals.size());
+    }
+
+    /// G.2 F.5 PN path: vdW + bonds (epair springs) + Ass angles + Ksp→UFF inversions/azimuth dihedrals.
+    void assignUFFparams_PN( double Lepair=1.2, double Kepair=10.0, int* neighs=0, bool bDeallocNeighs=true ){
+        printf("UFFBuilder::assignUFFparams_PN(Lepair=%g Kepair=%g)\n", Lepair, Kepair);
+        bDeallocNeighs &= (neighs==0);
+        makeNeighs( neighs, 4 );
+        assignUFFparams_vdws();
+        // Do NOT call assignUFFparams_bonds() for epair pairs — Element E has Eaff=0 → rEN denominator blows up.
+        // PN skips assignUFFtypes_* so Bond.order stays default 0 → log(0)=-inf in calcrij. Force single-bond order.
+        int n_epair_bonds=0, n_real_bonds=0;
+        for(int ib=0; ib<(int)bonds.size(); ib++){
+            Bond& B = bonds[ib];
+            if(isEpairAtom(B.atoms.i) || isEpairAtom(B.atoms.j)){
+                B.l0 = Lepair; B.k = Kepair; B.order = 1.0; n_epair_bonds++;
+            }else{
+                if(!(B.order > 0.0)){
+                    // Prefer file-explicit Bond.type when present; else single bond (npi inference already in assignBondParams for l0/k MMFF path).
+                    B.order = (B.type > 0) ? (double)B.type : 1.0;
+                    printf("DEBUG assignUFFparams_PN: bond[%i] order was 0 → set to %g (type=%i)\n", ib, B.order, B.type);
+                }
+                const ElementType& Ei = *params->elementOfAtomType(atoms[B.atoms.i].type);
+                const ElementType& Ej = *params->elementOfAtomType(atoms[B.atoms.j].type);
+                B.l0 = assignUFFparams_calcrij(ib);
+                B.k = 0.5 * 28.7989689090648 * Ei.Quff * Ej.Quff / ( B.l0*sq(B.l0) );
+                if(!isfinite(B.l0) || !isfinite(B.k) || B.l0<=0.0){
+                    printf("ERROR assignUFFparams_PN: bond[%i] atoms(%i,%i) non-finite/invalid l0=%g k=%g order=%g => Exit()\n", ib, B.atoms.i, B.atoms.j, B.l0, B.k, B.order);
+                    exit(0);
+                }
+                n_real_bonds++;
+            }
+        }
+        printf("UFFBuilder::assignUFFparams_PN() bonds: real=%i epair=%i\n", n_real_bonds, n_epair_bonds);
+        assignUFFparams_angles_PN( neighs, Kepair );
+        assignUFFparams_inversions_PN( neighs );
+        assignUFFparams_azimuth_PN( neighs );
+        if(bDeallocNeighs) delete [] neighs;
+    }
   
     void assignUFFparams_writedata( ){
 

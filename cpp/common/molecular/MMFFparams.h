@@ -437,8 +437,16 @@ class MMFFparams{ public:
                                       names[0], names[1], &bt.order, &bt.length, &bt.stiffness );
             const int nretmin=5;
             if(nret<nretmin){ printf( "ERROR in MMFFparams::loadBondTypes: BondTypes[%i](%s-%s) is not complete (nret(%i)<nretmin(%i)) => Exit()\n", bonds.size()+1, names[0], names[1], nret, nretmin  ); printf("%s\n", line ); exit(0); }
-            bt.atoms.x = getAtomType(names[0]);
-            bt.atoms.y = getAtomType(names[1]);
+            // G.1.9: Paolo's AtomTypes.dat omits S/Si etc. while canonical BondTypes retains them — skip unknown
+            // endpoint types loudly instead of aborting; molecule atoms still fail loud at lookup time.
+            int it0 = getAtomType(names[0], false);
+            int it1 = getAtomType(names[1], false);
+            if( it0<0 || it1<0 ){
+                printf("WARNING in MMFFparams::loadBondTypes: skip BondType(%s-%s) — atom type missing from loaded AtomTypes\n", names[0], names[1]);
+                continue;
+            }
+            bt.atoms.x = it0;
+            bt.atoms.y = it1;
             if( bt.sort() && bWarnFlip ){ printf("WARNING in MMFFparams::loadBondTypes: BondType[%i](%s-%s) has been flipped into (%s-%s)\n", bonds.size()+1, names[0], names[1], atypes[bt.atoms.x].name, atypes[bt.atoms.y].name ); };
             bonds.push_back( bt );
             sprintf( name, "%s-%s-%i", atypes[bt.atoms.x].name , atypes[bt.atoms.y].name, bt.order );
@@ -476,9 +484,14 @@ class MMFFparams{ public:
                                       names[0], names[1], names[2], &ang.angle0, &ang.stiffness );
             const int nretmin=5;
             if(nret<nretmin){ printf( "ERROR in MMFFparams::loadAngleTypes: AngleTypes[%i](%s-%s-%s) is not complete (nret(%i)<nretmin(%i)) => Exit()\n", angles.size()+1, names[0], names[1], names[2], nret, nretmin  ); printf("%s\n", line ); exit(0); }
-            ang.atoms.x = getAtomType(names[0]);
-            ang.atoms.y = getAtomType(names[1]);
-            ang.atoms.z = getAtomType(names[2]);
+            int it0 = getAtomType(names[0], false);
+            int it1 = getAtomType(names[1], false);
+            int it2 = getAtomType(names[2], false);
+            if( it0<0 || it1<0 || it2<0 ){
+                printf("WARNING in MMFFparams::loadAngleTypes: skip AngleType(%s-%s-%s) — atom type missing from loaded AtomTypes\n", names[0], names[1], names[2]);
+                continue;
+            }
+            ang.atoms.x = it0; ang.atoms.y = it1; ang.atoms.z = it2;
             if( ang.sort() && bWarnFlip ){ printf("WARNING in MMFFparams::loadAngleTypes: AngleType[%i](%s-%s-%s) has been flipped into (%s-%s-%s)\n", angles.size()+1, names[0], names[1], names[2], atypes[ang.atoms.x].name, atypes[ang.atoms.y].name, atypes[ang.atoms.z].name ); };
             sprintf( name, "%s-%s-%s", atypes[ang.atoms.x].name , atypes[ang.atoms.y].name, atypes[ang.atoms.z].name );
             angles.push_back(ang);
@@ -518,10 +531,15 @@ class MMFFparams{ public:
                                       names[0], names[1], names[2], names[3], &dih.bo, &dih.k, &dih.ang0, &dih.n );
             const int nretmin=8;
             if(nret<nretmin){ printf( "ERROR in MMFFparams::loadDihedralTypes: DihedralTypes[%i](%s-%s-%s-%s) is not complete (nret(%i)<nretmin(%i)) => Exit()\n", dihedrals.size()+1, names[0], names[1], names[2], names[3], nret, nretmin  ); printf("%s\n", line ); exit(0); }
-            dih.atoms.x = getAtomType(names[0]);
-            dih.atoms.y = getAtomType(names[1]);
-            dih.atoms.z = getAtomType(names[2]);
-            dih.atoms.w = getAtomType(names[3]);
+            int it0 = getAtomType(names[0], false);
+            int it1 = getAtomType(names[1], false);
+            int it2 = getAtomType(names[2], false);
+            int it3 = getAtomType(names[3], false);
+            if( it0<0 || it1<0 || it2<0 || it3<0 ){
+                printf("WARNING in MMFFparams::loadDihedralTypes: skip DihedralType(%s-%s-%s-%s) — atom type missing from loaded AtomTypes\n", names[0], names[1], names[2], names[3]);
+                continue;
+            }
+            dih.atoms.x = it0; dih.atoms.y = it1; dih.atoms.z = it2; dih.atoms.w = it3;
             if( dih.sort() && bWarnFlip ){ printf("WARNING in MMFFparams::loadDihedralTypes: DihedralType[%i](%s-%s-%s-%s) is flipped into (%s-%s-%s-%s)\n", dihedrals.size()+1, names[0], names[1], names[2], names[3], atypes[dih.atoms.x].name, atypes[dih.atoms.y].name, atypes[dih.atoms.z].name, atypes[dih.atoms.w].name ); }; 
             sprintf( name, "%s-%s-%s-%s-%i", atypes[dih.atoms.x].name , atypes[dih.atoms.y].name, atypes[dih.atoms.z].name, atypes[dih.atoms.w].name, dih.bo );
             dihedrals.push_back(dih);

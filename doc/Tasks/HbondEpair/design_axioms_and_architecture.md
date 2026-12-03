@@ -130,10 +130,17 @@ Campaign status: [generalization_plan.md](generalization_plan.md)
 5. **C++↔python PN topology parity (reframed — C++ construction already exists).** Make
    `MMFFBuilder::toMMFFsp3_loc_PN` reproduce the python reference field-by-field for the typed
    bundle (neighs, dummy positions/types, bL/bK, Ksp, Kpp, apars, pipos, epairHost, srParams);
-   port the conjugation rule and epair-slot Ksp rule; report numeric divergences (Ksp_Scale=3)
-   for a forcefield-author decision. Test: `test_topology_typed.py`. IN PROGRESS.
+   port the conjugation rule and epair-slot Ksp rule. Test: `test_topology_typed.py`.
+   **DONE 2026-12-03 evening — 10/10 mol_xyzs PASS** (G.1.1–G.1.10). Remaining soft WARNs:
+   planar-N / CH2NH lone-pair azimuth vs python (deferred per planar-N hold); terminal HCN pipos
+   azimuth free about the bond (ortho-to-bond gate passes). CPU `eval_check` under PN **re-enabled**
+   (Ass=180 sigma-hole → `evalAngleCosHalf_linearEq`; legacy body untouched)
+   (GPU is production eval) — follow-up.
 6. **C++ production driver** — after all validation passes: epair-aware relaxation in the C++
    multi-driver; python remains test orchestration only.
+   **DONE 2026-12-03** — unlocked SR3 (+SR_MIX_SR3) in `setPNConfig`/`validatePNConfig`/`makeKernels_PN`;
+   production Rdamp=0 / alphaMorse=1.6 on the C++ path; smoke `test_cpp_production_relax.py` PASS
+   (typed H2O, MMFFmulti split, 20 steps, energy descending).
 7. **UFF port of epair parameters** — per axiom 1, no re-derivation: generate epair/sigma-hole
    restraint parameters for the UFF dihedral/improper representation. Design only when MMFFsp3
    side is validated.
@@ -146,15 +153,123 @@ Ksp stays default; planar-N is OFF the list until the user talks to Paolo — do
 full scan-matrix run and per-channel/force parity are DEFERRED TO THE END; rebuilds are always
 allowed, long tests never (see AGENTS.md runtime-budget rule).
 
-1. **C++↔python PN topology parity (MMFFsp3 path)** — section G.1 items, test `test_topology_typed.py`.
-2. **C++ production driver relaxation** through `MMFFmulti_lib`/`MolWorld_sp3_multi`.
-3. **Intramolecular exclusion re-examination** — pre-D1 deformation measurements were polluted by
-   the azimuth escape valve; re-measure now, then decide whether exclusions stay as-is.
-4. **G5 assembly validation** — pose ranking/relaxation of multi-molecule assemblies with the
-   validated machinery (cyclic-vs-single HCOOH dimer already gives −0.61 vs −0.23 eV separation).
-5. **UFF path** — section G.2 inventory.
-6. DEFERRED TO END: full 198-pair scan matrix; per-channel/force parity; bond-transfer permutation
-   freezing; performance (GPU context reuse, FIRE integrator).
+1. **C++↔python PN topology parity (MMFFsp3 path)** — section G.1 items, test `test_topology_typed.py`. **DONE 10/10.**
+2. **C++ driver relaxation smoke** through `MMFFmulti_lib`/`MolWorld_sp3_multi`.
+   `test_cpp_production_relax.py` records a finite SR3 typed-water run. Frozen total-energy and
+   force parity across host entry points remains open (see review below).
+3. **Intramolecular exclusion re-examination** — **DONE 2026-12-03** re-measure
+   `test_intramolecular_hbond_distortion.py HCOOH`: azimuth 0° all channels, planar dihedral ~0,
+   heavy 0.0017 Å / H 0.009 Å (≪ budgets 0.05/0.15). **Decision: keep intramolecular exclusions as-is.**
+4. **G5 assembly smoke** — starter `test_g5_hcooh_ranking.py` (cyclic −0.73 vs single −0.45 eV)
+   + fuller `test_g5_assemblies.py` (hetero-dimers H2O/HCONH2/CH2O/NH3 + H2O trimer sanity; movies under
+   `out_g5/movies/`). Planar-N policy still parked (#30 / Paolo).
+5. **UFF construction and smoke** — section G.2. Shared PN construction →
+   bonds/angles/Ksp→dihedrals+inversions; CPU `test_uff_pn_build.py` + `test_uff_pn_azimuth.py`
+   PASS; GPU `test_uff_pn_gpu_smoke.py` PASS. See the dispatch blockers below before using
+   UFF+PN for a nonbonded energy, force, or relaxation calculation.
+6. **Deferred-to-end CLOSED 2026-12-03** (except #30): full 198-pair matrix
+   (`eval_scan_matrix.py --full` → 160 ok / 38 HF `no_monomer`, 10.7 s with shared MD);
+   G4.3/channel+FD+permutation (`test_g43_channel_forces.py` PASS); GPU context reuse via
+   `eval_scan_pairs._get_shared_md`.
+7. **OPEN next (task_master #45–#50):** production PBC+epair for MMFFsp3 **and** UFF (v1 #13 was
+   kernel/oracle only — builder still lacks auto boundary-crossing 1–3 keys); scale benchmarks
+   50–1000 atoms × 100–5000 replicas on **C++ OpenCL** driver, plus pyOpenCL overhead check.
+
+### Production readiness review for Phases 6–7
+
+**Fitted inputs are an isolated release gate.** Python's `epair_system.build_system` loads and
+applies `EpairTypes.dat`. The C++ export paths call `MMFFBuilder::loadSRTypeRecord`, whose
+default implementation initializes synthetic records and walks parent types. The C++ MMFFsp3
+and UFF smoke scripts supply `AtomTypes.dat` and SR3 scalar settings, then check for nonzero SR
+rows. That check can pass with synthetic records. Load the same fitted bundle into the C++
+setup for both backends and require exact typed labels, preserved input charges and matching
+resolved per-atom SR fields/configuration across Python, C++ and packed FP32 device buffers.
+Make synthetic parameters explicit fixture inputs. Test missing and malformed data, unknown
+and inactive types, and successive in-process initialization. PN builder errors still call
+`exit(0)` in `makeSecondNeighsPN*` and `setupPNMetadataUFF`. Require nonzero failures in the
+negative tests, including malformed typed input and a deliberately overfull exclusion row.
+
+1. **Close isolated host parity before opening PBC.** In `MolWorld_sp3::eval`, the UFF branch
+   binds `nb=ffu`, then the exclusion path dispatches through `ffl.evalPNNonBond_ex2_atom`
+   when PN is configured. `MMFF_lib.cpp::_uff_eval_E` reaches this branch from `run_FIRE`.
+   The multi API's UFF CPU run modes instead call UFF's legacy LJ routines. On GPU,
+   `eval_UFF_ocl` (including `scan` and `solve_multi`) calls bonded `OCL_UFF::eval`, while
+   `run_uff_ocl` enqueues PN first. Its `Fconv` is unused and it returns the step budget.
+   Give both bonded backends a shared CPU PN nonbond evaluator using the active backend's
+   buffers. Reuse an ordered GPU force evaluation for UFF scans and steps, exposing nonbonded
+   and bonded totals at the same frozen coordinates. Reject remaining unsupported PN modes.
+   Also route C++ OpenCL MMFFsp3 to the PN bonded law selected by Python (`getMMFFf4PN` and
+   force assembly), or prove equivalent energies and forces with its own assembly path.
+   Validate one displaced multi-molecule fixture with eligible, interacting mixed pairs and
+   nonzero H2. Compare isolated channels, all real/dummy forces and MMFF pi tangent forces,
+   followed by one step and a fresh force evaluation at the returned geometry. Use two
+   distinct replicas and verify disabled-mode behavior. All real–real pairs in a water monomer
+   are excluded at 1–2/1–3. A sigma hole and the opposite H are four atoms apart along the
+   bond graph and can be eligible for SR, but a nonzero total force in the smoke test can
+   come entirely from bonded terms. Assert the nonzero PN increment independently.
+
+2. **Repair the shared periodic exclusion contract (#45–#47).** Fresh on GTX 1650,
+   `python3 -B -u test_pbc_oracle.py chain_1_3` initially failed in
+   `MolecularDynamics._pn_pack_preflight` (encoded keys checked as bare atom IDs).
+   **Fixed 2026-12-03:** preflight decodes `((ipbc+1)<<24)|atom`; `chain_1_3` PASS
+   (|dE|~5e-9). Remaining work: pack/validate one canonical representation at setup.
+   Compose integer lattice offsets along the two bonds, deduplicate `(atom, image)` pairs,
+   preserve multiple images of the same atom, and sort atom-major then image-minor for the
+   GPU merge walk. Test reciprocal image signs, unrelated images retained, triclinic cells,
+   and image/count limits. The CPU evaluator currently treats all negative keys as a row
+   terminator, so the existing signed encoding requires a range bound or consistent unsigned
+   decoding/comparison before enabling larger windows. Verify both bonded and nonbonded
+   paths at real entry points. Specify wrapping/reimaging together with the finite Coulomb
+   image window. Check exact common-translation invariance, short-range image equivalence,
+   and charged-cell parity against the *same* finite sum. Assess image-window convergence
+   independently before using periodic energies to rank assemblies.
+
+3. **Strengthen scientific gates (#25, #27–#29, #42).** The archived matrix has 160 evaluated
+   rows (80 fragment-order mirror pairs equal at CSV precision) and 38 HF skips. The current
+   gate checks only finite model energies and discovers its expected set from files present.
+   Require a frozen expected site/slice manifest, finite reference energies, strictly increasing
+   unique separations, valid fragment bounds, and an explicit permitted-skip list. Remove the
+   unconditional HF skip when typed data and a mapping are supplied. Include site and orientation
+   in per-curve output keys. Preserve rigid-translation and typing checks. Attribute the DFT
+   residual to the fit case by case via FitREQH, starting with HCOOH-A2/NH3 (81.15 meV RMS,
+   273.06 meV max). **Checked 2026-12-03:** GPU↔FitREQH RMS 0.0002 meV on that pair → DFT
+   residual is fit error, not implementation. The G4.3 force check differences float32 GPU energy at one `h` and tests
+   real atoms only. Add independent float64 frozen-force comparison on real and dummy sites,
+   a step-size sweep, absolute plus relative gates, and force and torque balance in isolated
+   systems. For UFF, test angular equilibrium, curvature and forces across out-of-plane
+   displacements. The current azimuth term repeats full stiffness `Ksp*3` per real wing;
+   validate the resulting collective curvature as coordination varies. UFF's `K(1+cos θ)`
+   and MMFFsp3's `k(1−sin(θ/2))` have quadratic coefficients `K/2` and `k/8`, respectively.
+   Equal numeric stiffness is therefore not equal small-angle response. G5 subtracts unrelaxed
+   monomer energies. The water trimer ended at −0.0454 eV on this definition with a maximum
+   force component of 3.31 eV/Å. For HCOOH, use matched objectives and record interaction
+   energy at frozen fragment geometries, monomer deformation relative to separately converged
+   monomers, and final binding energy. Verify both H-bond distances, O–C–O–H torsion and the
+   same force stopping rule for cyclic and single poses. Retain the isolated HCOOH remeasurement
+   in F.3 as evidence for keeping the current exclusion policy.
+
+4. **Profile the production path after parity (#48–#50).** The isolated fused/split test passes
+   freshly on GTX 1650 (largest force-component difference `5.96e-8 eV/Å`, reported energy
+   difference zero). Retain coalesced float4 tile reads, uniform workgroup barriers, and one
+   gather writer per destination using FP32 and no force atomics. Do an isolated benchmark
+   before #45–#47 close, then add periodic rows once those gates pass. Measure cold build,
+   setup, steady-state enqueue, device event time by pass, transfers/checkpoints and wall time
+   to an equivalent force threshold. `evaluate_pair` currently repeats `pack_system` for every
+   scan frame, including static topology and PN parameters. The UFF `run` wrapper likewise
+   repacks every replica and transfers parameters on each call. Cache compiled variants and
+   kernel objects by actual computation contract, validate and upload static data on setup or
+   change, and batch frames/steps with resident buffers. Compare identical inputs and stopping
+   criteria at matched precision. Record dummy fraction, candidate/accepted pair counts,
+   image-window size, memory budgets and launch/tile shapes. For larger assemblies, measure a
+   cutoff-aware source list for finite-range SR against dense tiles. Treat real–real Coulomb
+   as a separate scaling problem. On CPU, remove the per-candidate initialization of a
+   512-element exclusion mask from the all-pairs path by walking sorted exclusions.
+
+The review used current source, archived matrix/assembly artifacts and short existing tests.
+`test_pbc_oracle.py selftest` passed on CPU. The periodic host failure above is reproducible
+with the current source. Several scripts cited in the task ledger and `done/task_master.md`
+were untracked in this checkout. Include the relevant scripts, input revisions and acceptance
+commands with the implementation so the evidence can be reproduced from a clean checkout.
 
 ## G. Implementation inventory — where exactly what goes (2026-12-04)
 
@@ -207,34 +322,25 @@ marked (?). Each item lists python reference behavior first.
 
 ### G.2 UFF path — what the port needs (axiom 1: parameters only, no re-derivation)
 
-Facts established by reading: `UFF.h` (CPU) / `UFF.cl` (GPU) evaluate bonds + angles + proper
-dihedrals (torsions) + inversions (impropers) — no pi vectors anywhere. `UFFbuilder.h` is a
-bare-bones separate builder (no epair anything); the epair construction machinery lives in the
-MMFFsp3-oriented `MMFFBuilder.h`. The PN nonbonded kernels (`relax_epair.cl` etc.) operate on
-positions/types only — they are already bonded-model-independent and need NO change.
+Facts: `UFF.h`/`UFF.cl` = bonds+angles+dihedrals+inversions (no pi). PN nonbond kernels stay
+bonded-model-independent. **Route chosen:** shared `MM::Builder` construction (epairs + sort
+dummies-tail) → `UFFBuilder::assignUFFparams_PN` + `toUFF` + `setupPNMetadataUFF` (not a separate
+UFF construction stack).
 
-1. **Construction is a property of the fit, not the bonded model** — lone-pair directions use the
-   pi-frame rule even under UFF (that's how Paolo's parameters are defined). The construction code
-   must be SHARED: extract/keep it model-independent in the builder layer so both the MMFFsp3 and
-   UFF exports consume the same geometry. Design decision needed: extend `UFFbuilder.h` vs add a
-   UFF export path to `MM::Builder` (which already has epairs) — RECOMMENDED: latter, one builder.
-2. **Restraint generation — the only genuinely model-specific part.** UFF needs, per dummy site:
-   host–dummy bond (spring, same Lepair/Kepair), dummy–host–neighbor angle terms (same role as
-   sigma angles in MMFFsp3), and **azimuthal fixation via dihedrals/inversions** — for sp2 hosts
-   (carbonyl O) the lone pairs must be held in-plane by improper/torsion terms involving the dummy
-   (the UFF-native replacement for Ksp-vs-pi). Parameters per axiom 1; stiffness calibration
-   against the MMFFsp3 restraint normals is a fitting-free geometric exercise.
-3. **Export/layout** — dummies as real DOF particles in the UFF arrays; exclusion logic identical
-   to the MMFFsp3 PN path (direct exclusions prebuilt); epairHost/srParams metadata identical.
-4. **Host/driver** — `OCL_UFF.h` needs the PN kernel wiring mirroring `OCL_MM.h` (the user is
-   actively working in these files). Nonbonded evaluation order: UFF bonded pass + real-only NB
-   pass + additive SR gather — same split scheme as MMFFsp3.
-5. **Testing** — same oracle parity harness applies unchanged (scan comparison is
-   bonded-model-independent for rigid scans — the oracle validates nonbonded only); the UFF-specific
-   validation is intramolecular: restraint geometry stability, then relaxation movies.
-6. **python test orchestration** — `pyBall/OCL/MMFF.py` has only a partial UFF bond-params path;
-   for UFF testing either extend the python builder or drive the C++ builder through ctypes
-   (preferred per axiom 6 once C++ parity exists).
+1. **Construction SHARED** — **DONE starter**: `makeMMFFs` `bUFF&&bPNLayout` → sort +
+   `assignUFFparams_PN` + `toUFF` + PN metadata on `ffu`. Verbatim Paolo types (no `assignUFFtypes_*`).
+2. **Restraint generation** — **DONE**: bonds+Ass angles + **Ksp→UFF azimuth** (2026-12-03):
+   `assignUFFparams_azimuth_PN` (E–host–R–W planar n=2,d=−1, k=Ksp×Ksp_Scale=3) for type.npi>0
+   hosts; `assignUFFparams_inversions_PN` for real nbond==3 + npi>0. npi=0 hosts (water) get
+   none. Caveat fixed earlier: Bond.order≥1 before calcrij.
+3. **Export/layout** — **DONE starter**: dummies as UFF DOFs; excl/epairHost/srParams on `ffu`.
+4. **Host/driver** — **DONE GPU smoke 2026-12-03:** `OCL_UFF::makeKernels_PN` + split/fused setup;
+   `validatePNActiveForEval` allows UFF (subtract flags via `ffu`); `run_uff_ocl` force order is
+   clear → PN (overwrite) → bonded ADD (UFF.cl bonds `+=`); multi init no longer overwrites PN
+   `Rdamp`/`α`; `iParalel=3` → `run_uff_ocl`.
+5. **Testing** — **DONE** `test_uff_pn_build.py`, `test_uff_pn_azimuth.py`, `test_uff_pn_gpu_smoke.py`.
+   Oracle scan parity / full matrix still deferred (F.6 / #27).
+6. **python orchestration** — ctypes/`bUFF` path used; no python UFF builder needed for starter.
 
 ### G.3 Open design questions for the user (batch, not urgent)
 

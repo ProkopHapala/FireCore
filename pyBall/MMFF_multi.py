@@ -327,6 +327,19 @@ def getBuffs_UFF( NEIGH_MAX=4 ):
         neighs    = getIBuff( "neighs",    (natoms,4)      )
         neighBs   = getIBuff( "neighBs",   (natoms,4)      )
 
+        # Multi-replica GPU host mirrors (UFF realloc packs atoms/aforces at natoms stride, no pi)
+        global gpu_atoms, gpu_aforces, gpu_avel, gpu_constr, gpu_REQs, gpu_srParams, gpu_excl
+        gpu_atoms   = getfBuff( "gpu_atoms",   (nSys, natoms, 4) )
+        gpu_aforces = getfBuff( "gpu_aforces", (nSys, natoms, 4) )
+        gpu_avel    = getfBuff( "gpu_avel",    (nSys, natoms, 4) )
+        gpu_constr  = getfBuff( "gpu_constr",  (nSys, natoms, 4) )
+        gpu_REQs    = getfBuff( "gpu_REQs",    (nSys, natoms, 4) )
+        try:
+            gpu_srParams = getfBuff( "gpu_srParams", (nSys, natoms, 4) )
+            gpu_excl     = getIBuff( "gpu_excl",     (nSys, natoms, 16) )
+        except Exception:
+            gpu_srParams = None; gpu_excl = None
+
         # // Quat4i *  neighBs   __attribute__((aligned(64))) = 0; // [natoms]      bond indices for each neighbor
         # // Vec2i  *  bonAtoms  __attribute__((aligned(64))) = 0; // [nbonds]      bonds atoms
         # // Vec2d  *  bonParams __attribute__((aligned(64))) = 0; // [nbonds]      bonds parameters
@@ -443,10 +456,11 @@ lib.setPNLayout.restype  = None
 def setPNLayout(b=True):
     return lib.setPNLayout(b)
 
-lib.setPNConfig.argtypes = [c_int, c_double, c_double]
+lib.setPNConfig.argtypes = [c_int, c_double, c_double, c_double, c_double]
 lib.setPNConfig.restype  = None
-def setPNConfig(sr_model=4, SRcut=1.5, sEpairs=1.0):
-    return lib.setPNConfig(sr_model, SRcut, sEpairs)
+def setPNConfig(sr_model=3, SRcut=4.0, sEpairs=1.0, Rdamp=0.0, alphaMorse=1.6):
+    """Production FitREQ_PN defaults: SR3 / SRcut=4 / exact Coulomb / kMorse=1.6."""
+    return lib.setPNConfig(int(sr_model), float(SRcut), float(sEpairs), float(Rdamp), float(alphaMorse))
 
 lib.setPnGpuMode.argtypes = [c_int]
 lib.setPnGpuMode.restype  = None

@@ -108,8 +108,17 @@ void init_buffers_UFF(){
         if(W.host_a2f_indices.size()>0) ibuffers.insert( { "a2f_indices", (int*)W.host_a2f_indices.data() } );
 
 
-        // ---- TODO: GPU buffers for UFF
-
+        // GPU host mirrors for UFF multi (same arrays as MMFF path when bUFF realloc ran)
+        fbuffers.insert( { "gpu_atoms",    (float*)W.atoms   } );
+        fbuffers.insert( { "gpu_aforces",  (float*)W.aforces } );
+        fbuffers.insert( { "gpu_avel",     (float*)W.avel    } );
+        fbuffers.insert( { "gpu_constr",   (float*)W.constr  } );
+        fbuffers.insert( { "gpu_REQs",     (float*)W.REQs    } );
+        if(W.srParams) fbuffers.insert( { "gpu_srParams", (float*)W.srParams } );
+        if(W.excl)     ibuffers.insert( { "gpu_excl",     (int*)W.excl       } );
+        fbuffers.insert( { "gpu_lvecs",    (float*)W.lvecs     } );
+        fbuffers.insert( { "gpu_ilvecs",   (float*)W.ilvecs    } );
+        fbuffers.insert( { "gpu_pbcshifts",(float*)W.pbcshifts } );
     }
     // UFF-specific dimensions
     if(W.bUFF){
@@ -169,16 +178,25 @@ void setExclusion2( int i ){
 }
 
 /// Explicit control of bonded/angle nonbond subtraction flags. PN direct exclusions require both false (validatePNActiveForEval rejects otherwise).
+/// Must be called before UFF setup_kernels (GPU binds bSub by value at setup). Also syncs ffu + OCL_UFF flags.
 void setSubtractNonBond( int bond, int ang ){
     W.ffl.bSubtractBondNonBond  = (bond>0);
     W.ffl.bSubtractAngleNonBond = (ang>0);
     if(W.ffls){ for(int isys=0; isys<W.nSystems; isys++){ W.ffls[isys].bSubtractBondNonBond=(bond>0); W.ffls[isys].bSubtractAngleNonBond=(ang>0); } }
-    printf( "MMFFmulti_lib::setSubtractNonBond(bond=%i,ang=%i)\n", (int)W.ffl.bSubtractBondNonBond, (int)W.ffl.bSubtractAngleNonBond );
+    W.ffu.bSubtractBondNonBond  = (bond>0);
+    W.ffu.bSubtractAngleNonBond = (ang>0);
+    if(W.uff_ocl){
+        W.uff_ocl->bSubtractNB       = W.ffu.bSubtractBondNonBond  && W.ffu.bNonBonded;
+        W.uff_ocl->bSubtractNB_angle = W.ffu.bSubtractAngleNonBond && W.ffu.bNonBonded;
+    }
+    printf( "MMFFmulti_lib::setSubtractNonBond(bond=%i,ang=%i) ffl(%i,%i) ffu(%i,%i)\n", bond, ang,
+        (int)W.ffl.bSubtractBondNonBond, (int)W.ffl.bSubtractAngleNonBond,
+        (int)W.ffu.bSubtractBondNonBond, (int)W.ffu.bSubtractAngleNonBond );
 }
 
 // ---- PN (epair/short-range) configuration — must be called BEFORE init() because the topology layout and D4 charge handling are decided at build time
 void setPNLayout( bool b ){ W.bPNLayout=b; printf("MMFFmulti_lib::setPNLayout(%i)\n", (int)b); }
-void setPNConfig( int sr_model, double SRcut, double sEpairs ){ W.setPNConfig(sr_model,SRcut,sEpairs); }
+void setPNConfig( int sr_model, double SRcut, double sEpairs, double Rdamp, double alphaMorse ){ W.setPNConfig(sr_model,SRcut,sEpairs,Rdamp,alphaMorse); }
 void setPnGpuMode( int mode ){ if( (mode!=1)&&(mode!=2) ){ printf("ERROR MMFFmulti_lib::setPnGpuMode(%i): unsupported mode (1=fused,2=split) => Exit()\n", mode); exit(1); } W.iPnGpuMode=mode; printf("MMFFmulti_lib::setPnGpuMode(%i)\n", mode); }
 
 void* init( int nSys, char* xyz_name, char* surf_name, char* smile_name, bool bMMFF, bool bEpairs, bool bUFF, bool b141, bool bSimple, bool bConj, bool bCumulene, int* nPBC, double gridStep, char* sElementTypes, char* sAtomTypes, char* sBondTypes, char* sAngleTypes, char* sDihedralTypes ){
@@ -366,18 +384,27 @@ int run( int nstepMax, double dt, double Fconv, int ialg, double damping, double
             case -1:
             case  0: { nitrdione = W.ffu.run    ( nstepMax, dt, Fconv, 1000.0, damping, outE, outF, outV, outVF ); break; }
             case 1:  { nitrdione = W.ffu.run_omp( nstepMax, dt, Fconv, 1000.0, damping, outE, outF, outV, outVF ); break; }
-            case 2:  { // GPU paths (evaluate UFF via OpenCL kernels)
+            case 2:  // GPU: bonded UFF eval only (legacy)
+            case 3:  { // GPU: run_uff_ocl = UFF bonded + NonBond/PN (F.5)
+                const double dt_use  = (dt>0) ? dt : 0.05;
+                const double damp_use = (damping>=0.0 && damping<1.0) ? damping : 0.1;
                 //                           bParams bForces  bVel    bLvec
-                W.pack_uff_system( 0, W.ffu, true,   false,  false,   true   );
-                W.upload_uff     (           true,   false,  false,   true   );
-                double Etot = W.eval_UFF_ocl( nstepMax );
-                W.download_uff( true, false );            // fills W.atoms and W.aforces from GPU
-                W.unpack_uff_system( 0, W.ffu, true, false ); // propagate W.aforces -> W.ffu.fapos (and positions)
-                if(outE){ outE[0] = Etot; }
-                nitrdione = nstepMax;
+                for(int isys=0; isys<W.nSystems; isys++){
+                    W.pack_uff_system( isys, W.ffu, true, false, false, true );
+                }
+                W.upload_uff( true, false, false, true );
+                if(iParalel==2){
+                    double Etot = W.eval_UFF_ocl( nstepMax );
+                    if(outE){ outE[0] = Etot; }
+                }else{
+                    nitrdione = W.run_uff_ocl( nstepMax, dt_use, damp_use, Fconv, 1000.0 );
+                }
+                W.download_uff( true, false );
+                W.unpack_uff_system( 0, W.ffu, true, false );
+                if(iParalel==2) nitrdione = nstepMax;
                 break;
             }
-            default: printf("run() iParalel=%i not implemented\n", iParalel); break;
+            default: printf("run() iParalel=%i not implemented for UFF (use 0/1 CPU, 2 eval_UFF_ocl, 3 run_uff_ocl+PN)\n", iParalel); break;
         }
     }else{
         switch(iParalel){

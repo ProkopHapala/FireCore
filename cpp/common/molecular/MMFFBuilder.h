@@ -174,7 +174,8 @@ class Builder : public BuilderBase {  public:
 
 
     //MMFF forcefield parametes
-    double Lepair        = 0.5; 
+    // G.1.3: production PN fit uses Lepair=1.2 (Paolo --lepairs 1.2); was 0.5 matching stale Ruff defaults.
+    double Lepair        = 1.2; 
     double Kepair        = 10.0;
     double Ksp_default   = 1.0;
     double Kpp_default   = 0.5;
@@ -207,13 +208,19 @@ class Builder : public BuilderBase {  public:
 
     int addCappingTypesByIz( int iZ ){
         //printf( "Builder::addCappingTypesByIz()\n" );
+        // G.1.1 (design_axioms): typed donor H (ePairType set, e.g. H7/H8) must remain NODES so sigma holes
+        // and angular terms exist — mirror python initAtomProperties epair_node_exemption (ePairType>=0).
         int n=0; 
         for( int i=0; i<params->atypes.size(); i++ ){ 
-            if(params->atypes[i].iZ==iZ){ 
-                capping_types.insert(i);
-                //printf( "Builder::addCappingTypesByIz()[%i] `%s`\n", i, params->atypes[i].name );
-                n++;
-            } 
+            const AtomType& at = params->atypes[i];
+            if(at.iZ!=iZ) continue;
+            if( (iZ==1) && (at.ePairType>=itype_min) ){
+                printf("Builder::addCappingTypesByIz(%i): skip donor-H type `%s` ePairType=%i (PN node exemption)\n", iZ, at.name, at.ePairType);
+                continue;
+            }
+            capping_types.insert(i);
+            //printf( "Builder::addCappingTypesByIz()[%i] `%s`\n", i, at.name );
+            n++;
         } 
         return n; 
     }
@@ -540,6 +547,12 @@ class Builder : public BuilderBase {  public:
         const Atom& ai = atoms[b.atoms.i];
         const Atom& aj = atoms[b.atoms.j];
         printf( "MMFFBuilder::assignBondParams(ib=%i|ia=%i,ja=%i) types: %i=%s %i=%s fixed(%i,%i)\n", ib, b.atoms.i, b.atoms.j, ai.type, params->atypes[ai.type].name, aj.type, params->atypes[aj.type].name, (int)ai.bTypeFixed, (int)aj.bTypeFixed );
+        // G.1.3: host–dummy springs stay Lepair/Kepair (python hardcodes 1.2/10); do not overwrite from BondTypes/Ruff.
+        if( isEpairType(ai.type) || isEpairType(aj.type) ){
+            b.l0 = Lepair; b.k = Kepair;
+            printf( "  epair bond → l0=%g k=%g (PN production)\n", b.l0, b.k );
+            return;
+        }
         int order=1;
         if( ai.bTypeFixed && aj.bTypeFixed && b.type>0 ){
             // both atoms have explicitly assigned types and .mol file gave an explicit bond order
@@ -784,9 +797,10 @@ class Builder : public BuilderBase {  public:
 
 
 
-#define _Atyp(T)  const int i##T = params->getAtomType(#T);
+// G.1.9: Paolo AtomTypes.dat lacks specialty names (C_ene, O_R, …); missing → -1, comparisons no-op.
+#define _Atyp(T)  const int i##T = params->getAtomType(#T, false);
 #define _Btyp(E,T) const int E##_##T = _##E.size(); _##E.push_back(i##T);
-#define _TCap(T1,T2) else if( ingt==i##T1 ){ itnew=i##T2; }
+#define _TCap(T1,T2) else if( (i##T1>=0) && (i##T2>=0) && (ingt==i##T1) ){ itnew=i##T2; }
 #define T(i)   (count[i]>0)
 
     int assignSpecialTypes( int* neighs ){
@@ -1126,10 +1140,13 @@ class Builder : public BuilderBase {  public:
             if( bDummyEpair && (conf.ne>0) ){
                 conf.ne=0;
                 conf.n-=ne;
+                // G.1.3: use production Lepair (default arg l=-0.5 → Ruff=0.5 was wrong for PN)
+                double ll = (l>0.0) ? l : Lepair;
+                capBond.l0 = ll; capBond.k = Kepair;
                 for( int i=0; i<ne; i++ ){
                     int ib=nb+i;
                     //printf( "addEpairsToAtoms[%i] i=%i ib=%i |h|=%g \n", ia, i, ib, hs[ib].norm() );
-                    addEpair(ia,hs[ib],l);
+                    addEpair(ia,hs[ib],ll);
                 }
             }
         }
@@ -1214,16 +1231,16 @@ class Builder : public BuilderBase {  public:
         return ne;
     }
     int addAllEpairsByPi( int ia0=0, int imax=-1, bool byPi=true, bool bUseParams=true, double Lep=-0.5 ){
-        //printf( "addEpairsByPi[%i] l=%g\n", ia, l  );
+        // G.1.3: previously computed l from Hb (wrong column) / default Lep but NEVER passed it to addEpairsByPi
+        // — dead code; addEpair then fell back to Ruff=0.5. Pass production Lepair (1.2) explicitly.
         int n=0;
         if(imax<0){ imax=atoms.size(); }
+        double l = (Lep>0.0) ? Lep : Lepair;
+        // bUseParams ignored for length: Hb is H-bond amplitude, not epair lever arm (python hardcodes Lepair).
+        //if(bUseParams){ ... l = params->atypes[ityp].Hb; }  // OLD dead/wrong
         for(int ia=ia0;ia<imax;ia++){
-            double l = Lep;
-            if(bUseParams){
-                int ityp=atoms[ia].type;
-                l = params->atypes[ityp].Hb;
-            }
-            if( addEpairsByPi(ia ) ){n++;}
+            capBond.l0 = l; capBond.k = Kepair;   // host–dummy spring matches python bL/bK=Lepair/Kepair
+            if( addEpairsByPi(ia, l) ){n++;}
         }
         return n;
     }
@@ -1275,29 +1292,28 @@ class Builder : public BuilderBase {  public:
         int iab = bonds[ib].getNeighborAtom(ia);
         Vec3d h = atoms[ia].pos - atoms[iab].pos;
         h.normalize();
-        // Prefer dedicated sigma-hole type if available; lazy-init if not bound
-        if(itypSigmaHole<itype_min && params){
-            auto it = params->atomTypeDict.find("E_h");
-            if(it!=params->atomTypeDict.end()){
-                itypSigmaHole = it->second;
-                //printf("MM::Builder.addSigmaHole(): lazily found E_h type index=%d\n", itypSigmaHole);
-            }
-        }
-        if(itypSigmaHole>=itype_min){ capAtom.type = itypSigmaHole; }
-        Vec3d pos = addEpair(ia,h,l, true, true, itypSigmaHole>=itype_min );
+        // G.1.2 typed sigma holes (python reference): dummy type = host's own ePairType (E_H8...), NOT generic E_h.
+        // OLD: prefer itypSigmaHole/E_h — commented out for PN parity with the fit.
+        // if(itypSigmaHole<itype_min && params){
+        //     auto it = params->atomTypeDict.find("E_h");
+        //     if(it!=params->atomTypeDict.end()){ itypSigmaHole = it->second; }
+        // }
+        // if(itypSigmaHole>=itype_min){ capAtom.type = itypSigmaHole; }
+        // Vec3d pos = addEpair(ia,h,l, true, true, itypSigmaHole>=itype_min );
+        double ll = (l>0.0) ? l : Lepair;
+        capBond.l0 = ll; capBond.k = Kepair;
+        Vec3d pos = addEpair(ia, h, ll, true, true, false );  // bUseCurrentType=false → host ePairType via addEpair
         //if(params){ printf("addSigmaHole ia=%d hostT=%s capT=%s dir=(%g,%g,%g) pos=(%g,%g,%g)\n", ia, params->atypes[ityp].name, params->atypes[capAtom.type].name, h.x,h.y,h.z, pos.x,pos.y,pos.z ); }
+        (void)pos;
         return true;
     }
     int addSigmaHoles( int ia0=0, int imax=-1, bool bUseParams=true, double Lep=-0.5  ){
+        // G.1.3: pass production Lepair; do not use Hb as length (same bug as addAllEpairsByPi).
         int n=0;
         if(imax<0){ imax=atoms.size(); }
+        double l = (Lep>0.0) ? Lep : Lepair;
         for(int ia=ia0;ia<imax;ia++){
-            double l = Lep;
-            if(bUseParams){
-                int ityp=atoms[ia].type;
-                l = params->atypes[ityp].Hb;
-            }
-            if( addSigmaHole(ia ) ){n++;}
+            if( addSigmaHole(ia, l) ){n++;}
         }
         return n;
     }
@@ -1899,10 +1915,12 @@ void assignTorsions( bool bNonPi=false, bool bNO=true ){
     inline bool isEpairType( int ityp )const{
         if(params==0){ printf("ERROR in MM::Builder::isEpairType(): params==0 => Exit()\n"); exit(0); }
         if(ityp<0 || ityp>=(int)params->atypes.size()){ printf("ERROR in MM::Builder::isEpairType(): invalid atom type %i => Exit()\n", ityp); exit(0); }
-        const char* s=params->atypes[ityp].name;
-        static const char* names[]={"E","E_F","E_h","E_HO","E_HN","E_O3","E_O2","E_N3","E_N2","E_NR"};
-        for(const char* nm: names){ if(strcmp(s,nm)==0)return true; }
-        return false;
+        // Element E has iZ=200 (ElementTypes.dat) — covers all typed dummies (E_O4, E_H8, ...) without a name whitelist.
+        // OLD name whitelist missed Paolo's production types → PN sort/metadata would misclassify them.
+        // const char* s=params->atypes[ityp].name;
+        // static const char* names[]={"E","E_F","E_h","E_HO","E_HN","E_O3","E_O2","E_N3","E_N2","E_NR"};
+        // for(const char* nm: names){ if(strcmp(s,nm)==0)return true; }
+        return params->atypes[ityp].iZ==200;
     }
 
     /// Stable PN ordering: nodes first (same relative order as legacy), then physical caps, then dummy caps.
@@ -3588,7 +3606,7 @@ void makeSecondNeighsPN( MMFFsp3_loc& ff ){
         auto add=[&](int jb){
             if(jb<0 || jb==ia || jb>=ff.natoms) return;
             for(int m=0;m<n;m++) if(tmp[m]==jb) return;
-            if(n>=EXCL_MAX){ printf("ERROR in MM::Builder::makeSecondNeighsPN() ia=%i n>=EXCL_MAX(%i) => Exit()\n", ia, EXCL_MAX); exit(0); }
+            if(n>=EXCL_MAX){ printf("ERROR in MM::Builder::makeSecondNeighsPN() ia=%i n>=EXCL_MAX(%i) => Exit()\n", ia, EXCL_MAX); exit(1); }
             tmp[n++]=jb;
         };
         for(int an=0;an<4;an++) add(ff.neighs[ia].array[an]);
@@ -3614,7 +3632,7 @@ void setupPNMetadata( MMFFsp3_loc& ff, int nBuilderAtoms ){
             if(!bTail){ ff.idum0=ia; bTail=true; }
             ff.ndum++;
         }else if(bTail){
-            printf("ERROR in MM::Builder::setupPNMetadata(): non-dummy atom %i (%s) after dummy tail start %i => Exit()\n", ia, params->atypes[ff.atypes[ia]].name, ff.idum0); exit(0);
+            printf("ERROR in MM::Builder::setupPNMetadata(): non-dummy atom %i (%s) after dummy tail start %i => Exit()\n", ia, params->atypes[ff.atypes[ia]].name, ff.idum0); exit(1);
         }
     }
     if(ff.ndum==0)ff.idum0=ff.natoms;
@@ -3622,11 +3640,11 @@ void setupPNMetadata( MMFFsp3_loc& ff, int nBuilderAtoms ){
     validateNeighborReciprocity(ff);
 
     for(int i=0;i<ff.natoms;i++){ ff.epairHost[i]=-1; ff.atom2orig[i]=-1; ff.orig2atom[i]=-1; ff.srParams[i]=Quat4dZero; }
-    if(nBuilderAtoms!=(int)atoms.size()){ printf("ERROR in MM::Builder::setupPNMetadata(): nBuilderAtoms(%i)!=atoms.size(%zu) => Exit()\n", nBuilderAtoms, atoms.size()); exit(0); }
-    if(nBuilderAtoms>ff.natoms){ printf("ERROR in MM::Builder::setupPNMetadata(): nBuilderAtoms(%i)>ff.natoms(%i) => Exit()\n", nBuilderAtoms, ff.natoms); exit(0); }
+    if(nBuilderAtoms!=(int)atoms.size()){ printf("ERROR in MM::Builder::setupPNMetadata(): nBuilderAtoms(%i)!=atoms.size(%zu) => Exit()\n", nBuilderAtoms, atoms.size()); exit(1); }
+    if(nBuilderAtoms>ff.natoms){ printf("ERROR in MM::Builder::setupPNMetadata(): nBuilderAtoms(%i)>ff.natoms(%i) => Exit()\n", nBuilderAtoms, ff.natoms); exit(1); }
     for(int ia=0; ia<nBuilderAtoms; ia++){
         int io=atoms[ia].id;
-        if(io<0 || io>=ff.natoms){ printf("ERROR in MM::Builder::setupPNMetadata(): atom %i has invalid original id %i (natoms=%i) => Exit()\n", ia, io, ff.natoms); exit(0); }
+        if(io<0 || io>=ff.natoms){ printf("ERROR in MM::Builder::setupPNMetadata(): atom %i has invalid original id %i (natoms=%i) => Exit()\n", ia, io, ff.natoms); exit(1); }
         ff.atom2orig[ia]=io;
         ff.orig2atom[io]=ia;
     }
@@ -3638,19 +3656,19 @@ void setupPNMetadata( MMFFsp3_loc& ff, int nBuilderAtoms ){
         int ia=ff.idum0+id;
         int nfound=0, host=-1;
         for(int k=0;k<4;k++){ int ja=ff.neighs[ia].array[k]; if(ja>=0){ nfound++; host=ja; } }
-        if(nfound!=1){ printf("ERROR in MM::Builder::setupPNMetadata(): dummy atom %i has %i bonds (exactly one required) => Exit()\n", ia, nfound); exit(0); }
-        if(host<0 || host>=ff.idum0){ printf("ERROR in MM::Builder::setupPNMetadata(): dummy atom %i has invalid host %i (idum0=%i) => Exit()\n", ia, host, ff.idum0); exit(0); }
+        if(nfound!=1){ printf("ERROR in MM::Builder::setupPNMetadata(): dummy atom %i has %i bonds (exactly one required) => Exit()\n", ia, nfound); exit(1); }
+        if(host<0 || host>=ff.idum0){ printf("ERROR in MM::Builder::setupPNMetadata(): dummy atom %i has invalid host %i (idum0=%i) => Exit()\n", ia, host, ff.idum0); exit(1); }
         ff.epairHost[id]=host;
     }
 
     for(int ia=0; ia<ff.natoms; ia++){
         Quat4d rec;
         if(!loadSRTypeRecord(ff.atypes[ia],rec)){
-            printf("ERROR in MM::Builder::setupPNMetadata(): missing SR type record for atom %i type %i (%s) => Exit()\n", ia, ff.atypes[ia], params->atypes[ff.atypes[ia]].name); exit(0);
+            printf("ERROR in MM::Builder::setupPNMetadata(): missing SR type record for atom %i type %i (%s) => Exit()\n", ia, ff.atypes[ia], params->atypes[ff.atypes[ia]].name); exit(1);
         }
         bool bd=isEpairType(ff.atypes[ia]);
-        if( bd && (rec.z!=0.0 || rec.w!=0.0) ){ printf("ERROR in MM::Builder::setupPNMetadata(): dummy SR record for type %s has nonzero realWeight/w (%g,%g) => Exit()\n", params->atypes[ff.atypes[ia]].name, rec.z, rec.w); exit(0); }
-        if(!bd && (rec.x!=0.0 || rec.y!=0.0 || rec.w!=0.0) ){ printf("ERROR in MM::Builder::setupPNMetadata(): real SR record for type %s has nonzero amplitudes/w (%g,%g,%g) => Exit()\n", params->atypes[ff.atypes[ia]].name, rec.x, rec.y, rec.w); exit(0); }
+        if( bd && (rec.z!=0.0 || rec.w!=0.0) ){ printf("ERROR in MM::Builder::setupPNMetadata(): dummy SR record for type %s has nonzero realWeight/w (%g,%g) => Exit()\n", params->atypes[ff.atypes[ia]].name, rec.z, rec.w); exit(1); }
+        if(!bd && (rec.x!=0.0 || rec.y!=0.0 || rec.w!=0.0) ){ printf("ERROR in MM::Builder::setupPNMetadata(): real SR record for type %s has nonzero amplitudes/w (%g,%g,%g) => Exit()\n", params->atypes[ff.atypes[ia]].name, rec.x, rec.y, rec.w); exit(1); }
         ff.srParams[ia]=rec;
     }
 
@@ -3720,6 +3738,10 @@ void toMMFFsp3_loc( MMFFsp3_loc& ff, bool bRealloc=true, bool bEPairs=true, bool
 
                 ff.apars[ia].z = atyp.Kss*4.0;   // ssK     // stiffness  for angles    ... ToDo: check if K/4 or K*4
                 ff.apars[ia].w = sin(atyp.Asp*deg2rad);  // piC0    // angle0 for orthogonalization sigma-pi 
+                // G.1.6 CONJUGATION RULE (axiom 3): npi=0 host adjacent to a pi neighbor gets piC0=0 (true conjugating
+                // pi orthogonal to sigma bonds) so Kpp keeps the group planar — python MMFF.py::toMMFFsp3_loc.
+                // countAtomPiNeighs only sees sigma neighbors; epair caps return npi=0 so inflated nbond is safe.
+                if( (conf.npi==0) && (npi_neigh>0) ){ ff.apars[ia].w = 0.0; }
 
                 //printf( "atom[%i] npi(%i)=> angle %g cs(%g,%g) \n", ia, conf.npi, ang0*180./M_PI, ff.apars[ia].x, ff.apars[ia].y  ); 
 
@@ -3733,6 +3755,9 @@ void toMMFFsp3_loc( MMFFsp3_loc& ff, bool bRealloc=true, bool bEPairs=true, bool
 
                 // --- Generate Bonds
                 //printf( "ia[%i nbond=%i \n", ia, conf.nbond  );
+                // G.1.5: conf.ne is ZEROED during autoConfEPi when dummies are inserted; key on type-table nepair
+                // (never zeroed). Epair slots of npi=0 hosts stay Ksp=0 (python PN); real bonds of those hosts still get Ksp.
+                const int ne_type = atyp.nepair;
                 for(int k=0; k<conf.nbond; k++){
                     int ib = conf.neighs[k];
                     const Bond& B = bonds[ib];
@@ -3757,16 +3782,33 @@ void toMMFFsp3_loc( MMFFsp3_loc& ff, bool bRealloc=true, bool bEPairs=true, bool
                         bL [k]=bLK.x;
                         bK [k]=bLK.y;
                     }
-                    //Ksp[k]=0;
-                    if( (conf.npi>0)||(conf.ne>0) ){ Ksp[k]= atyp.Ksp*Ksp_Scale;}else{ Ksp[k]=0; }
+                    const bool ja_epair = isEpairType(Aj.type);
+                    if( ja_epair ){
+                        if( conf.npi>0 ){ Ksp[k]= atyp.Ksp*Ksp_Scale; }else{ Ksp[k]=0; }
+                    }else{
+                        if( (conf.npi>0)||(ne_type>0) ){ Ksp[k]= atyp.Ksp*Ksp_Scale;}else{ Ksp[k]=0; }
+                    }
+                    // OLD: if( (conf.npi>0)||(conf.ne>0) ){ Ksp[k]= atyp.Ksp*Ksp_Scale;}else{ Ksp[k]=0; }
                     int nej  = getAtom_ne (ja);
                     int npij = getAtom_npi(ja);
                     Kpp[k]   = sqrt( atyp.Kpp * jtyp.Kpp )*Ksp_Scale;
                 }
 
-                makeConfGeom( conf.nbond, conf.npi, hs );
+                // makeConfGeom has no nb==4 branch — when PN already inserted epairs, conf.nbond can be 4 and
+                // hs[3] stays garbage → NaN pi forces. Build pi from REAL neighbors only (python does epairs after).
+                int nb_real=0; Vec3d hs_real[4];
+                for(int k=0;k<conf.nbond;k++){ if(!isEpairType(atoms[ngs[k]].type)){ hs_real[nb_real]=hs[k]; nb_real++; } }
+                makeConfGeom( nb_real, conf.npi, hs_real );
+                // Still call with full hs only for legacy bEPairs placement below (needs epair directions in hs[]).
+                // makeConfGeom( conf.nbond, conf.npi, hs );  // OLD — garbage hs[3] when nbond==4
 
                 if(bEPairs){ // --- Generate electron pairs
+                    // For legacy path (epairs not yet atoms): need directions from makeConfGeom on real+ne geometry.
+                    // If conf.ne>0, rebuild hs for placement from real count (conf.ne still set).
+                    if(conf.ne>0){
+                        makeConfGeom( nb_real, conf.npi, hs_real );
+                        for(int k=0;k<4;k++) hs[k]=hs_real[k];
+                    }
                     int ns = conf.nbond+conf.ne;
                     for(int k=conf.nbond; k<ns; k++){    
                         int ie=ie0+iie;
@@ -3777,11 +3819,17 @@ void toMMFFsp3_loc( MMFFsp3_loc& ff, bool bRealloc=true, bool bEPairs=true, bool
                         bK [k]=Kepair;
                         bL [k]=Lepair;
                         //Ksp[k]=0;                angs[iang].x = cos(ang0);
-                        if( conf.npi>0 ){ Ksp[k]=atyp.Ksp; }else{ Ksp[k]=0; }  // only electron on atoms without pi-orbital are conjugted with pi-orbitas on neighboring atoms
+                        if( conf.npi>0 ){ Ksp[k]=atyp.Ksp*Ksp_Scale; }else{ Ksp[k]=0; }  // G.1.7: scale epair-slot Ksp too (was unscaled)
                         iie++;
                     }
                 }
-                ff.pipos[ia] = hs[N_NEIGH_MAX-1]; // Pi orientation
+                // G.1.4: export propagated conf.pi_dir for npi>0 hosts (setPiLoop) instead of makeConfGeom's
+                // arbitrary ortho — critical for terminal carbonyl (nb_real=1) where makeConfGeom cannot define pi.
+                if( (conf.npi>0) && (conf.pi_dir.norm2()>=0.1) ){
+                    ff.pipos[ia] = conf.pi_dir; ff.pipos[ia].normalize();
+                }else{
+                    ff.pipos[ia] = hs_real[N_NEIGH_MAX-1]; // Pi orientation from real-neighbor frame
+                }
                 //if(verbosity>1){ for(int k=0; k<N_NEIGH_MAX; k++ ){ printf( " %i,", ngs[k] ); }; printf( "] \n" ); }
                 //printf( "AFTER atom[%i] ngs{%i,%i,%i,%i}\n", ia, ngs[0],ngs[1],ngs[2],ngs[3] );
             } // if(A.iconf>=0){
@@ -3813,6 +3861,71 @@ void toMMFFsp3_loc_PN( MMFFsp3_loc& ff, bool bRealloc=true, bool bEPairs=true, b
     setupPNMetadata( ff, nBuilderAtoms );
     printf(  "MM::Builder::toMMFFsp3_loc_PN() DONE idum0=%i ndum=%i\n", ff.idum0, ff.ndum );
 }
+
+#ifdef UFF_h
+/// PN exclusion rows for UFF (same policy as makeSecondNeighsPN for MMFFsp3_loc).
+void makeSecondNeighsPN_UFF( UFF& ff ){
+    _realloc(ff.excl, ff.natoms*EXCL_MAX);
+    for(int ia=0; ia<ff.natoms; ia++){
+        int* row = ff.excl + ia*EXCL_MAX;
+        for(int k=0;k<EXCL_MAX;k++) row[k]=-1;
+        int tmp[EXCL_MAX]; int n=0;
+        auto add=[&](int jb){
+            if(jb<0 || jb==ia || jb>=ff.natoms) return;
+            for(int m=0;m<n;m++) if(tmp[m]==jb) return;
+            if(n>=EXCL_MAX){ printf("ERROR makeSecondNeighsPN_UFF() ia=%i n>=EXCL_MAX => Exit()\n", ia); exit(1); }
+            tmp[n++]=jb;
+        };
+        for(int an=0;an<4;an++) add(ff.neighs[ia].array[an]);
+        for(int an=0;an<4;an++){
+            int ja=ff.neighs[ia].array[an];
+            if(ja<0 || ja>=ff.natoms) continue;
+            for(int bn=0;bn<4;bn++) add(ff.neighs[ja].array[bn]);
+        }
+        std::sort(tmp,tmp+n);
+        for(int k=0;k<n;k++) row[k]=tmp[k];
+    }
+}
+
+/// Fill PN metadata on a UFF export (dummies already sorted to the tail by sortConfAtomsFirstDummiesTail).
+void setupPNMetadataUFF( UFF& ff, int nBuilderAtoms ){
+    ff.idum0=ff.natoms; ff.ndum=0;
+    bool bTail=false;
+    for(int ia=0; ia<ff.natoms; ia++){
+        bool bd=isEpairType(ff.atypes[ia]);
+        if(bd){
+            if(!bTail){ ff.idum0=ia; bTail=true; }
+            ff.ndum++;
+        }else if(bTail){
+            printf("ERROR setupPNMetadataUFF(): non-dummy atom %i (%s) after dummy tail %i => Exit()\n", ia, params->atypes[ff.atypes[ia]].name, ff.idum0); exit(1);
+        }
+    }
+    if(ff.ndum==0) ff.idum0=ff.natoms;
+    for(int i=0;i<ff.natoms;i++){ ff.epairHost[i]=-1; ff.atom2orig[i]=-1; ff.orig2atom[i]=-1; ff.srParams[i]=Quat4dZero; }
+    if(nBuilderAtoms!=(int)atoms.size()){ printf("ERROR setupPNMetadataUFF(): nBuilderAtoms mismatch => Exit()\n"); exit(1); }
+    for(int ia=0; ia<nBuilderAtoms; ia++){
+        int io=atoms[ia].id;
+        if(io<0 || io>=ff.natoms){ printf("ERROR setupPNMetadataUFF(): bad atom id => Exit()\n"); exit(1); }
+        ff.atom2orig[ia]=io; ff.orig2atom[io]=ia;
+    }
+    for(int ia=nBuilderAtoms; ia<ff.natoms; ia++){ ff.atom2orig[ia]=ia; ff.orig2atom[ia]=ia; }
+    for(int id=0; id<ff.ndum; id++){
+        int ia=ff.idum0+id;
+        int nfound=0, host=-1;
+        for(int k=0;k<4;k++){ int ja=ff.neighs[ia].array[k]; if(ja>=0){ nfound++; host=ja; } }
+        if(nfound!=1){ printf("ERROR setupPNMetadataUFF(): dummy %i has %i bonds => Exit()\n", ia, nfound); exit(1); }
+        if(host<0 || host>=ff.idum0){ printf("ERROR setupPNMetadataUFF(): dummy %i bad host %i => Exit()\n", ia, host); exit(1); }
+        ff.epairHost[id]=host;
+    }
+    for(int ia=0; ia<ff.natoms; ia++){
+        Quat4d rec;
+        if(!loadSRTypeRecord(ff.atypes[ia],rec)){ printf("ERROR setupPNMetadataUFF(): missing SR for type %s => Exit()\n", params->atypes[ff.atypes[ia]].name); exit(1); }
+        ff.srParams[ia]=rec;
+    }
+    makeSecondNeighsPN_UFF(ff);
+    printf("MM::Builder::setupPNMetadataUFF() natoms=%i idum0=%i ndum=%i\n", ff.natoms, ff.idum0, ff.ndum);
+}
+#endif // UFF_h
 
 void assignAnglesMMFFsp3( MMFFsp3_loc& ff, bool bUFF=false ){
     printf( "MM::Builder::assignAnglesMMFFsp3()\n" );
@@ -3916,6 +4029,8 @@ void toMMFFf4( MMFFf4& ff,  bool bRealloc=true, bool bEPairs=true ){
                 // -- atoms
                 //printf( "atom[%i] ne %i \n", ia, conf.ne, conf.nbond );
                 // --- Generate Bonds
+                // G.3.2 / G.1.7: float path previously used unscaled Ksp_default; production double path uses Ksp_Scale.
+                const int ne_type_f = params->atypes[A.type].nepair;
                 for(int k=0; k<conf.nbond; k++){
                     int ib        = conf.neighs[k];
                     const Bond& B = bonds[ib];
@@ -3925,12 +4040,16 @@ void toMMFFf4( MMFFf4& ff,  bool bRealloc=true, bool bEPairs=true ){
                     ngs[k] = ja;
                     bL [k]=B.l0;
                     bK [k]=B.k;
-                    if( (conf.npi>0)||(conf.ne>0) ){
-                        Ksp[k]=Ksp_default;
+                    const bool ja_epair = isEpairType(atoms[ja].type);
+                    if( ja_epair ){
+                        if( conf.npi>0 ) Ksp[k]=Ksp_default*Ksp_Scale;
+                    }else if( (conf.npi>0)||(ne_type_f>0) ){
+                        Ksp[k]=Ksp_default*Ksp_Scale;
                     }
+                    // OLD: if( (conf.npi>0)||(conf.ne>0) ){ Ksp[k]=Ksp_default; }
                     int nej  = getAtom_ne (ja);
                     int npij = getAtom_npi(ja);
-                    Kpp[k]=B.kpp;
+                    Kpp[k]=B.kpp*Ksp_Scale;
                 }
                 makeConfGeom( conf.nbond, conf.npi, hs );
                 if(bEPairs){  // --- Generate electron pairs
@@ -3943,11 +4062,15 @@ void toMMFFf4( MMFFf4& ff,  bool bRealloc=true, bool bEPairs=true ){
                         ff.apos[ie].e = 0;
                         bK [k]=Kepair;
                         bL [k]=Lepair;
-                        if( conf.npi>0 ) Ksp[k]=Ksp_default;   // only electron on atoms without pi-orbital are conjugted with pi-orbitas on neighboring atoms
+                        if( conf.npi>0 ) Ksp[k]=Ksp_default*Ksp_Scale;
                         iie++;
                     }
                 }
-                ff.pipos[ia].f = (Vec3f)hs[N_NEIGH_MAX-1]; // Pi orientation
+                if( (conf.npi>0) && (conf.pi_dir.norm2()>=0.1) ){
+                    ff.pipos[ia].f = (Vec3f)conf.pi_dir.normalized();
+                }else{
+                    ff.pipos[ia].f = (Vec3f)hs[N_NEIGH_MAX-1]; // Pi orientation
+                }
                 ff.pipos[ia].e = 0;
                 //if(verbosity>1){ for(int k=0; k<N_NEIGH_MAX; k++ ){ printf( " %i,", ngs[k] ); }; printf( "] \n" ); }
                 //printf( "AFTER atom[%i] ngs{%i,%i,%i,%i}\n", ia, ngs[0],ngs[1],ngs[2],ngs[3] );

@@ -73,6 +73,15 @@ class UFF : public NBFF { public:
     int  iDBG_dih    = 0;
     int  iDBG_inv    = 0;
 
+    // ---- PN (epair/sigma-hole) metadata — same contract as MMFFsp3_loc; active when idum0 < natoms
+    int     idum0=0, ndum=0;
+    int     sr_model=0;
+    double  SRcut=4.0, sEpairs=1.0;
+    int*    epairHost=0;   // [ndum] host atom index per dummy
+    int*    atom2orig=0;   // [natoms]
+    int*    orig2atom=0;   // [natoms]
+    Quat4d* srParams=0;    // [natoms]
+
     // dimensions of the system
     double Etot, Eb, Ea, Ed, Ei;                          // total, bond, angle, dihedral, inversion energies
     int    _natoms, nbonds, nangles, ndihedrals, ninversions, nf; // number of bonds, angles, dihedrals, inversions, number of force pieces
@@ -186,6 +195,13 @@ class UFF : public NBFF { public:
         _realloc0( invNgs    , ninversions, Vec3iZero  );
         _realloc0( dihNgs    , ndihedrals,  Vec3iZero  );
 
+        // PN metadata owned with the UFF arrays (invalidated/rebuilt by next realloc/export)
+        _realloc0( epairHost, natoms, -1 );
+        _realloc0( atom2orig, natoms, -1 );
+        _realloc0( orig2atom, natoms, -1 );
+        _realloc0( srParams , natoms, Quat4dZero );
+        idum0=natoms; ndum=0;
+
     }
 
     // deallocate UFF
@@ -218,6 +234,8 @@ class UFF : public NBFF { public:
         _dealloc(angNgs);
         _dealloc(dihNgs);
         _dealloc(invNgs);
+        _dealloc(epairHost); _dealloc(atom2orig); _dealloc(orig2atom); _dealloc(srParams);
+        idum0=0; ndum=0;
         if(bOwnREQs){ _dealloc(REQs); }else{ REQs=0; }
         if(bOwnPLQs){ _dealloc(PLQs); }else{ PLQs=0; }
         if(bOwnPLQd){ _dealloc(PLQd); }else{ PLQd=0; }
@@ -234,6 +252,27 @@ class UFF : public NBFF { public:
     // set lattice vectors
     void setLvec(const Mat3d& lvec_){ lvec=lvec_; lvec.invert_T_to( invLvec ); }
 
+    /// Same PN config checks as MMFFsp3_loc::validatePNConfig (sr_model, dummy Q=0, excl, srParams).
+    void validatePNConfig() const {
+        if(sr_model==0) return;
+        if(sr_model!=3 && sr_model!=4){ printf("ERROR UFF::validatePNConfig(): unsupported sr_model=%i => Exit()\n", sr_model); exit(EXIT_FAILURE); }
+        if(!std::isfinite(SRcut) || SRcut<=0.0){ printf("ERROR UFF::validatePNConfig(): invalid SRcut=%.17g => Exit()\n", SRcut); exit(EXIT_FAILURE); }
+        if(!std::isfinite(sEpairs)){ printf("ERROR UFF::validatePNConfig(): non-finite sEpairs=%.17g => Exit()\n", sEpairs); exit(EXIT_FAILURE); }
+        if(!std::isfinite(alphaMorse) || alphaMorse<=0.0){ printf("ERROR UFF::validatePNConfig(): invalid alphaMorse=%.17g => Exit()\n", alphaMorse); exit(EXIT_FAILURE); }
+        if(!std::isfinite(Rdamp) || Rdamp<0.0){ printf("ERROR UFF::validatePNConfig(): invalid Rdamp=%.17g => Exit()\n", Rdamp); exit(EXIT_FAILURE); }
+        if(!srParams){ printf("ERROR UFF::validatePNConfig(): srParams missing => Exit()\n"); exit(EXIT_FAILURE); }
+        if(!excl){ printf("ERROR UFF::validatePNConfig(): excl missing => Exit()\n"); exit(EXIT_FAILURE); }
+        if(!REQs){ printf("ERROR UFF::validatePNConfig(): REQs missing => Exit()\n"); exit(EXIT_FAILURE); }
+        if(idum0<0 || idum0>natoms || ndum<0 || idum0+ndum!=natoms){ printf("ERROR UFF::validatePNConfig(): invalid dummy tail idum0=%i ndum=%i natoms=%i => Exit()\n", idum0, ndum, natoms); exit(EXIT_FAILURE); }
+        for(int ia=0; ia<natoms; ia++){
+            const Quat4d sr=srParams[ia];
+            if(!std::isfinite(sr.x) || !std::isfinite(sr.y) || !std::isfinite(sr.z) || !std::isfinite(sr.w)){ printf("ERROR UFF::validatePNConfig(): non-finite srParams[%i] => Exit()\n", ia); exit(EXIT_FAILURE); }
+            if(ia>=idum0){
+                if(REQs[ia].z!=0.0){ printf("ERROR UFF::validatePNConfig(): dummy REQ.z[%i]=%.17g is not exactly zero (D4) => Exit()\n", ia, REQs[ia].z); exit(EXIT_FAILURE); }
+                if(epairHost){ const int ih=epairHost[ia-idum0]; if(ih<0 || ih>=idum0){ printf("ERROR UFF::validatePNConfig(): invalid epairHost[%i]=%i => Exit()\n", ia-idum0, ih); exit(EXIT_FAILURE); } }
+            }
+        }
+    }
 
     // ============== Evaluation
 

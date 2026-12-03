@@ -312,10 +312,10 @@ __kernel void evalBondsAndHNeigh_UFF(
     } // End loop over neighbors
 
 
-    // After loop:
-    //fapos[i0a + ia] += (float4)(ftot, E_b); // Accumulate bond force directly into this system slice
-
-    fapos[i0a + ia] = (float4)(ftot, E_b); // If we call this kernel first, we can set it, and ommit call to clean-forces, but be carefull when calling other contribution (Non-Bonded, Angles, Dihedrals, Assemble etc.) to call it AFTER this kernel.
+    // After loop: ADD onto existing fapos so nonbond/PN can run first (overwrite init), then bonded accumulates.
+    // Host must clear_fapos before the first contribution of each step (see run_uff_ocl / eval(bClearForce=true)).
+    // Old SET semantics (commented): fapos[i0a + ia] = (float4)(ftot, E_b);
+    fapos[i0a + ia] += (float4)(ftot, E_b);
 
     //if (Eb_contrib) Eb_contrib[ia] = E_b;
     //if (Eb_contrib) Eb_contrib[ia] = E_b * 0.5f; // Energy contribution is per-bond, associate half with ia? Check C++ E calculation. C++ adds E per bond.
