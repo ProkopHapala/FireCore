@@ -138,6 +138,111 @@ Campaign status: [generalization_plan.md](generalization_plan.md)
    restraint parameters for the UFF dihedral/improper representation. Design only when MMFFsp3
    side is validated.
 
+## F. Task priorities (user-corrected 2026-12-04)
+
+User rulings incorporated: Ksp_Scale=3 is INTENTIONAL (compensates UFF-MMFFsp3 stiffness
+discrepancy — python must adopt it, not the reverse); Kep column is epair bond/angle stiffness,
+Ksp stays default; planar-N is OFF the list until the user talks to Paolo — do not raise it;
+full scan-matrix run and per-channel/force parity are DEFERRED TO THE END; rebuilds are always
+allowed, long tests never (see AGENTS.md runtime-budget rule).
+
+1. **C++↔python PN topology parity (MMFFsp3 path)** — section G.1 items, test `test_topology_typed.py`.
+2. **C++ production driver relaxation** through `MMFFmulti_lib`/`MolWorld_sp3_multi`.
+3. **Intramolecular exclusion re-examination** — pre-D1 deformation measurements were polluted by
+   the azimuth escape valve; re-measure now, then decide whether exclusions stay as-is.
+4. **G5 assembly validation** — pose ranking/relaxation of multi-molecule assemblies with the
+   validated machinery (cyclic-vs-single HCOOH dimer already gives −0.61 vs −0.23 eV separation).
+5. **UFF path** — section G.2 inventory.
+6. DEFERRED TO END: full 198-pair scan matrix; per-channel/force parity; bond-transfer permutation
+   freezing; performance (GPU context reuse, FIRE integrator).
+
+## G. Implementation inventory — where exactly what goes (2026-12-04)
+
+### G.1 C++ MMFFsp3 path — parity with the oracle-validated python reference
+
+All in `cpp/common/molecular/MMFFBuilder.h` unless noted. Verified by reading; unchecked items
+marked (?). Each item lists python reference behavior first.
+
+1. **Donor-H node exemption** — python: types with `ePairType>=0` are nodes even when H
+   (`epair_node_exemption` in `initAtomProperties`). C++: all iZ=1 atoms become caps
+   (`addCappingTypesByIz(1)`) → typed donor H7/H8 carry no conf → NO sigma hole, no angular terms.
+   Fix where capping is assigned; mirror the python ePairType test.
+2. **Typed sigma holes** — python: sigma-hole dummy type = host's own `ePairType` (E_H8...).
+   C++ `addSigmaHole` (~line 1264): uses generic `itypSigmaHole`/`E_h`. Lone pairs in C++ ARE
+   already typed (`capAtom.type = atypes[host].ePairType`).
+3. **Dummy distance and bond params** — python: ALL dummies at fixed `Lepair=1.2` Å,
+   `bL=1.2, bK=Kepair=10` hardcoded. C++: distance from `atypes[epairType].Ruff` (0.5 in Paolo's
+   table) and epair bonds go through `getBondParams` table lookup. Unify to the python semantics
+   in the PN path (the fit used 1.2). NOTE: `addAllEpairsByPi` computes `l` from H-bond geometry
+   but never passes it — dead code, the default is always used.
+4. **Propagated carbonyl pi into export** — python: `pipos`/apos-tail of nb=1,npi=1 hosts
+   overwritten with the iteratively propagated `pi_dirs[ia]`. C++: `conf.pi_dir` IS propagated by
+   `setPiLoop` but never written into the exported orientation (`hs[3]` = arbitrary getSomeOrtho).
+   Fix in `toMMFFsp3_loc` where `ff.pipos[ia]` is assigned (both double ~3700 and float ~3880
+   variants) or in `setupPNMetadata`.
+5. **Epair-slot Ksp logic** — python (reference): epair slots of npi>0 hosts get `Ksp=host.Ksp`;
+   npi=0 hosts get 0. C++ problem: epair bonds inflate `conf.nbond` and go through the real-bond
+   path keyed on `(conf.npi>0)||(conf.ne>0)`, but `conf.ne` is ZEROED during construction
+   (`autoConfEPi`) → npi=0 epair hosts (water O) get Ksp=0 even on real bonds where python assigns
+   it. Fix by keying on the type-table `nepair` (never zeroed) or the pre-construction conf.
+6. **Conjugation rule** — python: npi=0 node with a sigma-neighbor with npi>0 gets `apars.w=0`
+   instead of sin(Asp). C++: nothing (`assignSp3Params` with the old intent is commented out at
+   ~3704/~3893); add where `apars.w` is assigned. `countAtomPiNeighs` must count only
+   sigma-bonded neighbors with npi>0 — verify it isn't fooled by epair-inflated nbond (epairs are
+   caps, `getAtom_npi` probably 0 — verify (?)).
+7. **Ksp_Scale=3 in python** — user ruling: ×3 is intentional production behavior. python
+   `MMFF.py` must apply the same scale to Ksp AND Kpp (C++ multiplies both by Ksp_Scale) so test
+   and production physics match. Affects movies/minimizations mildly (stiffer planarization);
+   oracle parity unaffected (rigid scans). NOTE: the float C++ variant (~line 3929-3946) uses
+   `Ksp_default` WITHOUT the scale — inconsistent within C++ itself; needs reconciliation (?).
+8. **ctypes exposure for the test** — `MMFF_lib.cpp`/`pyBall/MMFF.py` must expose apars, Ksp, Kpp,
+   pipos buffers (`getPNTopology` currently covers only epairHost/excl/srParams/atom2orig).
+9. **Bundle loading** — ctypes init must accept Paolo's `AtomTypes.dat` (`sAtomTypes` param exists
+   in `pyBall/MMFF.py::init`); canonical ElementTypes/BondTypes stay. Paolo's file should parse
+   (19-col format incl. epair column, E_* types defined before use) — verify at runtime.
+10. **Parity test** — `tests/tMMFF/epair/test_topology_typed.py`: per-field comparison (neighs,
+    positions ≤1e-5 Å, atypes, bL/bK, Ksp, Kpp, apars, pipos sign-insensitive, epairHost,
+    srParams) for all 10 mol_xyzs monomers, mapping real atoms by input index and dummies by
+    (host, direction). Must run in seconds.
+
+### G.2 UFF path — what the port needs (axiom 1: parameters only, no re-derivation)
+
+Facts established by reading: `UFF.h` (CPU) / `UFF.cl` (GPU) evaluate bonds + angles + proper
+dihedrals (torsions) + inversions (impropers) — no pi vectors anywhere. `UFFbuilder.h` is a
+bare-bones separate builder (no epair anything); the epair construction machinery lives in the
+MMFFsp3-oriented `MMFFBuilder.h`. The PN nonbonded kernels (`relax_epair.cl` etc.) operate on
+positions/types only — they are already bonded-model-independent and need NO change.
+
+1. **Construction is a property of the fit, not the bonded model** — lone-pair directions use the
+   pi-frame rule even under UFF (that's how Paolo's parameters are defined). The construction code
+   must be SHARED: extract/keep it model-independent in the builder layer so both the MMFFsp3 and
+   UFF exports consume the same geometry. Design decision needed: extend `UFFbuilder.h` vs add a
+   UFF export path to `MM::Builder` (which already has epairs) — RECOMMENDED: latter, one builder.
+2. **Restraint generation — the only genuinely model-specific part.** UFF needs, per dummy site:
+   host–dummy bond (spring, same Lepair/Kepair), dummy–host–neighbor angle terms (same role as
+   sigma angles in MMFFsp3), and **azimuthal fixation via dihedrals/inversions** — for sp2 hosts
+   (carbonyl O) the lone pairs must be held in-plane by improper/torsion terms involving the dummy
+   (the UFF-native replacement for Ksp-vs-pi). Parameters per axiom 1; stiffness calibration
+   against the MMFFsp3 restraint normals is a fitting-free geometric exercise.
+3. **Export/layout** — dummies as real DOF particles in the UFF arrays; exclusion logic identical
+   to the MMFFsp3 PN path (direct exclusions prebuilt); epairHost/srParams metadata identical.
+4. **Host/driver** — `OCL_UFF.h` needs the PN kernel wiring mirroring `OCL_MM.h` (the user is
+   actively working in these files). Nonbonded evaluation order: UFF bonded pass + real-only NB
+   pass + additive SR gather — same split scheme as MMFFsp3.
+5. **Testing** — same oracle parity harness applies unchanged (scan comparison is
+   bonded-model-independent for rigid scans — the oracle validates nonbonded only); the UFF-specific
+   validation is intramolecular: restraint geometry stability, then relaxation movies.
+6. **python test orchestration** — `pyBall/OCL/MMFF.py` has only a partial UFF bond-params path;
+   for UFF testing either extend the python builder or drive the C++ builder through ctypes
+   (preferred per axiom 6 once C++ parity exists).
+
+### G.3 Open design questions for the user (batch, not urgent)
+
+1. UFF builder route: extend `UFFbuilder.h` vs UFF export from `MM::Builder`? (recommend latter)
+2. `Ksp_default` unscaled in the C++ float variant (~3946) vs `Ksp_Scale` in the double variant —
+   which is the production one?
+3. `Kep` column semantics confirmation (bond vs angle stiffness) when writing the UFF restraints.
+
 ## E. Invariants that must not regress
 
 - Epairs are pure nonbonded spherical sites: zero charge, only SR channel; forces transfer to
