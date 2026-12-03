@@ -116,7 +116,7 @@ Topics are ranked by **consolidation priority** — how much duplicate/scattered
 
 ### 2b. Non-Bonding Force Fields
 - NBFF (LJ/Morse/Coulomb), FMM, PME, exclusion schemes; FitREQ_PN hydrogen-bond epair corrections (SR3 + H2, validated production 2026-12-02)
-- **Audit Document:** [nonbonding_forcefields.md](nonbonding_forcefields.md)
+- **Audit Documents:** [nonbonding_forcefields.md](nonbonding_forcefields.md) | [hbond_epair_correction.md](hbond_epair_correction.md) — the H-bond correction topic map (design axioms, implementations, parity, open issues)
 - **Validation report:** [../DevNotes/Hbond_epair_validation_report.md](../DevNotes/Hbond_epair_validation_report.md) — scan acceptance, angular restraints, postmortem, open issues; examples in `tests/tMMFF/epair/`
 
 ### 2c. Web Force Fields

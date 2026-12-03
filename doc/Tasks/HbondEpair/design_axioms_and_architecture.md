@@ -3,6 +3,9 @@
 User directives 2026-12-03, recorded verbatim-in-spirit and checked against the code.
 **This document is the permanent reference — it should never need re-explaining.**
 
+Topic map / cross-implementation audit: [../../topical_audit/hbond_epair_correction.md](../../topical_audit/hbond_epair_correction.md)
+Campaign status: [generalization_plan.md](generalization_plan.md)
+
 ## A. Design axioms (user's instructions — binding)
 
 1. **Nonbonded and bonded interactions are completely independent.** The H-bond correction

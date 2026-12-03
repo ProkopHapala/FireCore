@@ -1,0 +1,82 @@
+---
+type: TopicalAudit
+title: Hydrogen-Bond Correction (epair/PN) — directional H-bonds in classical forcefields
+tags: [forcefield, h-bond, epair, cross-language, nonbonded]
+---
+
+# Hydrogen-Bond Correction (epair/PN)
+
+## Summary
+
+Directional hydrogen bonds cannot be represented by spherical atomic charges alone. FireCore's
+correction attaches **charge-neutral dummy sites** to molecule frames — **lone-pair epairs** on
+acceptors (O/N) and **sigma holes** on donor hydrogens — interacting through a purely **spherical
+short-range potential** (SR3 sech, fitted by Paolo Dapor against wb97m scan data in the sister repo
+FireCore-fitREQH) plus an isotropic **H2 pseudo-charge amplification** embedded in the Morse
+real-real channel. Because the correction is purely spherical and nonbonded, it is **independent
+of the bonded model** (UFF vs MMFFsp3) — see design axiom 1 in the design document.
+
+**READ FIRST — binding design axioms, architecture inventory, mandatory fixes:**
+[doc/Tasks/HbondEpair/design_axioms_and_architecture.md](../Tasks/HbondEpair/design_axioms_and_architecture.md)
+
+## Documentation web (all interlinked)
+
+| document | role |
+|---|---|
+| [design_axioms_and_architecture.md](../Tasks/HbondEpair/design_axioms_and_architecture.md) | **MAIN DESIGN DOCUMENT** — axioms, architecture inventory, mandatory fixes D1–D7 |
+| [generalization_plan.md](../Tasks/HbondEpair/generalization_plan.md) | living campaign status — scan-matrix validation, converged HCOOH results, reproduction recipes |
+| [production_completion_plan.md](../Tasks/HbondEpair/production_completion_plan.md) | original S1–S6 production milestones |
+| [pbc_followup_design.md](../Tasks/HbondEpair/pbc_followup_design.md) | PBC support design |
+| [production_qc_response_plan.md](../Tasks/HbondEpair/production_qc_response_plan.md) | QC response plan |
+| [task_master.md](../Tasks/HbondEpair/task_master.md) + agent01–11 cards | original orchestration decomposition |
+| [Hbond_epair_implementation_review.md](../DevNotes/Hbond_epair_implementation_review.md) | mixing-semantics derivation, kernel review |
+| [Hbond_epair_validation_report.md](../DevNotes/Hbond_epair_validation_report.md) | postmortem of the SR4→SR3 validation campaign |
+| [Hbond_epair_production_QC.md](../DevNotes/Hbond_epair_production_QC.md) | external QC review blockers |
+| [nonbonding_forcefields.md](nonbonding_forcefields.md) | parent topic — generic NBFF/LJ/Morse/Coulomb/H2 |
+| [intramolecular_forcefields.md](intramolecular_forcefields.md) | parent topic — MMFFsp3/UFF bonded models the correction rides on |
+
+## Implementations
+
+| piece | location | status | notes |
+|---|---|---|---|
+| Fitting reference (Paolo's fit) | FireCore-fitREQH `cpp/common/molecular/FitREQ.h` + `tests/tFitREQ_PN` | active (external) | evaluation-only oracle; per-system-group fitting keyed by scan labels |
+| SR evaluators CPU (C++) | `cpp/common/molecular/EpairSR.h` | active | golden reference for kernels |
+| GPU kernels | `cpp/common_resources/cl/EpairSR.cl`, `relax_epair.cl`, `relax_nonbond_pn.cl` | active | SR3 production model; SR4 legacy; composed byte-exactly per A2 recipe |
+| GPU host integration | `cpp/common/OpenCL/OCL_MM.h` | active | composed programs, srParams buffer |
+| Bonded evaluation incl. epairs | `cl/relax_multi.cl::evalMMFFf4` | active | epair slots currently WITHOUT Ksp/Kpp — see open issue 1 |
+| **Topology construction (epair sites)** | `pyBall/OCL/MMFF.py::toMMFFsp3_loc_PN` | active, **python-only** | local pi-frame lone pairs, sigma holes, pi propagation — C++ port missing (D5) |
+| C++ builder epair layout | `cpp/common/molecular/MMFFsp3_loc.h` | partial | epairHost metadata + validation; NO construction |
+| Python driver/orchestration | `pyBall/OCL/MolecularDynamics.py` (`init_PN`/`run_step_PN`) | active | test orchestration; production C++ driver pending (D6) |
+| Production C++ multi-driver | `cpp/libs_OCL/MMFFmulti_lib.cpp`, `MolWorld_sp3_multi.h` | partial | PN kernels integrated; full epair-aware relaxation unfinished |
+| Parameter bundle | `tests/tMMFF/epair/Paolos_Data/` | active | `EpairTypes.dat`, `AtomTypes.dat`, `mol_xyzs/` (atom-code key), `ScanTypeMap.dat` (frozen) |
+| Validation harness | `tests/tMMFF/epair/` | active | scan matrix, oracle parity, invariance tests, relaxation movies, converged intramolecular probes |
+| UFF port | — | **unstarted** | per axiom 1: only restraint parameters needed, no re-derivation (D7) |
+
+## Parity status (verified)
+
+- **GPU production vs compiled fitREQH oracle**: 6/6 starter pairs ≤0.001 meV shifted-curve residual
+  (gates 0.5/2.0 meV) — `test_oracle_scan_parity.py`. Independent site construction on both sides —
+  validates kernels, coefficients, and construction simultaneously.
+- **Scan validation vs wb97m** (z00 minima): water −0.1914 vs −0.1927 eV; HCOOH–HCOOH −0.5761 vs
+  −0.5601; HCONH2–H2O −0.1457 vs −0.1438; CH2O–H2O RMS 2.0 meV.
+- **Relaxation**: water dimer implied binding −0.182 eV vs scan −0.19 eV.
+- Monomer construction invariants: carbonyl lone pairs 120°, rotation covariance, permutation
+  invariance — `test_build_monomers.py`.
+
+## Open issues (priority order — details in the design document)
+
+1. **Ksp/Kpp never assigned to epair slots** — lone pairs azimuthally free around terminal-host
+   bonds (measured); epairs must be pi-coupled. Mandatory fix D1.
+2. **Baseline HCOOH planar twist** — base forcefield twists planar input to −41.7° dihedral with
+   corrections disabled; term not isolated. Possibly linked to hydroxyl npi=0 violating the
+   conjugation rule (forcefield-author decision pending).
+3. **Intramolecular epair forces small but nonzero** — HCOOH hydroxyl H moves 0.036 Å / dihedral
+   2.2°; within budget → D3 exclusions unchanged; other monomers unqualified.
+4. **Builder duplication** — epair construction python-only; C++ port needed for production driver.
+5. **Planar-N epair** — perpendicular epair on amide/pyrrole N breaks symmetry; pending
+   user↔Paolo discussion; restraint design deferred.
+6. Full 198-pair scan matrix run, per-channel/force parity, bond-transfer permutation freezing.
+
+## Questions batched for Paolo (in generalization_plan.md)
+
+planar-N face/symmetry, missing typed HF input, H1–H8 export correspondence confirmation.
