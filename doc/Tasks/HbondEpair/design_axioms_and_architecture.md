@@ -31,7 +31,7 @@ Campaign status: [generalization_plan.md](generalization_plan.md)
    uses the frozen per-species `ScanTypeMap.dat` — never runtime inference.
 5. **Epairs must be orthogonalized to the pi system** — the carbonyl/hydroxyl lone pairs are not
    free to rotate around the bond axis; they are restrained by the pi-frame (Ksp-type coupling).
-   Currently NOT implemented for epair slots — see the gap list, this is a mandatory fix.
+   Implemented in the python PN builder 2026-12-03 (D1); C++ parity pending (D5).
 6. **Testing vs production execution**: pyOpenCL with python orchestration is fine for testing.
    Production performance requires the C++ driver submitting kernels — python kernel-submission
    overhead is substantial. Migrate only when everything works.
@@ -49,18 +49,28 @@ Campaign status: [generalization_plan.md](generalization_plan.md)
 - C++ CPU evaluation: `cpp/common/molecular/MMFFsp3_loc.h` (reference/validation path),
   `cpp/common/molecular/UFF.h`.
 
-### Topology construction (builder) — this IS duplicated, deliberately but dangerously
+### Topology construction (builder) — duplicated in C++ and python; python PN path is the validated reference
 
-- **C++ builder**: `MMFFsp3_loc.h` (canonical, ~2000 lines). Campaign additions: epair layout
-  metadata (`epairHost[]`, `validatePNConfig`, PN exclusion logic). **The epair site
-  CONSTRUCTION (lone-pair/sigma-hole geometry) does NOT exist here.**
-- **Python builder port**: `pyBall/OCL/MMFF.py` — predates this campaign (used across the test
-  suite: surfaces, manipulation, relaxation drivers). It mirrors the C++ builder logic in python.
-  The campaign added `toMMFFsp3_loc_PN` here — the **only** implementation of typed epair
-  construction (local pi-frame lone pairs, sigma holes, pi propagation).
-- **Consequence**: epair construction is currently python-only. For the production C++ driver
-  this must either be ported to C++ or the built topology must be passed across the boundary.
-  This is the single most important architecture debt.
+(Corrected 2026-12-03 evening — the earlier text claimed epair construction was python-only; WRONG.)
+
+- **C++ builder**: `cpp/common/molecular/MMFFBuilder.h` (`MM::Builder`). Epair construction EXISTS:
+  `autoConfEPi` / `addEpairsByPi` / `makeConfGeomPi` / `setPiLoop` (lone pairs, local pi frame,
+  pi propagation), `addSigmaHole(s)` (sigma holes, generic `E_h` type `itypSigmaHole`), and a PN
+  export `toMMFFsp3_loc_PN` (`sortConfAtomsFirstDummiesTail` + legacy `toMMFFsp3_loc` +
+  `setupPNMetadata`). Restraints in `toMMFFsp3_loc`: epair slots of npi>0 hosts DO get Ksp;
+  real bonds get `Ksp*Ksp_Scale` (default 3.0) and `Kpp*Ksp_Scale`; `apars.w=sin(Asp)` with the
+  old conjugation hook `assignSp3Params` commented out.
+  `MMFFsp3_loc.h` is the forcefield *container/evaluator* (PN metadata `epairHost`, `srParams`,
+  `validatePNConfig`), not the builder.
+- **Python builder port**: `pyBall/OCL/MMFF.py` (predates campaign). `toMMFFsp3_loc_PN` is the
+  path validated against Paolo's compiled oracle (6/6 ≤0.001 meV) with typed epairs (E_O4...)
+  and typed sigma holes (E_H8...). It therefore serves as the REFERENCE the C++ export must match.
+- **Known/suspected C++↔python divergences** (being audited by `tests/tMMFF/epair/test_topology_typed.py`):
+  Ksp_Scale=3 (python: none), generic vs typed sigma-hole type, conjugation rule (fixed in python,
+  pending in C++), python `npi_list` recomputed from valence (N5/N7 table npi=1 → npi_list=0,
+  while the restraint loop uses `max(table,npi_list)`) — two npi notions inside one builder.
+- **Consequence**: the debt is PARITY, not a missing port: the C++ export must reproduce the
+  python PN topology field-by-field for the typed bundle before the C++ driver is trusted.
 
 ### Drivers
 
@@ -84,8 +94,11 @@ Campaign status: [generalization_plan.md](generalization_plan.md)
 | pi-sigma/pi-pi evaluation (CPU C++) | `cpp/common/molecular/MMFFsp3_loc.h` |
 | UFF dihedrals (GPU) | `cl/UFF.cl`; (CPU) `cpp/common/molecular/UFF.h` |
 | epair-SR/H2 kernels | `cl/relax_epair.cl`, `cl/relax_nonbond_pn.cl`, `cl/EpairSR.cl` |
-| epair construction (lone pairs, sigma holes) | `pyBall/OCL/MMFF.py::toMMFFsp3_loc_PN` ONLY |
-| restraint parameter assignment (Ksp/Kpp/apars) | python: `MMFF.py` ~line 520-650; C++: `MMFFsp3_loc.h` builder |
+| epair construction (lone pairs, sigma holes) | python `pyBall/OCL/MMFF.py::toMMFFsp3_loc_PN` (reference); C++ `MMFFBuilder.h::autoConfEPi/addEpairsByPi/addSigmaHole/toMMFFsp3_loc_PN` |
+| restraint parameter assignment (Ksp/Kpp/apars) | python: `MMFF.py::toMMFFsp3_loc` (~line 560-680) + PN epair slots in `toMMFFsp3_loc_PN`; C++: `MMFFBuilder.h::toMMFFsp3_loc` (~line 3690-3790, float variant ~3880) |
+| C++↔python PN topology parity | `tests/tMMFF/epair/test_topology_typed.py` (typed bundle), old `test_topology.py` (canonical types) |
+| C++ multi-driver host integration | `tests/tMMFF/epair/test_driver.py`, `cpp/libs_OCL/MMFFmulti_lib.cpp`, `MolWorld_sp3_multi.h` |
+| relaxation xyz movies | `relax_pair_movie.py` (pairs), `relax_monomer_movie.py` (monomers); outputs `out_relax/movies_xyz/` |
 | typed bundle loading/injection | `tests/tMMFF/epair/paolo_sr.py` |
 | scan validation | `tests/tMMFF/epair/epair_scan.py`, `eval_scan_pairs.py` |
 | oracle parity | `tests/tMMFF/epair/test_oracle_scan_parity.py` |
@@ -94,23 +107,31 @@ Campaign status: [generalization_plan.md](generalization_plan.md)
 
 ## D. Mandatory fixes/knowledge items (the TODO core)
 
-1. **Ksp/Kpp for epair slots — MISSING, must implement.** In `MMFF.py` the restraint loop
-   `for k in range(nbond)` assigns Ksp only for real-bond slots; epair slots stay 0. Carbonyl
-   lone pairs are therefore azimuthally free (measured). Implement pi-coupling for epair slots
-   with correct sp2 equilibrium. User directive: "we must correct it!!!!!"
+1. **Ksp for epair slots — DONE (python, commit after 5a52c9a).** `toMMFFsp3_loc_PN` now gives
+   epair slots of npi>0 hosts `Ksp=host.Ksp` (the C++ legacy exporter already did this; the PN
+   path had dropped it). Verified: carbonyl-site azimuth no longer escapes (pre-fix 350° jump in
+   SR channel, post-fix 0°), oracle 6/6, monomers 10/10. npi=0 hosts (water, hydroxyl) keep Ksp=0
+   on epairs so the fitted sp3 epair geometry is held only by sigma angles.
 2. **Conjugation rule documentation in code** — axiom 3 must be explained at:
    `MMFFsp3_loc.h` (builder pi assignment), `cl/relax_multi.cl` (Kpp evaluation),
    `pyBall/OCL/MMFF.py` (python builder), `UFF.h`/`UFF.cl` (note that UFF needs no such rule —
    torsions cover it). DONE in this commit.
-3. **Hydroxyl npi decision** — Paolo's table: O2 npi=0. Per axiom 3, carboxylic -OH SHOULD
-   carry a pi-orbital in MMFFsp3. Forcefield-author decision (user), then implement in
-   AtomTypes.dat + verify the HCOOH planar-twist against it.
-4. **Baseline HCOOH twist isolation** — planar input relaxes to −41.7° with SR/H2 disabled.
-   After (3), re-test; if twist persists, decompose forces by term (ordinary nonbonded vs
-   sigma-angle vs pi-sigma vs pi-pi).
-5. **C++ epair construction** — port `toMMFFsp3_loc_PN` construction logic into
-   `MMFFsp3_loc.h` (or a shared header) so the production driver does not depend on python
-   topology building. Include the local-pi-frame rule and pi propagation.
+3+4. **Hydroxyl conjugation / HCOOH twist — ROOT CAUSE FOUND AND FIXED (python, commit 2af62561).**
+   Mechanism: every node carries a pi-vector DOF; for npi=0 O2 it is held at `Asp=−37.745°` to its
+   sigma bonds (sp3 lone-pair-like direction), while `Kpp(C_2–O2)=√(2.0·0.4)=0.894` aligns it with
+   the carbonyl-carbon pi. A planar molecule cannot satisfy both → twist to −41.7°.
+   Ablation (full L-BFGS minimization, all four channels): O2.Kpp=0 → 0.00°; O2.Asp=0 → 0.00°;
+   O4.Kpp=0.9 → no change (−42.2°). Fix = axiom 3 implemented in the builder rather than the
+   table: an npi=0 node with a pi sigma-neighbor gets `piC0=0` (true conjugating pi, orthogonal
+   to its sigma bonds). Result: planar stays planar, 60°-twisted start relaxes back to 0.1°.
+   Type tables (Paolo's and canonical) left unchanged. C++ parity of this rule: pending (item 5).
+   Audit of the mol_xyzs set: the only npi=0 node with Kpp to a pi neighbor and Asp≠0 is HCOOH O2
+   (N5/N6/N7 already have Asp=0).
+5. **C++↔python PN topology parity (reframed — C++ construction already exists).** Make
+   `MMFFBuilder::toMMFFsp3_loc_PN` reproduce the python reference field-by-field for the typed
+   bundle (neighs, dummy positions/types, bL/bK, Ksp, Kpp, apars, pipos, epairHost, srParams);
+   port the conjugation rule and epair-slot Ksp rule; report numeric divergences (Ksp_Scale=3)
+   for a forcefield-author decision. Test: `test_topology_typed.py`. IN PROGRESS.
 6. **C++ production driver** — after all validation passes: epair-aware relaxation in the C++
    multi-driver; python remains test orchestration only.
 7. **UFF port of epair parameters** — per axiom 1, no re-derivation: generate epair/sigma-hole

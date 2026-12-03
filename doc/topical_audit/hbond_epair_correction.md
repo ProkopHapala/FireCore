@@ -44,8 +44,8 @@ of the bonded model** (UFF vs MMFFsp3) — see design axiom 1 in the design docu
 | GPU kernels | `cpp/common_resources/cl/EpairSR.cl`, `relax_epair.cl`, `relax_nonbond_pn.cl` | active | SR3 production model; SR4 legacy; composed byte-exactly per A2 recipe |
 | GPU host integration | `cpp/common/OpenCL/OCL_MM.h` | active | composed programs, srParams buffer |
 | Bonded evaluation incl. epairs | `cl/relax_multi.cl::evalMMFFf4` | active | epair slots currently WITHOUT Ksp/Kpp — see open issue 1 |
-| **Topology construction (epair sites)** | `pyBall/OCL/MMFF.py::toMMFFsp3_loc_PN` | active, **python-only** | local pi-frame lone pairs, sigma holes, pi propagation — C++ port missing (D5) |
-| C++ builder epair layout | `cpp/common/molecular/MMFFsp3_loc.h` | partial | epairHost metadata + validation; NO construction |
+| **Topology construction (epair sites) — reference** | `pyBall/OCL/MMFF.py::toMMFFsp3_loc_PN` | active, oracle-validated | local pi-frame lone pairs, typed sigma holes, pi propagation, D1 epair Ksp, conjugation rule |
+| C++ builder + PN export | `cpp/common/molecular/MMFFBuilder.h::autoConfEPi/addEpairsByPi/addSigmaHole/toMMFFsp3_loc_PN` | active, parity unverified for typed bundle | evaluator container + PN metadata in `MMFFsp3_loc.h`; parity test `test_topology_typed.py` (D5) |
 | Python driver/orchestration | `pyBall/OCL/MolecularDynamics.py` (`init_PN`/`run_step_PN`) | active | test orchestration; production C++ driver pending (D6) |
 | Production C++ multi-driver | `cpp/libs_OCL/MMFFmulti_lib.cpp`, `MolWorld_sp3_multi.h` | partial | PN kernels integrated; full epair-aware relaxation unfinished |
 | Parameter bundle | `tests/tMMFF/epair/Paolos_Data/` | active | `EpairTypes.dat`, `AtomTypes.dat`, `mol_xyzs/` (atom-code key), `ScanTypeMap.dat` (frozen) |
@@ -65,14 +65,15 @@ of the bonded model** (UFF vs MMFFsp3) — see design axiom 1 in the design docu
 
 ## Open issues (priority order — details in the design document)
 
-1. **Ksp/Kpp never assigned to epair slots** — lone pairs azimuthally free around terminal-host
-   bonds (measured); epairs must be pi-coupled. Mandatory fix D1.
-2. **Baseline HCOOH planar twist** — base forcefield twists planar input to −41.7° dihedral with
-   corrections disabled; term not isolated. Possibly linked to hydroxyl npi=0 violating the
-   conjugation rule (forcefield-author decision pending).
+1. ~~Ksp never assigned to epair slots~~ — FIXED in python PN builder (D1, 2026-12-03).
+2. ~~Baseline HCOOH planar twist~~ — FIXED (2026-12-03): cause was Kpp aligning the hydroxyl O
+   pseudo-pi (held at Asp=−37.7°) with the carbonyl pi; conjugation rule now sets piC0=0 for npi=0
+   atoms next to a pi-system. HCOOH stays planar. C++ parity pending.
 3. **Intramolecular epair forces small but nonzero** — HCOOH hydroxyl H moves 0.036 Å / dihedral
    2.2°; within budget → D3 exclusions unchanged; other monomers unqualified.
-4. **Builder duplication** — epair construction python-only; C++ port needed for production driver.
+4. **C++↔python builder parity** — C++ `MMFFBuilder.h` DOES construct epairs and has a PN export;
+   it must match the oracle-validated python PN topology (typed sigma holes, conjugation rule,
+   Ksp_Scale=3 divergence). Test `test_topology_typed.py` in progress.
 5. **Planar-N epair** — perpendicular epair on amide/pyrrole N breaks symmetry; pending
    user↔Paolo discussion; restraint design deferred.
 6. Full 198-pair scan matrix run, per-channel/force parity, bond-transfer permutation freezing.
