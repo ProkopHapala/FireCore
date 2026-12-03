@@ -164,8 +164,8 @@ def run(scanfile, x0=3.0, nsteps=400, every=4, azim=-60.0, elev=18.0, slice_tag=
     outdir = os.path.join(this_dir, 'out_relax', f"movie_{tag}")
     os.makedirs(outdir, exist_ok=True)
     write_xyz_movie(traj, energies, mm, info, types, atom_types, os.path.join(outdir, f"movie_{tag}.xyz"))
-    pngs = render_frames(traj, energies, mm, info, types, atom_types, outdir, tag, azim=azim, elev=elev)
-    make_gif(pngs, os.path.join(outdir, f"movie_{tag}.gif"))
+    # pngs = render_frames(traj, energies, mm, info, types, atom_types, outdir, tag, azim=azim, elev=elev)   # disabled: user wants xyz only; matplotlib rendering of 151 frames dominated runtime
+    # make_gif(pngs, os.path.join(outdir, f"movie_{tag}.gif"))
     return outdir
 
 if __name__ == '__main__':

@@ -59,6 +59,7 @@ We develop rigorous scientific software where debuggability, numerical correctne
 - **Repository Navigation:** Review `CODEMAP.md` for structure and build instructions.
 - **Test Location:** Place all test scripts within `/test`.
 - **Automation Scripts:** Use provided `run.sh`/`make.sh` scripts in the test directory; never invoke `make` directly if helpers exist. Run tests from inside the test directory to ensure paths are set.
+- **Runtime budget (user rule 2026-12-03):** estimate runtime BEFORE every run. Anything expected to exceed ~1 minute (incl. C++ rebuilds, scan-matrix runs, multi-replica minimizations) must be deferred or explicitly approved by the user. Small systems on C++/OpenCL must run in seconds — if a test is slow, the cause is overhead (matplotlib rendering, finite-difference Hessians, per-step python round trips, repeated kernel compilation), fix that instead of waiting. Reference: PN water dimer relaxation = 0.74 ms/step incl. setup (2000 steps in 1.5 s).
 
 ## DOX Navigation
 
