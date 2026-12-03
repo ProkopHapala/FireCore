@@ -906,6 +906,13 @@ class MMFF:
             neighs1[ia,0]   = host
             self.bLs[host,k] = LepairPN
             self.bKs[host,k] = KepairPN
+            # D1 (design_axioms_and_architecture.md): epairs MUST be pi-coupled like real bonds — the kernel
+            # evaluates evalAngCos(hpi,h,Ksp,par.w) for ANY slot with Ksp>0, so lone pairs of pi-bearing hosts
+            # (carbonyl O) are held in the sigma plane and cannot rotate freely around the bond axis. Hosts
+            # without pi (npi=0: water/hydroxyl O, amine N) rely on sigma-sigma angles, which is correct for sp3.
+            if int(self.npi_list[host]) > 0:
+                htname = self._pn_atom_type_name(mol, host, atom_types)
+                self.Ksp[host,k] = atom_types[htname].Ksp
 
         # Validate reciprocal connectivity before exposing the export.
         for ia in range(natoms1):

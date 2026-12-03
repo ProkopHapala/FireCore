@@ -633,3 +633,67 @@ with R0/R4 input and scan checks. G5 uses the qualified production PN optimizer.
 4. Intramolecular epair policy — was anything intramolecular ever in the fit training set?
 5. Machine-readable parameter export (ask him for the canonical table so G1.1 transcribes
    authoritative data rather than email text).
+
+## 2026-12-03 evening — D1 implemented: epair pi-coupling; carbonyl azimuth pinned; twist driver investigation
+
+### D1 (mandatory fix) — IMPLEMENTED in `pyBall/OCL/MMFF.py::toMMFFsp3_loc_PN`
+
+Dummy slots inserted into host neighbor slots now receive `Ksp[host,k] = host_type.Ksp` when the
+host carries a pi orbital (npi>0), zero otherwise. Kernel needed no change: `evalMMFFf4` evaluates
+`evalAngCos(hpi,h,Ksp,par.w)` for ANY slot with Ksp>0 — equilibrium par.w=sin(Asp) is per-host
+(sp2 carbonyl O4: Asp=0 → orthogonality → lone pairs held in the sigma plane).
+
+Verified:
+- HCOOH rebuild: carbonyl O4 Ksp row now [1.6,1.6,1.6] (both epair slots coupled); hydroxyl O2
+  epairs remain uncoupled because npi=0 (parameterization — see below); sigma holes unaffected.
+- **Azimuth escape valve closed**: pre-fix the azimuth scan in the converged distortion test
+  rotated carbonyl sites 350° in SR/full channels to escape intramolecular SR; post-fix scan
+  reports 0° in all channels — the restraint pins construction azimuth as the minimum.
+- Oracle parity 6/6 PASS unchanged (scan comparison is rigid → intramolecular restraints cancel).
+- test_build_monomers 10/10 PASS.
+- test_intramolecular_hbond_distortion G3 PASS — with site displacement still 0.29-0.31 Å BUT
+  post-hoc decomposition shows internal epair-host geometry (|r|, along/perp vs C=O axis) is
+  invariant to 4 decimals across channels; the figure is a rigid-alignment artifact of comparing
+  twisted non-rigid frames. Nuclear deformation unchanged: heavy 0.0005 Å, H 0.036 Å.
+- polish_minima cap raised 12→60 iterations: the stiffer pi-coupled landscape converges too
+  slowly otherwise (SR channel marginal at atom=0.00097 vs gate 0.001 — watch this).
+  NOTE: cap patch applied via shell — revisit if the marginal convergence becomes flaky.
+
+### Twist driver investigation — KEY FACTS (isolation experiment NOT finished)
+
+1. **Out-of-plane torque exists at the planar input itself** (single full evaluation, planar
+   HCOOH): H8 Fz=−0.71 eV/Å, hydroxyl O +1.23, C −0.52 — a pure torque twisting the -OH out of
+   plane. Present in the control parameterization with SR/H2 active; base-forcefield origin.
+2. **Paolo's bundle bonded parameters are nonbonded-fit-only and mistrust the carbonyl pi system**:
+   O4(carbonyl) Kpp=0.0 → NO C=O pi-pi alignment at all (Kpp is sqrt-product, either-side zero kills).
+   Canonical FireCore `cpp/common_resources/AtomTypes.dat` O_2: Ksp=5.6 Kpp=0.9 (strong coupling).
+   Canonical Ksp=5.6 vs Paolo 1.6 across types. CONCLUSION: for flexible production MD the bonded
+   parameters should come from the canonical table, Paolo's bundle contributing only nonbonded
+   (REQs/SR/H2) — consistent with the bonded/nonbonded independence axiom. DECISION FOR USER.
+3. **Carbonyl oxygen pi vector is azimuthally soft even with D1**: terminal O pi is restrained
+   only by orthogonality to the single C=O bond (a circle of free directions). Measured in the
+   converged minima: cos(pi_O4, plane-normal) = −0.95 base, but −0.82 in SR/full — the SR pressure
+   tilts the pi vector and the pi-coupled epair frame follows. With Kpp=0 nothing ties oxygen pi
+   to carbon pi. Fixing Kpp (canonical 0.9) should pin it — UNTESTED (single-shot probe at planar
+   geometry showed no force change, because Kpp acts on pi-vs-pi alignment which is already
+   aligned at planar input — the test must be a full relaxation, not single evaluation).
+4. **Hydroxyl npi=1 flip (conjugation rule) single-shot probe INCONCLUSIVE/misleading**: z-forces
+   at planar input got WORSE (−2.0 vs −0.71) — but the pi DOFs were not relaxed and epair
+   construction geometry changes with npi, so single-shot forces are not meaningful. Requires
+   full minimization experiment. ALSO: sp2 hydroxyl needs Asp/Ass parameter review (Paolo's
+   O2 row is sp3-parameterized: Ass=104.51, Asp=−37.745) — forcefield-author decision.
+5. Open question: what is the `Kep` column (1.0 for O types) in AtomTypes.dat — possibly the
+   intended epair-restraint stiffness in fitREQH's own builder? Check FireCore-fitREQH
+   MMFFBuilder.h epair restraint assignment before finalizing whether epair slots should use
+   Ksp or Kep. ASK USER — he knows his forcefield.
+
+### Next-session experiment plan (twist isolation, cheap→expensive)
+
+1. Ablate intramolecular nonbonded at planar input: zero charges / zero LJ selectively, measure
+   H8 Fz — identifies electrostatic vs steric driver of the planar torque.
+2. Full minimization with O4.Kpp=0.9 (canonical) — measure final dihedral; expect reduced twist
+   and pinned pi vector (cos pi-planeN ≈ ±1).
+3. Full minimization with hydroxyl npi=1 (+ reviewed Ass/Asp) — the conjugation-rule test.
+4. Only after the planar baseline is correct: re-examine D3 exclusion policy — the pre-D1
+   deformation measurements were polluted by the azimuth escape valve; current measurements
+   (escape closed) show nuclear deformation still small (H 0.036 Å).

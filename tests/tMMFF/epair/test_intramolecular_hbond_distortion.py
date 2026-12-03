@@ -22,7 +22,7 @@ H_BUDGET = 0.15      # Å
 
 def polish_minima(evaluate, x, atom):
     """Resolve float32 energy plateaus with force-based local Newton steps."""
-    for iteration in range(12):
+    for iteration in range(60):
         _, grad = evaluate(x)
         norms = np.linalg.norm(grad.reshape(len(x), -1, 3), axis=2)
         if np.all(norms[:, :atom] <= ATOM_TOL) and np.all(norms[:, atom:] <= PI_TOL):
@@ -149,6 +149,10 @@ def minimize_replicas(evaluator, initial, maxiter, carbonyl_axes=(), planar=Fals
         print(f'{channel:4s}: E={e:+.8f} eV, atom={f:.6f} eV/Å, pi={p:.6f} eV/rad', flush=True)
     converged = np.all(atom_max <= ATOM_TOL) and np.all(pi_max <= PI_TOL)
     if not converged:
+        for channel, nrm in zip(CHANNELS, norms):
+            worst = np.argsort(nrm)[::-1][:6]
+            detail = ', '.join(f'{i}({nrm[i]:.4f})' for i in worst if nrm[i] > 5e-4)
+            print(f'{channel}: worst force indices [atom<{atom}, rest=pi] {detail}', flush=True)
         raise RuntimeError(f'G3 inconclusive: residuals exceed gates {ATOM_TOL}/{PI_TOL}')
     return coordinates, energies, atom_max, pi_max
 
