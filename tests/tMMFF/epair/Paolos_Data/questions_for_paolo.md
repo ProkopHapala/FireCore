@@ -36,6 +36,12 @@ Also confirmed from the branch: the scan systems are donor/acceptor role scans (
 
 ### 3.1 Per-molecule example files (the most valuable single deliverable)
 
+**2026-12-04 update — nucleobases:** We still have **no** Paolo typed+charged AT/CG (or A/T/C/G)
+files. Repo stopgap: `mol_xyzs_scale/{CG,AT}_pair.xyz` from real WC geometries +
+`epair_system._assign_paolo_nucleobase_types` (heuristic `N3`/`O3`/`H5`…, rough Q). That is
+**not** a substitute for your H1–H8 / N1–N7 / O1–O4 + RESP files. Please send those first if
+possible — one file per base or AT/CG pair in the format below.
+
 One `.xyz` file per molecule, single geometry, with **explicit final types** and **per-atom RESP/fitted charge in the 5th column**, e.g. for water:
 
 ```

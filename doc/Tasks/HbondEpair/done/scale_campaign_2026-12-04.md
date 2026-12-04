@@ -21,8 +21,11 @@ Harness: [../../../tests/tMMFF/epair/README.md](../../../tests/tMMFF/epair/READM
    - Xylitol remapped to Paolo types
    - **CG / AT from real repo XYZ** (not HCONH2 stand-ins):  
      `tests/tEFF/common_resources/xyz/CG.xyz`, `cpp/common_resources/xyz/adenine-thymine.xyz`  
-     Types: connectivity heuristics (`C_R`/`C_2`, `N3`/`N4`, `O3`, `H5`/`H_`); charges heuristic /
-     file when present
+     Types: connectivity heuristics in `epair_system._assign_paolo_nucleobase_types`
+     (`C_R`/`C_2`/`C_3`, `N3`/`N4`, `O3`, `H5`/`H_`) — **not** Paolo H1–H8/N1–N7/O1–O4;
+     charges = rough defaults then neutralized. Saved under
+     `Paolos_Data/mol_xyzs_scale/{CG,AT}_pair.xyz` (+ that dir’s README).
+     **Not a science gate** until Paolo typed+charged files (`questions_for_paolo.md` §3.1).
 3. **Jmol element-only XYZ** + **relaxation trajectories** (`dt=0.1` after fixing frozen-movie bug
    from default `dt=0.01`)
 4. **#48 scale_matrix** benches on GTX 1650 (nloc=32, DOF ≫ 10k via replicas)
@@ -160,7 +163,8 @@ Gate: `test_uff_first_call_distinct_poses.py --per-replica` (NaN-wipe host then 
 
 - MMFF bonded+π(+NB) cross-host force parity on nontrivial π system
 - Diacid PBC H-bond pose quality (visual + Fmax floor)
-- Paolo RESP / ScanTypeMap for nucleobases; #30 planar-N after Paolo
+- **Paolo typed+charged A/T/C/G or AT/CG XYZ** (H1–H8… + Qresp) — checklist `questions_for_paolo.md`; heuristic typer is stopgap only
+- #30 planar-N after Paolo
 - Replica crosstalk log (nSys=1 vs 8 bit-identity) as in prep §2
 - Quote production timings from `out_bench/SCALE_MATRIX_SUMMARY.md` (CG/AT ~0.52–0.54 ms @256 fused)
 
