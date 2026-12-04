@@ -101,7 +101,7 @@ def getBuffs( ):
     print("ndims: ", ndims)
     Es    = getBuff ( "Es",    (8,) ) # [0Etot,1Ek,2Eee,3EeePaul,4EeeExch,5Eae,6EaePaul,7Eaa]
     ne=ndims[0]; na=ndims[1]; nDOFs=ndims[2]     #;print("ne,na,nDOFs ", ne,na,nDOFs)
-    global pDOFs, fDOFs, apos, aforce, epos, eforce, esize, fsize, aPars, espin
+    global pDOFs, fDOFs, apos, aforce, epos, eforce, esize, fsize, aPars, espin, echarge
     pDOFs  = getBuff ( "pDOFs",  nDOFs )
     fDOFs  = getBuff ( "fDOFs",  nDOFs )
     apos   = getBuff ( "apos",   (na,3) )
@@ -111,6 +111,7 @@ def getBuffs( ):
     eforce = getBuff ( "eforce", (ne,3) )
     esize  = getBuff ( "esize",   ne )
     fsize  = getBuff ( "fsize",   ne )
+    _ecp  = lib.getBuff(cstr("echarge")); echarge = np.ctypeslib.as_array(_ecp,(ne,)) if _ecp else np.ones(ne)   # origZ lib has no echarge buffer -> all q=1
     aPars  = getBuff ( "aPars",   (na,4) )
     espin  = getIBuff( "espin",   ne )
     
@@ -257,6 +258,34 @@ lib.setKPauli.restype   =  None
 def setKPauli(KPauli):
     return lib.setKPauli(KPauli) 
 
+#  void setPauliGlueModel(int i){   (absent in libeFF_lib_origZ - guarded)
+if hasattr(lib,'setPauliGlueModel'):
+    lib.setPauliGlueModel.argtypes  = [c_int]
+    lib.setPauliGlueModel.restype   =  None
+def setPauliGlueModel(i):
+    return lib.setPauliGlueModel(i)
+
+#  void setRho2(double x){   (absent in libeFF_lib_origZ - guarded)
+if hasattr(lib,'setRho2'):
+    lib.setRho2.argtypes  = [c_double]
+    lib.setRho2.restype   =  None
+def setRho2(x):
+    return lib.setRho2(x)
+
+#  void setGlueN(double n){   (absent in libeFF_lib_origZ - guarded)
+if hasattr(lib,'setGlueN'):
+    lib.setGlueN.argtypes  = [c_double]
+    lib.setGlueN.restype   =  None
+def setGlueN(n):
+    return lib.setGlueN(n)
+
+#  void setGlueCore(int i){   (absent in libeFF_lib_origZ - guarded)
+if hasattr(lib,'setGlueCore'):
+    lib.setGlueCore.argtypes  = [c_int]
+    lib.setGlueCore.restype   =  None
+def setGlueCore(i):
+    return lib.setGlueCore(i)
+
 # void setAtomParams( int n, const double* params_, bool bCopy=true, int mode=1 ){ 
 lib.setAtomParams.argtypes = [ c_int, c_double_p, c_bool, c_int ]
 lib.setAtomParams.restype  = None
@@ -352,6 +381,53 @@ def relax_auto( nstepMax=400000, dt0=0.1, dtmin=2e-4, FconvA=1e-3, chunk=2000, b
         Fa_best = min( Fa_best, Fa )
         if dt <= dtmin and Fa <= 10.0*FconvA: break         # refined to floor and close enough
     return ntot, E, Fa, dt, np.concatenate(_E), np.concatenate(_F)
+
+def relax_fire( nstepMax=20000, Fconv=1e-3, dt=0.03, damping=0.7, kref=100.0, autoMass=2, f_limit=100.0, opt=None ):
+    """FIRE+autoMass relaxation of the CURRENT loaded system - optimal defaults.
+    Model 1 (production, Tomas's glue): dt=0.03 + autoMass=2 is optimal (H2O dimer |Fa|<1e-3 in ~750-1000 evals;
+    autoMass=1 ~2x slower, dt=0.07 ~4x slower, unit masses never get there; tests/tEFF/tutorial_pauli_opt.py opt); judge
+    convergence on |Fa| (atom-force block) - total |F| has an electron-jitter floor on
+    model 1, so pass Fconv tiny (e.g. 1e-9) with nstepMax~2000-4000 and check |Fa| after.
+    Model 2 (smooth glue, experimental): total |F| converges (dt=0.07, autoMass=1: ~1300 evals on the H2O
+    dimer, rho2=-1.0) but the water geometry is chemically broken (O-H 1.2-1.6 A) - see tutorial_pauli_optimizers.md.
+    opt: optional dict of DynamicOpt params applied via setOptParam after setAutoMass.
+    Returns (nevals, Etot, |F|, E_hist, F_hist)."""
+    initOpt( dt=dt, damping=damping, f_limit=f_limit ); setAutoMass( autoMass, kref )
+    for k,v in (opt or {}).items(): setOptParam(k,v)
+    getBuffs()
+    oE=np.full(nstepMax,np.nan); oF=np.full(nstepMax,np.nan)
+    run( nstepMax, dt=dt, Fconv=Fconv, ialg=2, outE=oE, outF=oF )
+    nev=int(np.isfinite(oE).sum()); getBuffs()
+    return nev, float(Es[0]), float(np.linalg.norm(fDOFs)), oE[:nev], oF[:nev]
+
+def relax_lbfgs( nstepMax=20000, Fconv=1e-3, m=30, smin=None ):
+    """L-BFGS-B relaxation of the CURRENT loaded system on live pDOFs buffers.
+    Needs a smooth landscape: on model 2 before ECP/glue decoupling (iGlue) it took 579 evals to total
+    |F|<1e-3 (FIRE 849); with the current code it does not converge on any H2O case. DOF layout [apos 3na | epos 3ne | esize ne]; esize bounded >=smin
+    (default 0.05 A; C++ floor eFF::min_esize=0.0 in eFF.h:271 is too permissive for a line search).
+    Early-stops when total |F|<Fconv. Works only on smooth landscapes (iPauliGlueModel=2);
+    on model 1 the line search stalls (~3300 evals, |Fa|~10, no progress).
+    Returns (nevals, Etot, |F|, E_hist, F_hist)."""
+    from scipy.optimize import minimize
+    if smin is None: smin = 0.05  # eFF::min_esize=0.0 (eFF.h:271) would let line-search probe s->0 where Ekin~1/s^2 diverges; 0.05 A is the benchmarked bound
+    getBuffs()
+    nSz0 = 3*na + 3*ne; x0 = pDOFs.copy(); cnt=[0]; xk_last=[x0.copy()]; r=[None]
+    _E=[]; _F=[]
+    def fg(x):
+        pDOFs[:]=x; E=eval(); cnt[0]+=1
+        _E.append(E); _F.append(float(np.linalg.norm(fDOFs)))
+        return E, -fDOFs.copy()
+    bnds = [(None,None)]*nSz0 + [(smin,None)]*ne
+    class _Done(Exception): pass
+    def cb(xk):
+        xk_last[0]=xk.copy()
+        if np.linalg.norm(fDOFs)<Fconv: raise _Done
+    try:    r[0] = minimize( fg, x0, jac=True, method='L-BFGS-B', bounds=bnds, callback=cb, options=dict(maxcor=m, maxiter=nstepMax, maxfun=nstepMax, gtol=1e-12, ftol=1e-16) )
+    except _Done: pass
+    pDOFs[:] = r[0].x if r[0] is not None else xk_last[0]
+    eval()   # leave buffers at the returned state (not counted in nevals)
+    getBuffs()
+    return cnt[0], float(Es[0]), float(np.linalg.norm(fDOFs)), np.array(_E), np.array(_F)
 
 #  int  run( int nstepMax, double dt, double Fconv=1e-6, int ialg=0, double* outE, double* outF, bool* bConv=0 ){
 lib. run.argtypes  = [c_int, c_double, c_double, c_int, c_double_p, c_double_p, c_void_p]

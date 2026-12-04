@@ -4,6 +4,8 @@
 
 *Dokument pro diskusi s Tomášem Zverinou. Všechna čísla jsou reprodukovatelná — viz sekce 9.*
 
+> **OPRAVA (pozdější šetření, viz `tests/tEFF/tutorial_pauli_optimizers.md`):** tvrzení v sekcích 3, 6 a 10, že same-spin singularita `1/(1−S²)` je „nekonečná stěna, do které se nikdy nedostaneme“, **neplatí**. Same-spin větev obsahuje ΔT, takže při splynutí má konečné plató ≈ 9.4/s² eV a v bodě splynutí mělké lokální minimum. Velké elektrony se pak mohou slít. Navržená hladká glue (sekce 8, varianta „bez ΔT“, `iPauliGlueModel=2`) konvergenci opravdu odstraní, ale **rozbije geometrii vody** (O–H 1.2–1.6 Å, slévání lone pairů). Jako řešení proto nestačí.
+
 ---
 
 ## 1. Shrnutí (TL;DR)

@@ -8,6 +8,9 @@
 #include "math.h"
 #include "fastmath.h"
 double rho2 = -0.15;//0.1203361; //< This is a parameter same as rho but It is going to be changed for better performance, it is only used for different spin "attraction"
+int iPauliGlueModel = 1; ///< opposite-spin bonding potential form: 0=paper Su-Goddard rho*S22/(1+S22)*DT, 1=Tomas experimental singular -rho2*DT*S22/(S22-1)*si2sj2, 2=smooth bond rho2*S22/(1+S22) (no DT, finite everywhere, single minimum at coincidence), 3=rho2*S22^glueN (short-ranged for glueN>1), 4=no glue
+int iGlueCore = 1;      ///< glue model used in frozen-core (core-valence, spin=0) Pauli calls; 4 = no glue
+double glueN = 1.0; ///< exponent n of iPauliGlueModel=3 glue E=rho2*S22^n (n>1 makes the glue short-ranged: partner S22~1 unaffected, neighbour pairs S22~0.05 switched off)
 /*!  
 eFF : Electron Force Field
 ---------------------------
@@ -605,7 +608,7 @@ inline double addPauliGauss( const Vec3d& dR, double si, double sj, Vec3d& f, do
 }
 
 //inline double addPauliGauss_New( const Vec3d& dR, double si, double sj, Vec3d& f, double& fsi, double& fsj, bool anti, const Vec3d& KRSrho ){
-inline double addPauliGauss_New( const Vec3d& dR, double si, double sj, Vec3d& f, double& fsi, double& fsj, int spin, const Vec3d& KRSrho, double sc=1.0 ){
+inline double addPauliGauss_New( const Vec3d& dR, double si, double sj, Vec3d& f, double& fsi, double& fsj, int spin, const Vec3d& KRSrho, double sc=1.0, int iGlue=-1 ){  // iGlue: -1 = global iPauliGlueModel (e-e pairs); core-valence ECP passes 1 to keep Tomas's fitted ECP physics independent of the e-e glue model
     double r2         = dR.norm2() + 1e-8;  // for r=0 there are numercial instabilities
 
     constexpr const double Hartree2eV = 27.211386245988;
@@ -644,21 +647,36 @@ inline double addPauliGauss_New( const Vec3d& dR, double si, double sj, Vec3d& f
 
     double rho = KRSrho.z;
     
-    double E=0, dE_dDT=0, dE_dS22=0;    
+    double E=0, dE_dDT=0, dE_dS22=0, dE_dsi_x=0, dE_dsj_x=0;   // _x = extra size-partials not expressible via DT,S22
+    const int ig = (iGlue<0) ? iPauliGlueModel : iGlue;
     if(spin<=0){
-        //double invS22m1 = 1/(S22);
-        
-        //double invS22m1 = 1/( S22+1 );  // original formula from the paper
-        //E       += - rho2*DT*S22*invS22m1;
-        //dE_dDT  += -(rho2*   S22 )*invS22m1;
-        //dE_dS22 += -(rho2*DT      )*invS22m1*invS22m1;
-
-        // Experimental version
-        double invS22m1 = 1/(S22-1);
-        E       += - rho2*DT*S22*invS22m1*si2sj2;
-        //printf( "DEBUG S22*DT %g invS22m1 %g (-rho*S22+rho-2) %g \n", S22*DT, invS22m1, (-rho*S22+rho-2) );
-        dE_dDT  += -(rho2*   S22 )*invS22m1*si2sj2;
-        dE_dS22 += (rho2*DT      )*invS22m1*invS22m1*si2sj2;  // minus sign in the original
+        if( ig==4 ){              // no opposite-spin glue (diagnostic)
+        }else if( ig==3 ){        // power-law glue rho2*S22^n : n>1 suppresses neighbour pairs (S22<<1) while leaving bonded pairs (S22~1) untouched
+            if( S22>1e-300 ){     // guard 0/0 in dE_dS22 = rho2*n*S22^{n-1}
+                double Sn = pow(S22,glueN);
+                E       += rho2*Sn;
+                dE_dS22 += rho2*glueN*Sn/S22;
+            }
+        }else if( ig==2 ){       // smooth bonding potential: rho2*S22/(1+S22), no DT factor (DT vanishes at coincidence causing path-dependent 0/0 limits), rho2<0 => attractive, depth at coincidence = rho2/2 [Ha]
+            double invS22p1  = 1/(S22+1);
+            double g         = S22*invS22p1;
+            E       += rho2*g;
+            dE_dS22 += rho2*invS22p1*invS22p1;   // dg/dS22 = 1/(1+S22)^2 ; no dE_dDT contribution
+        }else if( ig==0 ){  // original Su-Goddard paper formula E(up-down) = rho*S22/(1+S22)*DT  (regular everywhere, but glue->0 at coincidence since DT->0)
+            double invS22p1  = 1/( S22+1 );
+            E       += rho2*DT*S22*invS22p1;
+            dE_dDT  += rho2*   S22 *invS22p1;
+            dE_dS22 += rho2*DT      *invS22p1*invS22p1;
+        }else{                           // ig==1 : Tomas experimental version, SINGULAR at coincidence S22=1 (pairs sit exactly there => nano-well stiffness, jitter, tiny dt)
+            double invS22m1 = 1/(S22-1);
+            double Eg      = - rho2*DT*S22*invS22m1*si2sj2;
+            E       += Eg;
+            //printf( "DEBUG S22*DT %g invS22m1 %g (-rho*S22+rho-2) %g \n", S22*DT, invS22m1, (-rho*S22+rho-2) );
+            dE_dDT  += -(rho2*   S22 )*invS22m1*si2sj2;
+            dE_dS22 += (rho2*DT      )*invS22m1*invS22m1*si2sj2;  // minus sign in the original
+            dE_dsi_x += Eg*2*si/si2sj2;   // FIX: derivative of the *si2sj2 factor was missing (size forces inconsistent with energy)
+            dE_dsj_x += Eg*2*sj/si2sj2;
+        }
     }
     if(spin>=0){
         double invS222m1 = 1/( S22*S22-1 );
@@ -669,8 +687,8 @@ inline double addPauliGauss_New( const Vec3d& dR, double si, double sj, Vec3d& f
     }
 
     E         *= Hartree2eV*sc;
-    fsi       += (dE_dS22 * dS22_dsi + dE_dDT * dDT_dsi)*Hartree2eV*-KS *sc;
-    fsj       += (dE_dS22 * dS22_dsj + dE_dDT * dDT_dsj)*Hartree2eV*-KS *sc;
+    fsi       += (dE_dS22 * dS22_dsi + dE_dDT * dDT_dsi + dE_dsi_x)*Hartree2eV*-KS *sc;
+    fsj       += (dE_dS22 * dS22_dsj + dE_dDT * dDT_dsj + dE_dsj_x)*Hartree2eV*-KS *sc;
     double fr  = (dE_dS22 * dS22_dr  + dE_dDT * dDT_dr )*Hartree2eV*KR2*sc;
 
     f.add_mul( dR, fr  );

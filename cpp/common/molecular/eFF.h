@@ -683,7 +683,7 @@ double evalAE(){
                 //if(qqi<-1.00001) EaePaul += addDensOverlapGauss_S( dR,sj, abwi.z, abwi.a, f, fsj, fs_junk );     // correct
                 //double dEaePaul = addPauliGauss      ( dR, sj, abwi.z, f, fsj, fs_junk, false, KRSrho );     // correct
                 //double dEaePaul = addDensOverlapGauss_S( dR, sj, aPar.z, aPar.w, f, fsj, fs_junk );     // correct
-                if(bEvalAEPauli && (aPar.y>1e-8)){ dEaePaul = addPauliGauss_New( dR, aPar.y, sj, f, fs_junk, fsj, 0, KRSrho, qj*aPar.z*0.5 ); } // spin=0 means both -1 and +1 ; FIX: zero-width core (sQ=0, e.g. FGO point nucleus) => addPauliGauss_New gives 0/0 NaN
+                if(bEvalAEPauli && (aPar.y>1e-8)){ dEaePaul = addPauliGauss_New( dR, aPar.y, sj, f, fs_junk, fsj, 0, KRSrho, qj*aPar.z*0.5, iGlueCore ); } // spin=0 means both -1 and +1 ; iGlueCore selects frozen-core glue (default 1) ; FIX: zero-width core (sQ=0, e.g. FGO point nucleus) => addPauliGauss_New gives 0/0 NaN
                 if(bCoreCoul   ){ dEee     = addCoulombGauss  ( dR, aPar.y, sj, f, fs_junk, fsj,           qj*aPar.z  ); }
                 //printf( "Eeaneg qij(%g) \n", qj*aPar.z );
                 //printf( "EaePaul[%i,%i] E %g r %g s %g abw(%g,%g) \n", i, j, dEaePaul, dR.norm(), sj, abwi.z, abwi.a );
@@ -845,7 +845,7 @@ double evalAE_ECP(){
                     fsj         += fe_*qj * Hartree_to_eV;
                     f.add_mul(dR, -(fr_*qj * Hartree_to_eV) / rc);
                 }else if( aPar.z > 0.0 ){ // atoms with core electrons: Gaussian core Pauli (skip for bare nuclei e.g. H, else 0/0 NaN)
-                    dEaePaul   = addPauliGauss_New( dR, sj, aPar.y, f, fsj, fs_junk, 0, KRSrho, qj ); // spin=0 means both -1 and +1  
+                    dEaePaul   = addPauliGauss_New( dR, sj, aPar.y, f, fsj, fs_junk, 0, KRSrho, qj, iGlueCore ); // spin=0 means both -1 and +1 ; iGlueCore selects frozen-core glue (default 1)  
                     //dEaePaul   = addPauliGauss_New( dR, sj, aPar.z, f, fsj, fs_junk, 0, KRSrho, aPar.z*0.5 ); // spin=0 means both -1 and +1 
                 }
             }

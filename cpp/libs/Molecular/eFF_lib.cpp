@@ -132,6 +132,7 @@ void init_buffers(){
     buffers["eforce"] = (double*)ff.eforce;
     buffers["esize"]  = (double*)ff.esize;
     buffers["fsize"]  = (double*)ff.fsize;
+    buffers["echarge"]= (double*)ff.echarge;
     buffers["aPars"]  = (double*)ff.aPars;
     buffers["Es"]     =           &ff.Etot;
     ibuffers["espin"] =            ff.espin;
@@ -498,7 +499,7 @@ void sample_EA( int n, double* RSs_, double* FEout_, double* KRSrho_,  double* a
         Vec3d dR{0.0,0.0,ri};
         double fs_junk=0;
         if(bEvalAECoulomb){ EFi.z += addCoulombGauss  ( dR,  aPar.y, si, f, fs_junk, EFi.y, aPar.x );  }
-        if( bEvalAEPauli ){ EFi.z += addPauliGauss_New( dR, si, aPar.z,  f, EFi.y, fs_junk, 0, KRSrho, aPar.w       );    
+        if( bEvalAEPauli ){ EFi.z += addPauliGauss_New( dR, si, aPar.z,  f, EFi.y, fs_junk, 0, KRSrho, aPar.w, iGlueCore );    
             if(bCoreCoul ){ EFi.z += addCoulombGauss  ( dR, si, aPar.z,  f, EFi.y, fs_junk,            aPar.w*2.0  ); }
         }
         EFi.x=f.x;
@@ -521,6 +522,10 @@ void save_xyz( char const* filename, bool bAppend ){
 //#define NEWBUFF(name,N)   double* name = new double[N]; buffers.insert( {#name, name} );
 
 void setPauliModel(int i  ){ ff.iPauliModel = i; }
+void setPauliGlueModel(int i){ iPauliGlueModel=i; printf( "setPauliGlueModel(%i) 0=paper,1=Tomas-exp,2=smooth-bond,3=power-S22^n\n", i ); }
+void setGlueN(double n){ glueN=n; }
+void setGlueCore(int i){ iGlueCore=i; }
+void setRho2(double x){ ff.Setrho2(x); printf( "setRho2(%g)\n", x ); }
 void setKPauli( double KPauli ){
     if( ff.iPauliModel == 0 ){ ff.KPauliOverlap=KPauli; }
     else                  { ff.KPauliKin=KPauli;     }

@@ -1,3 +1,4 @@
 {
-    "cmake.sourceDirectory": "/home/zvire3/Desktop/FireCore/cpp"
+    "cmake.sourceDirectory": "/home/zvire3/Desktop/FireCore/cpp",
+    "search.useIgnoreFiles": false
 }
