@@ -197,6 +197,8 @@ void setSubtractNonBond( int bond, int ang ){
 // ---- PN (epair/short-range) configuration — must be called BEFORE init() because the topology layout and D4 charge handling are decided at build time
 void setPNLayout( bool b ){ W.bPNLayout=b; printf("MMFFmulti_lib::setPNLayout(%i)\n", (int)b); }
 void setPNConfig( int sr_model, double SRcut, double sEpairs, double Rdamp, double alphaMorse ){ W.setPNConfig(sr_model,SRcut,sEpairs,Rdamp,alphaMorse); }
+void loadEpairTypes( const char* fname ){ W.loadEpairTypes(fname); }
+void useSyntheticSRFixtures(){ W.useSyntheticSRFixtures(); }
 void setPnGpuMode( int mode ){ if( (mode!=1)&&(mode!=2) ){ printf("ERROR MMFFmulti_lib::setPnGpuMode(%i): unsupported mode (1=fused,2=split) => Exit()\n", mode); exit(1); } W.iPnGpuMode=mode; printf("MMFFmulti_lib::setPnGpuMode(%i)\n", mode); }
 
 void* init( int nSys, char* xyz_name, char* surf_name, char* smile_name, bool bMMFF, bool bEpairs, bool bUFF, bool b141, bool bSimple, bool bConj, bool bCumulene, int* nPBC, double gridStep, char* sElementTypes, char* sAtomTypes, char* sBondTypes, char* sAngleTypes, char* sDihedralTypes ){
@@ -388,11 +390,16 @@ int run( int nstepMax, double dt, double Fconv, int ialg, double damping, double
             case 3:  { // GPU: run_uff_ocl = UFF bonded + NonBond/PN (F.5)
                 const double dt_use  = (dt>0) ? dt : 0.05;
                 const double damp_use = (damping>=0.0 && damping<1.0) ? damping : 0.1;
-                //                           bParams bForces  bVel    bLvec
-                for(int isys=0; isys<W.nSystems; isys++){
-                    W.pack_uff_system( isys, W.ffu, true, false, false, true );
+                // Resident GPU coords: pack+upload ALL replicas from W.ffu ONLY on first GPU call
+                // (or after explicit invalidate). Re-packing every run() cloned W.ffu into every
+                // replica and wiped independent poses (review 2026-12-04).
+                if( !W.bUFF_gpu_coords_resident ){
+                    for(int isys=0; isys<W.nSystems; isys++){
+                        W.pack_uff_system( isys, W.ffu, true, false, false, true );
+                    }
+                    W.upload_uff( true, false, false, true );
+                    W.bUFF_gpu_coords_resident = true;
                 }
-                W.upload_uff( true, false, false, true );
                 if(iParalel==2){
                     double Etot = W.eval_UFF_ocl( nstepMax );
                     if(outE){ outE[0] = Etot; }
@@ -400,7 +407,7 @@ int run( int nstepMax, double dt, double Fconv, int ialg, double damping, double
                     nitrdione = W.run_uff_ocl( nstepMax, dt_use, damp_use, Fconv, 1000.0 );
                 }
                 W.download_uff( true, false );
-                W.unpack_uff_system( 0, W.ffu, true, false );
+                W.unpack_uff_system( 0, W.ffu, true, false ); // host mirror of replica 0 only
                 if(iParalel==2) nitrdione = nstepMax;
                 break;
             }

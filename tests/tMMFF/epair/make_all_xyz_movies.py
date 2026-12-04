@@ -120,7 +120,7 @@ def run_uff_pn_h2o():
     trj = os.path.join(OUT, 'uff_pn_gpu_H2O.xyz')
     mmff.setVerbosity(verbosity=0, idebug=0)
     mmff.setPNLayout(True)
-    mmff.setPNConfig(sr_model=3, SRcut=4.0, sEpairs=1.0, Rdamp=0.0, alphaMorse=1.6)
+    mmff.loadEpairTypes(os.path.join(HERE, 'Paolos_Data', 'EpairTypes.dat'))  # #54 fitted SR3
     mmff.setPnGpuMode(2)
     mmff.setExclusion2(1)
     mmff.init(

@@ -16,6 +16,8 @@
 #include <unordered_set>
 #include <memory>
 #include <cstring>
+#include <cmath>
+#include <cstdio>
 #include <algorithm>
 
 #include  "globals.h"
@@ -152,7 +154,19 @@ class Builder : public BuilderBase {  public:
     std::unordered_set<int> selection;
     std::vector<int>        atom_permut;
     std::vector<int>        atom2group;
-    std::unordered_map<std::string,Quat4d> srTypeTable; // type-keyed PN SR records xyz=(eAmp0,eAmp1,realWeight), w=0
+    std::unordered_map<std::string,Quat4d> srTypeTable; // type-keyed PN SR records xyz=(eAmp0,eAmp1,realWeight), w=0 — synthetic fixtures only
+    /// Fitted EpairTypes.dat record: H_real / R_epair / H_epair (Python paolo_sr.load_epair_bundle).
+    struct EpairTypeRec{ double H_real=0, R_epair=0, H_epair=0; };
+    std::unordered_map<std::string,EpairTypeRec> fittedEpairTypes; // host type name → coeffs (O1,H7,…); E_* looked up via host strip
+    bool bFittedEpairLoaded = false; // true after successful loadEpairTypesDat; blocks synthetic for production SR3
+    // Global @keys from EpairTypes.dat (validated on load; applied by MolWorld::loadEpairTypes)
+    int    epair_sr_model = 3;
+    double epair_SRcut    = 4.0;
+    double epair_Lepairs  = 1.2;
+    double epair_kMorse   = 1.6;
+    double epair_Rdamp    = 0.0;
+    double epair_ihbond   = 2.0;
+    double epair_sEpairs  = 1.0;
     int ngroups = 0;
 
     std::vector       <std::string>*     atomTypeNames = 0;
@@ -1944,7 +1958,7 @@ void assignTorsions( bool bNonPi=false, bool bNO=true ){
         return ndum;
     }
 
-    /// Deterministic synthetic type-keyed SR table for contract D1. Consumers may replace entries in srTypeTable before export.
+    /// Deterministic synthetic type-keyed SR table for campaign/oracle fixtures (sr_model=4). NOT for production SR3.
     void initSyntheticSRTypeTable(){
         if(!srTypeTable.empty())return;
         auto add=[this](const char* nm,double a0,double a1,double w){ srTypeTable[nm]=Quat4d{a0,a1,w,0.0}; };
@@ -1955,8 +1969,105 @@ void assignTorsions( bool bNonPi=false, bool bNO=true ){
         for(const char* nm: {"H","H_F","H_O","H_N","H_a","H_OH","H_NH2","H_CH3","H_ene","H_yne","H_ald","H_COO"}) add(nm,0.0,0.0,0.0); // intentionally inactive hydrogens
     }
 
-    /// Loader hook for type-keyed SR records. Falls back through the MMFF parent chain so specialized types inherit base-element synthetic records.
+    /// Clear fitted bundle state (allows successive in-process re-init / negative tests).
+    void clearFittedEpairBundle(){
+        fittedEpairTypes.clear();
+        bFittedEpairLoaded=false;
+        epair_sr_model=3; epair_SRcut=4.0; epair_Lepairs=1.2; epair_kMorse=1.6; epair_Rdamp=0.0; epair_ihbond=2.0; epair_sEpairs=1.0;
+    }
+
+    /// Host type name for dummy E_* labels: "E_O1" → "O1". Empty if not E_-prefixed (bare "E" has no fitted host key).
+    static std::string hostNameFromEpairName(const char* ename){
+        if(!ename) return std::string();
+        if(ename[0]=='E' && ename[1]=='_' && ename[2]!='\0') return std::string(ename+2);
+        return std::string();
+    }
+
+    /// Strict EpairTypes.dat loader (parity with Python paolo_sr.load_epair_bundle). Fail-loud on malformed/missing @keys.
+    /// On success sets bFittedEpairLoaded and fills fittedEpairTypes; also updates Lepair from @Lepairs.
+    bool loadEpairTypesDat( const char* fname ){
+        if(!fname || !fname[0]){ printf("ERROR MM::Builder::loadEpairTypesDat(): empty path => Exit()\n"); exit(1); }
+        FILE* fp = fopen(fname, "r");
+        if(!fp){ printf("ERROR MM::Builder::loadEpairTypesDat(): cannot open '%s' => Exit()\n", fname); exit(1); }
+        clearFittedEpairBundle();
+        std::unordered_map<std::string,double> cfg;
+        char line[1024];
+        int iline=0;
+        while(fgets(line, sizeof(line), fp)){
+            iline++;
+            // strip trailing comment
+            char* hash=strchr(line,'#'); if(hash)*hash='\0';
+            // trim leading whitespace
+            char* p=line; while(*p==' '||*p=='\t'||*p=='\r'||*p=='\n') p++;
+            if(*p=='\0') continue;
+            if(*p=='@'){
+                char key[128]; double val=0;
+                int n=sscanf(p, "@%127s %lf", key, &val);
+                if(n!=2 || !std::isfinite(val)){ printf("ERROR MM::Builder::loadEpairTypesDat(%s):%i: malformed metadata '%s' => Exit()\n", fname, iline, p); exit(1); }
+                if(cfg.count(key)){ printf("ERROR MM::Builder::loadEpairTypesDat(%s):%i: duplicate '@%s' => Exit()\n", fname, iline, key); exit(1); }
+                cfg[key]=val;
+                continue;
+            }
+            char name[64]; double H_real=0, R_epair=0, H_epair=0;
+            int n=sscanf(p, "%63s %lf %lf %lf", name, &H_real, &R_epair, &H_epair);
+            if(n!=4 || !std::isfinite(H_real) || !std::isfinite(R_epair) || !std::isfinite(H_epair)){
+                printf("ERROR MM::Builder::loadEpairTypesDat(%s):%i: malformed type record '%s' => Exit()\n", fname, iline, p); exit(1);
+            }
+            if(R_epair<=0.0){ printf("ERROR MM::Builder::loadEpairTypesDat(%s):%i: R_epair must be >0 for SR3 (got %g for '%s') => Exit()\n", fname, iline, R_epair, name); exit(1); }
+            if(fittedEpairTypes.count(name)){ printf("ERROR MM::Builder::loadEpairTypesDat(%s):%i: duplicate type '%s' => Exit()\n", fname, iline, name); exit(1); }
+            fittedEpairTypes[name]=EpairTypeRec{H_real, R_epair, H_epair};
+        }
+        fclose(fp);
+        static const char* req[]={"sr_model","SRcut","Lepairs","kMorse","Rdamp","ihbond","sEpairs"};
+        for(const char* k: req){ if(!cfg.count(k)){ printf("ERROR MM::Builder::loadEpairTypesDat(%s): required '@%s' missing => Exit()\n", fname, k); exit(1); } }
+        if(cfg["sr_model"]!=3.0){ printf("ERROR MM::Builder::loadEpairTypesDat(%s): @sr_model must be 3 (got %g) => Exit()\n", fname, cfg["sr_model"]); exit(1); }
+        if(cfg["ihbond"]!=2.0){ printf("ERROR MM::Builder::loadEpairTypesDat(%s): @ihbond must be 2 (got %g) => Exit()\n", fname, cfg["ihbond"]); exit(1); }
+        if(cfg["Rdamp"]!=0.0){ printf("ERROR MM::Builder::loadEpairTypesDat(%s): @Rdamp must be 0 (got %g) => Exit()\n", fname, cfg["Rdamp"]); exit(1); }
+        if(fittedEpairTypes.empty()){ printf("ERROR MM::Builder::loadEpairTypesDat(%s): no type records => Exit()\n", fname); exit(1); }
+        epair_sr_model = (int)cfg["sr_model"];
+        epair_SRcut    = cfg["SRcut"];
+        epair_Lepairs  = cfg["Lepairs"];
+        epair_kMorse   = cfg["kMorse"];
+        epair_Rdamp    = cfg["Rdamp"];
+        epair_ihbond   = cfg["ihbond"];
+        epair_sEpairs  = cfg["sEpairs"];
+        Lepair = epair_Lepairs; // G.1.3: host–dummy spring rest length from fitted bundle
+        bFittedEpairLoaded = true;
+        printf("MM::Builder::loadEpairTypesDat(%s): %zu types  sr_model=%i SRcut=%g Lepairs=%g kMorse=%g Rdamp=%g sEpairs=%g\n",
+            fname, fittedEpairTypes.size(), epair_sr_model, epair_SRcut, epair_Lepairs, epair_kMorse, epair_Rdamp, epair_sEpairs);
+        return true;
+    }
+
+    /// Type-keyed SR transport record. Fitted path (bFittedEpairLoaded): Python apply_epair_bundle semantics.
+    ///   dummy E_*: {R_epair, H_epair, 0, 0} via host name strip; real active: {0,0,H_real,0}; inactive: Zero.
+    /// Synthetic path: campaign fixtures only (parent walk). Production SR3 must load fitted bundle first.
     virtual bool loadSRTypeRecord( int ityp, Quat4d& rec ){
+        if(params==0){ printf("ERROR MM::Builder::loadSRTypeRecord(): params==0 => Exit()\n"); exit(1); }
+        if(ityp<0 || ityp>=(int)params->atypes.size()){ printf("ERROR MM::Builder::loadSRTypeRecord(): invalid type %i => Exit()\n", ityp); exit(1); }
+        const AtomType& at = params->atypes[ityp];
+        if(bFittedEpairLoaded){
+            if(isEpairType(ityp)){
+                std::string host = hostNameFromEpairName(at.name);
+                if(host.empty()){ printf("ERROR MM::Builder::loadSRTypeRecord(): dummy type '%s' has no E_* host mapping under fitted bundle => Exit()\n", at.name); exit(1); }
+                auto it=fittedEpairTypes.find(host);
+                if(it==fittedEpairTypes.end()){ printf("ERROR MM::Builder::loadSRTypeRecord(): epair host '%s' (from dummy '%s') missing from fitted bundle — active site without coeffs => Exit()\n", host.c_str(), at.name); exit(1); }
+                rec = Quat4d{ it->second.R_epair, it->second.H_epair, 0.0, 0.0 };
+                return true;
+            }
+            auto it=fittedEpairTypes.find(at.name);
+            if(it!=fittedEpairTypes.end()){
+                rec = Quat4d{ 0.0, 0.0, it->second.H_real, 0.0 }; // real: z=H_real (wreal); REQ.w synced in setupPNMetadata*
+                return true;
+            }
+            // Absent from bundle: inactive iff no ePair declaration; active-missing → fail loud (Python check_type_eligibility)
+            if(at.ePairType >= itype_min){
+                printf("ERROR MM::Builder::loadSRTypeRecord(): active type '%s' declares ePairType=%i but has no fitted coeffs in EpairTypes.dat — omission is NOT zero => Exit()\n", at.name, at.ePairType);
+                exit(1);
+            }
+            rec = Quat4dZero;
+            return true;
+        }
+        // Synthetic fixtures (explicit campaign path)
         initSyntheticSRTypeTable();
         int it=ityp;
         for(int depth=0; depth<32; depth++){
@@ -3594,35 +3705,132 @@ void validateNeighborReciprocity( const MMFFsp3_loc& ff )const{
     }
 }
 
-/// PN exclusion rebuild. NBFF::makeSecondNeighs() uses insertSort() whose boundary condition can read
-/// one element before a row; keep the PN policy implementation local and exact: sorted unique plain atom ids, -1 padded.
-void makeSecondNeighsPN( MMFFsp3_loc& ff ){
+/// Decode traversal-order image index (x-inner, y-mid, z-outer) → lattice offsets.
+static inline void pn_ipbc_to_ijk( int ipbc, Vec3i nPBC, int& ix, int& iy, int& iz ){
+    const int nxim = 2*nPBC.x+1, nyim = 2*nPBC.y+1;
+    ix = (ipbc % nxim) - nPBC.x;
+    iy = ((ipbc / nxim) % nyim) - nPBC.y;
+    iz = (ipbc / (nxim*nyim)) - nPBC.z;
+}
+static inline int pn_ijk_to_ipbc( int ix, int iy, int iz, Vec3i nPBC ){
+    const int nxim = 2*nPBC.x+1, nyim = 2*nPBC.y+1;
+    return (ix + nPBC.x) + nxim*((iy + nPBC.y) + nyim*(iz + nPBC.z));
+}
+/// PN kernel exclusion key: ((ipbc+1)<<24)|atom. Signed int32 headroom requires npbc<=127.
+static inline int pn_encode_excl( int ja, int ipbc ){
+    if(ja<0 || ja>=0x1000000){ printf("ERROR pn_encode_excl: atom %i out of 24-bit range => Exit()\n", ja); exit(1); }
+    if(ipbc<0 || ipbc>=127){ printf("ERROR pn_encode_excl: ipbc=%i outside signed-safe [0,126] => Exit()\n", ipbc); exit(1); }
+    return ((ipbc+1)<<24) | ja;
+}
+/// Atom-major then image-minor (required by GPU merge walk in relax_nonbond_pn.cl).
+static inline bool pn_excl_less( int a, int b ){
+    const int aa = a & 0xFFFFFF, bb = b & 0xFFFFFF;
+    if(aa!=bb) return aa < bb;
+    return ((unsigned)a >> 24) < ((unsigned)b >> 24);
+}
+
+/// Cap/back-neighbor slots often lack Bond.ipbc-derived neighCell; fill gaps from reciprocal (−T) or self-image.
+static inline void fillNeighCellGaps( int natoms, Quat4i* neighs, Quat4i* neighCell, Vec3i nPBC ){
+    if(!neighs || !neighCell) return;
+    if(!((nPBC.x>0)||(nPBC.y>0)||(nPBC.z>0))) return;
+    const int ipbc0 = pn_ijk_to_ipbc(0,0,0, nPBC);
+    for(int ia=0; ia<natoms; ia++){
+        for(int k=0;k<4;k++){
+            const int ja = neighs[ia].array[k];
+            if(ja<0) continue;
+            if(neighCell[ia].array[k]>=0) continue;
+            int filled = -1;
+            for(int m=0;m<4;m++){
+                if(neighs[ja].array[m]!=ia) continue;
+                const int Tipbc = neighCell[ja].array[m];
+                if(Tipbc<0) continue;
+                int ix,iy,iz; pn_ipbc_to_ijk(Tipbc, nPBC, ix,iy,iz);
+                filled = pn_ijk_to_ipbc(-ix,-iy,-iz, nPBC);
+                break;
+            }
+            neighCell[ia].array[k] = (filled>=0) ? filled : ipbc0;
+        }
+    }
+}
+
+/// PN exclusion rebuild. nPBC=(0,0,0): plain atom ids (host pack upgrades to self-image).
+/// Nonzero nPBC: image-aware 1–2 / composed 1–3 keys from neighCell lattice indices; OOB composition / EXCL_MAX overflow → Exit(1).
+void makeSecondNeighsPN( MMFFsp3_loc& ff, Vec3i nPBC=Vec3i{0,0,0} ){
+    const bool bImg = (nPBC.x>0)||(nPBC.y>0)||(nPBC.z>0);
+    if(bImg){
+        const int npbc = (2*nPBC.x+1)*(2*nPBC.y+1)*(2*nPBC.z+1);
+        if(npbc>127){ printf("ERROR makeSecondNeighsPN: npbc=%i >127 (signed excl encoding) nPBC(%i,%i,%i) => Exit()\n", npbc, nPBC.x,nPBC.y,nPBC.z); exit(1); }
+        if(!ff.neighCell){ printf("ERROR makeSecondNeighsPN: neighCell null under nPBC(%i,%i,%i) => Exit()\n", nPBC.x,nPBC.y,nPBC.z); exit(1); }
+        fillNeighCellGaps(ff.natoms, ff.neighs, ff.neighCell, nPBC);
+    }
     _realloc(ff.excl, ff.natoms*EXCL_MAX);
     for(int ia=0; ia<ff.natoms; ia++){
         int* row = ff.excl + ia*EXCL_MAX;
         for(int k=0;k<EXCL_MAX;k++) row[k]=-1;
         int tmp[EXCL_MAX];
         int n=0;
-        auto add=[&](int jb){
-            if(jb<0 || jb==ia || jb>=ff.natoms) return;
-            for(int m=0;m<n;m++) if(tmp[m]==jb) return;
-            if(n>=EXCL_MAX){ printf("ERROR in MM::Builder::makeSecondNeighsPN() ia=%i n>=EXCL_MAX(%i) => Exit()\n", ia, EXCL_MAX); exit(1); }
-            tmp[n++]=jb;
+        auto add_key=[&](int key){
+            for(int m=0;m<n;m++) if(tmp[m]==key) return;
+            if(n>=EXCL_MAX){ printf("ERROR makeSecondNeighsPN() ia=%i n>=EXCL_MAX(%i) => Exit()\n", ia, EXCL_MAX); exit(1); }
+            tmp[n++]=key;
         };
-        for(int an=0;an<4;an++) add(ff.neighs[ia].array[an]);
-        for(int an=0;an<4;an++){
-            int ja=ff.neighs[ia].array[an];
-            if(ja<0 || ja>=ff.natoms) continue;
-            for(int bn=0;bn<4;bn++) add(ff.neighs[ja].array[bn]);
+        auto add_plain=[&](int jb){
+            if(jb<0 || jb==ia || jb>=ff.natoms) return;
+            add_key(jb);
+        };
+        auto add_img=[&](int jb, int ipbc){
+            if(jb<0 || jb==ia || jb>=ff.natoms) return;
+            add_key(pn_encode_excl(jb, ipbc));
+        };
+        if(!bImg){
+            for(int an=0;an<4;an++) add_plain(ff.neighs[ia].array[an]);
+            for(int an=0;an<4;an++){
+                int ja=ff.neighs[ia].array[an];
+                if(ja<0 || ja>=ff.natoms) continue;
+                for(int bn=0;bn<4;bn++) add_plain(ff.neighs[ja].array[bn]);
+            }
+            std::sort(tmp,tmp+n);
+        }else{
+            // 1–2: exclude neighbor at its neighCell image
+            for(int an=0;an<4;an++){
+                const int ja = ff.neighs[ia].array[an];
+                if(ja<0 || ja>=ff.natoms) continue;
+                const int Tipbc = ff.neighCell[ia].array[an];
+                if(Tipbc<0){ printf("ERROR makeSecondNeighsPN: ia=%i neigh[%i]=%i has unset neighCell => Exit()\n", ia, an, ja); exit(1); }
+                add_img(ja, Tipbc);
+            }
+            // 1–3: compose lattice offsets along ia→ja→jb
+            for(int an=0;an<4;an++){
+                const int ja = ff.neighs[ia].array[an];
+                if(ja<0 || ja>=ff.natoms) continue;
+                const int Tipbc = ff.neighCell[ia].array[an];
+                if(Tipbc<0) continue;
+                int tix,tiy,tiz; pn_ipbc_to_ijk(Tipbc, nPBC, tix,tiy,tiz);
+                for(int bn=0;bn<4;bn++){
+                    const int jb = ff.neighs[ja].array[bn];
+                    if(jb<0 || jb==ia || jb>=ff.natoms) continue;
+                    const int Uipbc = ff.neighCell[ja].array[bn];
+                    if(Uipbc<0){ printf("ERROR makeSecondNeighsPN: ja=%i neigh[%i]=%i unset neighCell (1-3 from ia=%i) => Exit()\n", ja, bn, jb, ia); exit(1); }
+                    int uix,uiy,uiz; pn_ipbc_to_ijk(Uipbc, nPBC, uix,uiy,uiz);
+                    const int cix=tix+uix, ciy=tiy+uiy, ciz=tiz+uiz;
+                    if(cix<-nPBC.x||cix>nPBC.x||ciy<-nPBC.y||ciy>nPBC.y||ciz<-nPBC.z||ciz>nPBC.z){
+                        printf("ERROR makeSecondNeighsPN: composed 1-3 image (%i,%i,%i) outside nPBC(%i,%i,%i) ia=%i ja=%i jb=%i => Exit()\n",
+                               cix,ciy,ciz, nPBC.x,nPBC.y,nPBC.z, ia,ja,jb); exit(1);
+                    }
+                    add_img(jb, pn_ijk_to_ipbc(cix,ciy,ciz, nPBC));
+                }
+            }
+            std::sort(tmp, tmp+n, pn_excl_less);
         }
-        std::sort(tmp,tmp+n);
         for(int k=0;k<n;k++) row[k]=tmp[k];
     }
+    if(bImg) printf("MM::Builder::makeSecondNeighsPN() image-aware excl nPBC(%i,%i,%i) natoms=%i\n", nPBC.x,nPBC.y,nPBC.z, ff.natoms);
 }
 
 /// Fill PN topology metadata and SR transport records after the final permuted export.
 /// Arrays are owned by MMFFsp3_loc and are invalidated/rebuilt by the next realloc/export.
-void setupPNMetadata( MMFFsp3_loc& ff, int nBuilderAtoms ){
+/// nPBC: when nonzero, makeSecondNeighsPN composes image-aware excl keys from neighCell (must already be filled).
+void setupPNMetadata( MMFFsp3_loc& ff, int nBuilderAtoms, Vec3i nPBC=Vec3i{0,0,0} ){
     ff.idum0=ff.natoms;
     ff.ndum =0;
     bool bTail=false;
@@ -3670,10 +3878,13 @@ void setupPNMetadata( MMFFsp3_loc& ff, int nBuilderAtoms ){
         if( bd && (rec.z!=0.0 || rec.w!=0.0) ){ printf("ERROR in MM::Builder::setupPNMetadata(): dummy SR record for type %s has nonzero realWeight/w (%g,%g) => Exit()\n", params->atypes[ff.atypes[ia]].name, rec.z, rec.w); exit(1); }
         if(!bd && (rec.x!=0.0 || rec.y!=0.0 || rec.w!=0.0) ){ printf("ERROR in MM::Builder::setupPNMetadata(): real SR record for type %s has nonzero amplitudes/w (%g,%g,%g) => Exit()\n", params->atypes[ff.atypes[ia]].name, rec.x, rec.y, rec.w); exit(1); }
         ff.srParams[ia]=rec;
+        // H_real dual role: also stash on builder Atom.REQ.w so export_REQs carries it; ff.REQs may still be null here (bound later in initNBmol).
+        if(ia<nBuilderAtoms){ atoms[ia].REQ.w = bd ? 0.0 : rec.z; }
+        if(ff.REQs){ ff.REQs[ia].w = bd ? 0.0 : rec.z; }
     }
 
-    makeSecondNeighsPN(ff); // rebuild exclusions from final permuted reciprocal rows; rows are 16-wide sorted unique ids padded -1
-    printf("MM::Builder::setupPNMetadata() natoms=%i nnode=%i idum0=%i ndum=%i nBuilderAtoms=%i\n", ff.natoms, ff.nnode, ff.idum0, ff.ndum, nBuilderAtoms );
+    makeSecondNeighsPN(ff, nPBC); // plain ids (nPBC=0) or image-aware composed 1-2/1-3 keys; 16-wide sorted unique padded -1
+    printf("MM::Builder::setupPNMetadata() natoms=%i nnode=%i idum0=%i ndum=%i nBuilderAtoms=%i bFitted=%i nPBC(%i,%i,%i)\n", ff.natoms, ff.nnode, ff.idum0, ff.ndum, nBuilderAtoms, (int)bFittedEpairLoaded, nPBC.x,nPBC.y,nPBC.z );
 }
 
 void toMMFFsp3_loc( MMFFsp3_loc& ff, bool bRealloc=true, bool bEPairs=true, bool bUFF=false, Vec3i nPBC=Vec3i{-1,-1,-1} ){
@@ -3769,8 +3980,10 @@ void toMMFFsp3_loc( MMFFsp3_loc& ff, bool bRealloc=true, bool bEPairs=true, bool
                     hs[k]  = atoms[ja].pos - A.pos;
                     hs[k].normalize();
                     ngs[k] = ja;
-                    if(nPBC.x>0){
-                        int ix = B.ipbc.x, iy = B.ipbc.y, iz = B.ipbc.z;
+                    // Bond.ipbc = lattice offset of atoms.b relative to atoms.a; flip when looking from b→a.
+                    if( (nPBC.x>0)||(nPBC.y>0)||(nPBC.z>0) ){
+                        int sx = (ia==B.atoms.a) ? 1 : -1;
+                        int ix = sx*B.ipbc.x, iy = sx*B.ipbc.y, iz = sx*B.ipbc.z;
                         int nx = 2*nPBC.x+1, ny = 2*nPBC.y+1;
                         int idx = (iz + nPBC.z)*nx*ny + (iy + nPBC.y)*nx + (ix + nPBC.x);
                         ff.neighCell[ia].array[k] = idx;
@@ -3858,36 +4071,76 @@ void toMMFFsp3_loc_PN( MMFFsp3_loc& ff, bool bRealloc=true, bool bEPairs=true, b
     int nBuilderAtoms=atoms.size();
     sortConfAtomsFirstDummiesTail();
     toMMFFsp3_loc( ff, bRealloc, bEPairs, bUFF, nPBC );
-    setupPNMetadata( ff, nBuilderAtoms );
-    printf(  "MM::Builder::toMMFFsp3_loc_PN() DONE idum0=%i ndum=%i\n", ff.idum0, ff.ndum );
+    // Sentinel nPBC={-1,..} means "unset" → treat as non-periodic for excl composition
+    Vec3i nPBC_excl = ((nPBC.x<0)||(nPBC.y<0)||(nPBC.z<0)) ? Vec3i{0,0,0} : nPBC;
+    setupPNMetadata( ff, nBuilderAtoms, nPBC_excl );
+    printf(  "MM::Builder::toMMFFsp3_loc_PN() DONE idum0=%i ndum=%i nPBC_excl(%i,%i,%i)\n", ff.idum0, ff.ndum, nPBC_excl.x,nPBC_excl.y,nPBC_excl.z );
 }
 
 #ifdef UFF_h
-/// PN exclusion rows for UFF (same policy as makeSecondNeighsPN for MMFFsp3_loc).
-void makeSecondNeighsPN_UFF( UFF& ff ){
+/// PN exclusion rows for UFF (same policy as makeSecondNeighsPN for MMFFsp3_loc). Call again after makeNeighCells when nPBC≠0.
+void makeSecondNeighsPN_UFF( UFF& ff, Vec3i nPBC=Vec3i{0,0,0} ){
+    const bool bImg = (nPBC.x>0)||(nPBC.y>0)||(nPBC.z>0);
+    if(bImg){
+        const int npbc = (2*nPBC.x+1)*(2*nPBC.y+1)*(2*nPBC.z+1);
+        if(npbc>127){ printf("ERROR makeSecondNeighsPN_UFF: npbc=%i >127 => Exit()\n", npbc); exit(1); }
+        if(!ff.neighCell){ printf("ERROR makeSecondNeighsPN_UFF: neighCell null under PBC => Exit()\n"); exit(1); }
+        fillNeighCellGaps(ff.natoms, ff.neighs, ff.neighCell, nPBC);
+    }
     _realloc(ff.excl, ff.natoms*EXCL_MAX);
     for(int ia=0; ia<ff.natoms; ia++){
         int* row = ff.excl + ia*EXCL_MAX;
         for(int k=0;k<EXCL_MAX;k++) row[k]=-1;
         int tmp[EXCL_MAX]; int n=0;
-        auto add=[&](int jb){
-            if(jb<0 || jb==ia || jb>=ff.natoms) return;
-            for(int m=0;m<n;m++) if(tmp[m]==jb) return;
+        auto add_key=[&](int key){
+            for(int m=0;m<n;m++) if(tmp[m]==key) return;
             if(n>=EXCL_MAX){ printf("ERROR makeSecondNeighsPN_UFF() ia=%i n>=EXCL_MAX => Exit()\n", ia); exit(1); }
-            tmp[n++]=jb;
+            tmp[n++]=key;
         };
-        for(int an=0;an<4;an++) add(ff.neighs[ia].array[an]);
-        for(int an=0;an<4;an++){
-            int ja=ff.neighs[ia].array[an];
-            if(ja<0 || ja>=ff.natoms) continue;
-            for(int bn=0;bn<4;bn++) add(ff.neighs[ja].array[bn]);
+        if(!bImg){
+            auto add=[&](int jb){ if(jb<0||jb==ia||jb>=ff.natoms) return; add_key(jb); };
+            for(int an=0;an<4;an++) add(ff.neighs[ia].array[an]);
+            for(int an=0;an<4;an++){
+                int ja=ff.neighs[ia].array[an];
+                if(ja<0 || ja>=ff.natoms) continue;
+                for(int bn=0;bn<4;bn++) add(ff.neighs[ja].array[bn]);
+            }
+            std::sort(tmp,tmp+n);
+        }else{
+            for(int an=0;an<4;an++){
+                const int ja=ff.neighs[ia].array[an];
+                if(ja<0||ja>=ff.natoms) continue;
+                const int Tipbc=ff.neighCell[ia].array[an];
+                if(Tipbc<0){ printf("ERROR makeSecondNeighsPN_UFF: ia=%i unset neighCell => Exit()\n", ia); exit(1); }
+                add_key(pn_encode_excl(ja, Tipbc));
+            }
+            for(int an=0;an<4;an++){
+                const int ja=ff.neighs[ia].array[an];
+                if(ja<0||ja>=ff.natoms) continue;
+                const int Tipbc=ff.neighCell[ia].array[an];
+                int tix,tiy,tiz; pn_ipbc_to_ijk(Tipbc, nPBC, tix,tiy,tiz);
+                for(int bn=0;bn<4;bn++){
+                    const int jb=ff.neighs[ja].array[bn];
+                    if(jb<0||jb==ia||jb>=ff.natoms) continue;
+                    const int Uipbc=ff.neighCell[ja].array[bn];
+                    if(Uipbc<0){ printf("ERROR makeSecondNeighsPN_UFF: ja=%i unset neighCell => Exit()\n", ja); exit(1); }
+                    int uix,uiy,uiz; pn_ipbc_to_ijk(Uipbc, nPBC, uix,uiy,uiz);
+                    const int cix=tix+uix, ciy=tiy+uiy, ciz=tiz+uiz;
+                    if(cix<-nPBC.x||cix>nPBC.x||ciy<-nPBC.y||ciy>nPBC.y||ciz<-nPBC.z||ciz>nPBC.z){
+                        printf("ERROR makeSecondNeighsPN_UFF: composed 1-3 (%i,%i,%i) OOB nPBC(%i,%i,%i) => Exit()\n", cix,ciy,ciz, nPBC.x,nPBC.y,nPBC.z); exit(1);
+                    }
+                    add_key(pn_encode_excl(jb, pn_ijk_to_ipbc(cix,ciy,ciz, nPBC)));
+                }
+            }
+            std::sort(tmp, tmp+n, pn_excl_less);
         }
-        std::sort(tmp,tmp+n);
         for(int k=0;k<n;k++) row[k]=tmp[k];
     }
+    if(bImg) printf("UFFBuilder::makeSecondNeighsPN_UFF() image-aware excl nPBC(%i,%i,%i)\n", nPBC.x,nPBC.y,nPBC.z);
 }
 
 /// Fill PN metadata on a UFF export (dummies already sorted to the tail by sortConfAtomsFirstDummiesTail).
+/// Image-aware excl requires neighCell — call makeSecondNeighsPN_UFF(ff,nPBC) again after makeNeighCells when nPBC≠0.
 void setupPNMetadataUFF( UFF& ff, int nBuilderAtoms ){
     ff.idum0=ff.natoms; ff.ndum=0;
     bool bTail=false;
@@ -3920,10 +4173,15 @@ void setupPNMetadataUFF( UFF& ff, int nBuilderAtoms ){
     for(int ia=0; ia<ff.natoms; ia++){
         Quat4d rec;
         if(!loadSRTypeRecord(ff.atypes[ia],rec)){ printf("ERROR setupPNMetadataUFF(): missing SR for type %s => Exit()\n", params->atypes[ff.atypes[ia]].name); exit(1); }
+        bool bd=isEpairType(ff.atypes[ia]);
+        if( bd && (rec.z!=0.0 || rec.w!=0.0) ){ printf("ERROR setupPNMetadataUFF(): dummy SR for %s has nonzero realWeight/w => Exit()\n", params->atypes[ff.atypes[ia]].name); exit(1); }
+        if(!bd && (rec.x!=0.0 || rec.y!=0.0 || rec.w!=0.0) ){ printf("ERROR setupPNMetadataUFF(): real SR for %s has nonzero amplitudes/w => Exit()\n", params->atypes[ff.atypes[ia]].name); exit(1); }
         ff.srParams[ia]=rec;
+        if(ia<nBuilderAtoms){ atoms[ia].REQ.w = bd ? 0.0 : rec.z; }
+        if(ff.REQs){ ff.REQs[ia].w = bd ? 0.0 : rec.z; }
     }
     makeSecondNeighsPN_UFF(ff);
-    printf("MM::Builder::setupPNMetadataUFF() natoms=%i idum0=%i ndum=%i\n", ff.natoms, ff.idum0, ff.ndum);
+    printf("MM::Builder::setupPNMetadataUFF() natoms=%i idum0=%i ndum=%i bFitted=%i\n", ff.natoms, ff.idum0, ff.ndum, (int)bFittedEpairLoaded);
 }
 #endif // UFF_h
 

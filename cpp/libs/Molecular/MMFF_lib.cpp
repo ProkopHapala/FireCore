@@ -97,6 +97,7 @@ void init_buffers(){
             ibuffers["atom2orig"]=(int*)W.ffl.atom2orig;
             ibuffers["orig2atom"]=(int*)W.ffl.orig2atom;
             ibuffers["excl"]     =(int*)W.ffl.excl;
+            ibuffers["neighCell"]=(int*)W.ffl.neighCell; // #45 PBC image indices per neighbor slot
         } // else{ // UFF-specific}
     }else{
         W.ff.natoms=W.nbmol.natoms;
@@ -196,6 +197,8 @@ void* init( char* xyz_name, char* surf_name, char* smile_name, bool bMMFF, bool 
 // ---- PN topology transport (additive getters; valid after init/init_buffers and invalidated by rebuild)
 void    setPNLayout( bool b ){ W.bPNLayout=b; printf("MMFF_lib::setPNLayout(%i)\n", (int)b); }
 void    setPNConfig( int sr_model, double SRcut, double sEpairs, double Rdamp, double alphaMorse ){ W.setPNConfig(sr_model,SRcut,sEpairs,Rdamp,alphaMorse); }
+void    loadEpairTypes( const char* fname ){ W.loadEpairTypes(fname); }
+void    useSyntheticSRFixtures(){ W.useSyntheticSRFixtures(); }
 int     getPN_idum0(){ return W.bUFF ? W.ffu.idum0 : W.ffl.idum0; }
 int     getPN_ndum(){ return W.bUFF ? W.ffu.ndum : W.ffl.ndum; }
 int*    getPN_epairHost(){ return W.bUFF ? W.ffu.epairHost : W.ffl.epairHost; }
@@ -203,6 +206,7 @@ double* getPN_srParams(){ return W.bUFF ? (double*)W.ffu.srParams : (double*)W.f
 int*    getPN_atom2orig(){ return W.bUFF ? W.ffu.atom2orig : W.ffl.atom2orig; }
 int*    getPN_orig2atom(){ return W.bUFF ? W.ffu.orig2atom : W.ffl.orig2atom; }
 int*    getPN_excl(){ return W.bUFF ? W.ffu.excl : W.ffl.excl; }
+int*    getPN_neighCell(){ return W.bUFF ? (int*)W.ffu.neighCell : (int*)W.ffl.neighCell; }
 
 void makeGridFF( const char* name, int* ffshape, int mode, double z0, double* cel0, bool bSymmetrize, bool bAutoNPBC, bool bFit, bool bRefine ){
     bool bCheckEval=false;
@@ -750,12 +754,14 @@ void setExclusion2( int i ){
     W.ffl.bExclusion2 = b;
     if(W.bUFF) W.ffu.bExclusion2 = b;
     if(b){
-        if(W.bUFF){ W.ffu.makeSecondNeighs(); }
-        else if(W.bPNLayout){
-            if(!W.ffl.excl){ printf("ERROR MMFF_lib::setExclusion2(): PN layout requires prebuilt direct exclusions => Exit()\n"); exit(0); }
-        }else{ W.ffl.makeSecondNeighs(); }
+        // #55: PN layout already built excl in setupPNMetadata* — do not overwrite with makeSecondNeighs
+        if(W.bPNLayout){
+            if(W.bUFF){ if(!W.ffu.excl){ printf("ERROR MMFF_lib::setExclusion2(): UFF+PN requires prebuilt excl => Exit()\n"); exit(1); } }
+            else      { if(!W.ffl.excl){ printf("ERROR MMFF_lib::setExclusion2(): PN layout requires prebuilt excl => Exit()\n"); exit(1); } }
+        }else if(W.bUFF){ W.ffu.makeSecondNeighs(); }
+        else            { W.ffl.makeSecondNeighs(); }
     }
-    printf( "setExclusion2() bExclusion2=%i excl=%p\n", (int)W.bExclusion2, (void*)(W.bUFF ? W.ffu.excl : W.ffl.excl) );
+    printf( "setExclusion2() bExclusion2=%i excl=%p bPNLayout=%i\n", (int)W.bExclusion2, (void*)(W.bUFF ? W.ffu.excl : W.ffl.excl), (int)W.bPNLayout );
 }
 
 /// Cluster Exclusion2 NB: i>0 Morse, i<0 LJ. K>0 sets alphaMorse (K_Morse). Do not call assignAngles here.

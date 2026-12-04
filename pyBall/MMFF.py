@@ -1036,12 +1036,25 @@ def setPNConfig(sr_model=0, SRcut=1.5, sEpairs=1.0, Rdamp=0.0, alphaMorse=1.6):
     """sr_model: 0=off, 3=SR3 production, 4=SR4 campaign. Rdamp/alphaMorse mirror MolecularDynamics.init_PN."""
     return lib.setPNConfig(int(sr_model), float(SRcut), float(sEpairs), float(Rdamp), float(alphaMorse))
 
+lib.loadEpairTypes.argtypes = [c_char_p]
+lib.loadEpairTypes.restype  = None
+def loadEpairTypes(fname):
+    """Load fitted EpairTypes.dat before init when using sr_model=3 + bPNLayout (#54)."""
+    return lib.loadEpairTypes(cstr(fname))
+
+lib.useSyntheticSRFixtures.argtypes = []
+lib.useSyntheticSRFixtures.restype  = None
+def useSyntheticSRFixtures():
+    """Explicit synthetic SR table for campaign/oracle fixtures (clears fitted bundle)."""
+    return lib.useSyntheticSRFixtures()
+
 lib.getPN_idum0.argtypes=[];     lib.getPN_idum0.restype=c_int
 lib.getPN_ndum.argtypes=[];      lib.getPN_ndum.restype=c_int
 lib.getPN_epairHost.argtypes=[]; lib.getPN_epairHost.restype=c_int_p
 lib.getPN_atom2orig.argtypes=[]; lib.getPN_atom2orig.restype=c_int_p
 lib.getPN_orig2atom.argtypes=[]; lib.getPN_orig2atom.restype=c_int_p
 lib.getPN_excl.argtypes=[];      lib.getPN_excl.restype=c_int_p
+lib.getPN_neighCell.argtypes=[]; lib.getPN_neighCell.restype=c_int_p
 lib.getPN_srParams.argtypes=[];  lib.getPN_srParams.restype=c_double_p
 
 def getPNTopology(natoms=None):
@@ -1062,6 +1075,8 @@ def getPNTopology(natoms=None):
     }
     pexcl = lib.getPN_excl()
     out['excl'] = np.ctypeslib.as_array(pexcl, shape=(natoms,16)) if bool(pexcl) else None
+    pnc = lib.getPN_neighCell()
+    out['neighCell'] = np.ctypeslib.as_array(pnc, shape=(natoms,4)) if bool(pnc) else None
     return out
 
 #void* init( char* xyz_name, char* surf_name, char* smile_name, bool bMMFF, bool bEpairs, bool bUFF, bool b141, bool bSimple, bool bConj, bool bCumulene, int* nPBC, double gridStep, char* sElementTypes, char* sAtomTypes, char* sBondTypes, char* sAngleTypes, char* sDihedralTypes ){

@@ -142,14 +142,46 @@ def scenario_cpp_reject(kind):
     if kind == "bad_gpumode":
         mmff.setPnGpuMode(3)
         print("FAIL: bad_gpumode not rejected"); return 1
-    if kind == "pbc":
-        mmff.setPNLayout(True); mmff.setPNConfig(4, 1.5, 1.0); mmff.setPnGpuMode(1)
-        mmff.setExclusion2(1)
-        mmff.init(nSys_=1, xyz_name=MOL2, bMMFF=True, bEpairs=True, bUFF=False, nPBC=(1, 1, 0), gridStep=-1.0)
-        mmff.getBuffs()
-        mmff.run(1, iParalel=2)  # PBC + PN must fail at setup
-        print("FAIL: pbc not rejected"); return 1
+    # kind == "pbc" removed 2026-12-04: validatePNActiveForEval no longer rejects bPBC (see scenario_cpp_pbc)
     print(f"FAIL: unknown rejection kind {kind}"); return 1
+
+
+def scenario_cpp_pbc(nsteps=5):
+    """C++ CPU MMFF+PN under PBC must run (stale v1 D8 bPBC reject lifted 2026-12-04).
+    Uses typed H2O with explicit lvs cell — mol2 without lattice previously NaN'd during makeFFs."""
+    sys.path.insert(0, os.path.abspath(os.path.join(this_dir, "../../..")))
+    from pyBall import MMFF as mmff
+    print(f"=== cpp_pbc (CPU MMFF) nsteps={nsteps}")
+    paolo = os.path.join(this_dir, "Paolos_Data/AtomTypes.dat")
+    h2o = os.path.join(this_dir, "Paolos_Data/mol_xyzs/H2O.xyz")
+    outdir = os.path.join(this_dir, "out_a12"); os.makedirs(outdir, exist_ok=True)
+    lines = open(h2o).read().splitlines(); n = int(lines[0].split()[0])
+    xyz = os.path.join(outdir, "H2O_pbc_cell.xyz")
+    with open(xyz, "w") as f:
+        f.write(f"{n}\n"); f.write("lvs 8 0 0  0 8 0  0 0 8\n")
+        for L in lines[2:2+n]: f.write(L + "\n")
+    root = os.path.abspath(os.path.join(this_dir, "../../.."))
+    mmff.setVerbosity(verbosity=0, idebug=0)
+    mmff.useSyntheticSRFixtures()
+    mmff.setExclusion2(1)
+    mmff.init(
+        xyz_name=xyz, bMMFF=True, bUFF=False, bEpairs=True, bPNLayout=True,
+        nPBC=(1, 0, 0), gridStep=-1.0, sr_model=4, SRcut=4.0, sEpairs=1.0,
+        sElementTypes=os.path.join(root, "cpp/common_resources/ElementTypes.dat"),
+        sAtomTypes=paolo,
+        sBondTypes=os.path.join(root, "cpp/common_resources/BondTypes.dat"),
+        sAngleTypes=os.path.join(root, "cpp/common_resources/AngleTypes.dat"),
+        sDihedralTypes=os.path.join(root, "cpp/common_resources/DihedralTypes.dat"),
+    )
+    mmff.init_buffers(); mmff.getBuffs()
+    mmff.run(nsteps)
+    fapos = np.array(mmff.fapos)
+    Fmax = float(np.abs(fapos[:, :3]).max())
+    print(f"  after {nsteps} steps: Fmax={Fmax:.6f} finite={np.isfinite(fapos).all()}")
+    if not np.isfinite(fapos).all():
+        print("FAIL: non-finite forces under PBC+PN"); return 1
+    print("CPP_PBC PASS")
+    return 0
 
 
 def scenario_py_smoke(sr_mode_s, nsteps=20):
@@ -321,10 +353,12 @@ def main_all():
         dmax = float(np.abs(a - b).max())
         print(f"fused-vs-split real-host max|dF| = {dmax:.3e}")
         results["cpp_fused_vs_split"] = dmax < 2e-5
-    # --- rejections
-    for kind in ["bad_model", "bad_gpumode", "pbc"]:
+    # --- rejections (pbc no longer rejected — see cpp_pbc smoke)
+    for kind in ["bad_model", "bad_gpumode"]:
         ok, rc, _ = run_worker(["cpp_reject", kind], f"cpp_reject_{kind}.log", expect_fail=True)
         results[f"cpp_reject_{kind}"] = ok
+    ok_pbc, rc, _ = run_worker(["cpp_pbc"], "cpp_pbc.log")
+    results["cpp_pbc"] = ok_pbc
     # --- distinct-replica contamination (C++ host): replica 1 perturbed pre-run; replica 0 final forces
     # must be bit-identical to the unperturbed cpp_smoke mode1 run (same nsteps=20, same everything)
     ok_ct, rc, _ = run_worker(["cpp_contam"], "cpp_contam.log")
@@ -372,6 +406,8 @@ if __name__ == "__main__":
         sys.exit(scenario_cpp_disabled())
     elif sc == "cpp_reject":
         sys.exit(scenario_cpp_reject(args[1]))
+    elif sc == "cpp_pbc":
+        sys.exit(scenario_cpp_pbc())
     elif sc == "cpp_contam":
         sys.exit(scenario_cpp_contam())
     elif sc == "py_hetero":

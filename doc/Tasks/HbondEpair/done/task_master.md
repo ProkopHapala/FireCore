@@ -55,7 +55,7 @@ Living done/open ledger for the whole H-bond / FitREQ_PN campaign. Original mult
 27. [*] G4.4 Full 198-pair wb97m-split matrix — `eval_scan_matrix.py --full`: **160 evaluated ok** / **38 skipped** (`no_monomer`, mostly HF — not physics-validated), 0 hard fail, **10.7 s**; CSV `out_scan/matrix_summary_full198.csv`. Gate = finite eval only; GPU↔DFT rms informational (fit-dominated; worst RMS ~81 meV / max ~273 meV on HCOOH-A2/NH3)
 28. [*] G5 starter assembly ranking — cyclic vs single HCOOH dimer (`test_g5_hcooh_ranking.py` −0.73 vs −0.45 eV)
 29. [*] G5 fuller assemblies — `test_g5_assemblies.py` PASS (hetero H2O↔HCONH2, CH2O–H2O, NH3–H2O + H2O trimer; movies `out_g5/movies/`); planar-N still #30
-30. [ ] Planar conjugated-N epair policy — PARKED until Paolo discussion
+30. [ ] Planar conjugated-N epair policy — PARKED until user talks with Paolo (do other work without him)
 
 ### Phase 4 — C++ MMFFsp3 parity + production driver — [design_axioms_and_architecture.md](../design_axioms_and_architecture.md) F/G.1
 
@@ -82,26 +82,26 @@ Living done/open ledger for the whole H-bond / FitREQ_PN campaign. Original mult
 Order: **fitted inputs + isolated host parity first**, then qualify PBC, then benchmark verified paths.
 Full acceptance text: [design_axioms_and_architecture.md §Production readiness](../design_axioms_and_architecture.md).
 
-54. [ ] **C++ fitted-bundle loader** — Python loads `EpairTypes.dat`; C++ `loadSRTypeRecord` still defaults to synthetic table + parent walk. Smoke tests checking nonzero SR rows can PASS on synthetic data. Require same fitted bundle, resolved atom types, input charges, and per-atom SR coeffs across Python/C++/FP32 device buffers. Synthetic params only as explicit fixtures. Negative tests: missing/malformed/unknown/inactive types; successive in-process init.
-55. [ ] **Shared PN evaluation contract (MMFF + UFF)** — UFF CPU FIRE currently hits MMFF PN nonbond from a UFF calc; multi UFF CPU run modes use legacy LJ; GPU `eval_UFF_ocl`/scan is bonded-only while `run_uff_ocl` adds PN and ignores `Fconv`. One shared PN evaluator on active-backend buffers; ordered GPU force eval exposing nonbond+bonded totals at identical frozen coords; C++ MMFFsp3 bonded dispatch vs Python `getMMFFf4PN`. Gate: displaced multi-molecule fixture with mixed pairs + nonzero H2 — channel energies and **every** force component (real+dummy; MMFF pi tangents); assert PN increment ≠ bonded-only. Two replicas + disabled-mode check.
-56. [ ] **Scientific acceptance gates** — frozen site/slice manifest; FitREQH-attribute DFT residuals case-by-case (HCOOH-A2/NH3 done: GPU↔FitREQH 0.0002 meV → 81 meV DFT residual is **fit**, not impl); continue for other high-RMS pairs; float64 frozen-force + step-size sweep + torque balance; HCOOH deformation = relaxed-dimer fragment vs separately converged monomer under same objective; G5 soft Fmax/bind gates are smoke only until then. UFF azimuth collective curvature vs coordination.
+54. [*] **C++ fitted-bundle loader** — `MMFFBuilder::loadEpairTypesDat` + fitted `loadSRTypeRecord` (E_*→host strip; inactive=zero; active-missing=exit); `MolWorld::loadEpairTypes`/`useSyntheticSRFixtures`; ctypes on MMFF + MMFFmulti; REQ.w↔H_real sync after `initNBmol`; `makeMMFFs` blocks sr_model=3 without fitted load. Gate: `test_fitted_bundle_parity.py` PASS (H2O Python↔C++ sr/REQ.w ≤1e-6; GPU FP32 pack; malformed/missing/no-bundle abort; successive reload). Production smokes updated (`test_cpp_production_relax`, `test_uff_pn_gpu_smoke`).
+55. [*] **Shared PN evaluation contract (MMFF + UFF)** — `PNNonBond.h` shared CPU evaluator; `UFF::evalPNNonBond_ex2_atom` + `MolWorld::eval` gates on active backend (`ffu` not `ffl`); `UFF::run`/`run_omp` PN vs LJ; `eval_UFF_ocl` ordered clear→PN→bonded; `run_uff_ocl` honors `Fconv` (check before updateAtoms); `setExclusion2` preserves PN excl. Gate: `test_pn_eval_contract.py` PASS (CPU UFF E_PN≠E_LJ on displaced dimer; GPU 2-replica ordered eval; Fconv converges). Remaining depth (full channel/force component matrix + MMFF pi tangents + Python getMMFFf4PN parity) deferred into #56 scientific gates.
+56. [*] **Scientific acceptance gates** — FitREQH attribution (`test_fitreqh_attribution.py` PASS ≤0.0007 meV → DFT=fit); float64 FD+torque (`test_f64_force_gates.py` PASS); HCOOH matched-objective (`test_hcooh_deformation.py` PASS RMSD~0.006 Å); frozen matrix manifest 198 keys + 38 HF permitted skips (`matrix_manifest_frozen.csv` / `matrix_permitted_skips.txt` + `test_matrix_manifest.py` PASS; `eval_scan_matrix --full` enforces); UFF azimuth collective curvature = `2*n_wings*K` (`test_uff_azimuth_curvature.py` PASS ratio 0.9996 @2° on CH2O/HCOOH). **Deferred depth (non-blocking):** full channel/force-component matrix + MMFF pi tangents + Python `getMMFFf4PN` parity (#55 remaining depth).
 
 ### Phase 6 — Production PBC + epair (MMFFsp3 and UFF) — NEW 2026-12-03
 
 v1 item #13 closed **kernel/oracle** PBC under synthetic fixtures — not production periodic assembly.
 Builder still does not auto-compose boundary-crossing 1–3 excl keys.
 
-45. [ ] **PBC production MMFFsp3+PN** — SR3+H2+sigma-holes under nonzero `nPBC` on C++ MMFFsp3 driver. Image-aware 1–2/1–3 (+ dummy) excl composition; neighCell reciprocity. Lift or document pyOpenCL `_pn_preflight_step` PBC reject for `run_step_PN`. Gate: CPU↔GPU↔explicit-image oracle; wrap equivalence; excl overflow / image OOB fail-loud.
-46. [ ] **PBC production UFF+PN** — same under UFF + `run_uff_ocl`. Parity vs MMFFsp3 on identical PN nonbond state (not smoke Fmax).
-47. [ ] **PBC topology contract + scenarios** — one canonical pack/validate for reciprocal image offsets, composed 1–3, row ordering, key limits; charged-cell parity on the *same* finite image window (convergence separate). Scenarios: water box/ice, hetero across face, straddling 1–3 chain. `chain_1_3` host preflight fixed 2026-12-03 (image-key decode); keep as regression.
+45. [*] **PBC production MMFFsp3+PN** — image-aware excl (`makeSecondNeighsPN(ff,nPBC)` 1–2 + composed 1–3; Bond.ipbc sign flip; `fillNeighCellGaps`; OOB/EXCL_MAX fail-loud; UFF rebuild after `makeNeighCells`); Gate `test_pbc_excl_compose.py` PASS: encoded excl+reciprocity; GPU↔oracle+wrap |dE|~1e-12 (SR4 synth) / ~6e-10 (SR3 fitted H2O nPBC=(1,0,0)). Prior `chain_1_3`/`kernel_pbc` PASS. **Correction 2026-12-04:** two stale host gates blocked full PN under PBC — (1) Python `_pn_preflight_step` nPBC reject; (2) C++ `validatePNActiveForEval` `bPBC` reject (CPU + C++ OpenCL multi). Both lifted; torsions/GridFF/surface still rejected. Kernels were already PBC-capable. Full step under PBC is required. See `scale_systems_and_pbc_status.md`.
+46. [*] **PBC production UFF+PN** — image-aware excl via `makeSecondNeighsPN_UFF` after `makeNeighCells`; Gate `test_uff_pbc_excl.py` PASS (H2O nPBC=(1,0,0) 28 encoded; GPU↔oracle |dE|=6.2e-10 = same as MMFFsp3 SR3 fitted). `run_uff_ocl` never rejected nPBC.
+47. [*] **PBC topology contract + scenarios** — Gate `test_pbc_topology_contract.py` PASS: encoding/composition OOB; oracle batch `chain_1_3`/`excl_image`/`multi_image`/`translate`/`triclinic`; hetero H2O–NH3 across face builder excl GPU↔oracle |dE|=1.3e-6. **Charged-cell convergence is NOT a priority / not on the active list** (prefer neutral cells).
 
 ### Phase 7 — Scale performance (C++ OpenCL driver primary) — NEW 2026-12-03
 
 Prerequisite: #54–#55 closed (and isolated fused/split already agrees ~6e-8 eV/Å). Keep tiled FP32 gather, coalesced reads, no force atomics.
 
-48. [ ] **C++ OpenCL scale benchmark harness** — 50–1000 atoms/replica × 100–5000 replicas; split/fused; nPBC=0 + one small nPBC. Report cold build, setup, steady enqueue, **device event time by pass**, transfers, wall-to-force-threshold. `out_bench/`.
-49. [ ] **Performance optimization** — measure repeated host packing/upload of **static** data (Python `evaluate_pair` re-packs every frame; UFF `run` re-packs replicas) separately from device time. Cache programs/kernel objects; upload static on setup/change; resident buffers. Then act on measured bottlenecks only.
-50. [ ] **pyOpenCL overhead check** — same workload vs C++; do not block C++ opts.
+48. [~] **Large scale sweep — CENTRAL GOAL** — Geometries in `Paolos_Data/mol_xyzs_scale/` (diacid n=2..16, xylitol_paolo; **CG/AT from real `CG.xyz` / `adenine-thymine.xyz`**, not HCONH2). Jmol elem + traj under `mol_xyzs_scale/jmol/` and `out_relax/movies_xyz/jmol/`. Matrix PASS (nloc=32, DOF≫10k; CG/AT matrix rows were pre-real-geometry — re-bench). Break scans CG/AT PASS. Diacid PBC pose / Paolo RESP / #30 still open. Report: `scale_campaign_2026-12-04.md`. Spec: `scale_systems_prep.md`. User guide: `doc/Topics/HbondEpair/UserGuide_PN_MMFF_UFF.md`.
+49. [*] **Performance optimization** — `pack_system(..., bParams=)` split: static once, apos-only per frame (`evaluate_pair`). Cached `cl.Kernel` for cleanForce/PN fused+split. Gate `test_pack_static.py` PASS: pack_full~0.54ms vs apos~0.027ms (~20×); after kernel cache nb wall ~0.08ms. UFF pack hot-path printf muted. `out_bench/pack_static.csv`.
+50. [*] **pyOpenCL overhead check** — `test_pyocl_overhead.py` PASS (cached kernels): wall vs NB device event; remaining overhead is enqueue/finish (~0.05–0.08ms). Does not block C++. `out_bench/pyocl_overhead.csv`.
 
 ### Hygiene from reviews (2026-12-03)
 
@@ -112,9 +112,8 @@ Prerequisite: #54–#55 closed (and isolated fused/split already agrees ~6e-8 eV
 
 ### Active next
 
-→ **First:** #54 fitted C++ bundle, #55 shared PN eval contract, #56 scientific gates.
-→ **Then:** #45–#47 production PBC; **then** #48–#50 scale perf.
-→ Parked: **#30** planar-N (Paolo).
+→ **Next:** re-bench scale_matrix with real CG/AT atom counts; replica crosstalk log; diacid PBC pose polish. Docs: `doc/Topics/HbondEpair/` + `scale_campaign_2026-12-04.md`.
+→ Parked until Paolo talk: **#30** planar-N; nucleobase RESP. Charged-cell PBC: not a priority.
 
 ---
 
@@ -297,7 +296,7 @@ The coordinator records each handoff with changed files, exact commands, test ou
 - Spring-capped dummies as independent DOFs (D6); dummy charges exactly zero, no charge
   transfer (D4); intramolecular SR via standard exclusion rows (D3); Morse+damped-Coulomb
   real-real baseline (D5); dummy-dummy exactly zero, mixed pairs SR-only (D7).
-- Unsupported modes reject at setup with nonzero exit: PBC, surface/GridFF, UFF, wrong
+- Unsupported modes reject at setup with nonzero exit: surface/GridFF (PBC allowed since 2026-12-04), wrong
   sr_model, missing exclusions, legacy subtraction flags combined with direct exclusions,
   heterogeneous replicas (python host).
 

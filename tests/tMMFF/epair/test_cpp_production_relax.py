@@ -16,6 +16,7 @@ ROOT = os.path.abspath(os.path.join(HERE, '../../..'))
 sys.path.insert(0, ROOT)
 
 PAOLO_ATYPES = os.path.join(HERE, 'Paolos_Data/AtomTypes.dat')
+EPAIR_BUNDLE = os.path.join(HERE, 'Paolos_Data/EpairTypes.dat')
 H2O_XYZ = os.path.join(HERE, 'Paolos_Data/mol_xyzs/H2O.xyz')
 OUT = os.path.join(HERE, 'out_f2')
 os.makedirs(OUT, exist_ok=True)
@@ -38,7 +39,7 @@ def main():
     print(f'=== F.2 cpp production relax: H2O.xyz SR3 nSys={NSYS} nsteps={NSTEPS}')
     mmff.setVerbosity(verbosity=0, idebug=0)
     mmff.setPNLayout(True)
-    mmff.setPNConfig(sr_model=SR_MODEL, SRcut=SRCUT, sEpairs=SEPAIRS, Rdamp=RDAMP, alphaMorse=ALPHA)
+    mmff.loadEpairTypes(EPAIR_BUNDLE)  # #54: fitted coeffs required for sr_model=3 (also applies @config)
     mmff.setPnGpuMode(2)  # split: real-only then addEpairPN (production python path)
     mmff.setExclusion2(1)
     mmff.init(

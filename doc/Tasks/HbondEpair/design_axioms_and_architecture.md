@@ -171,9 +171,11 @@ allowed, long tests never (see AGENTS.md runtime-budget rule).
    (`eval_scan_matrix.py --full` → 160 ok / 38 HF `no_monomer`, 10.7 s with shared MD);
    G4.3/channel+FD+permutation (`test_g43_channel_forces.py` PASS); GPU context reuse via
    `eval_scan_pairs._get_shared_md`.
-7. **OPEN next (task_master #45–#50):** production PBC+epair for MMFFsp3 **and** UFF (v1 #13 was
-   kernel/oracle only — builder still lacks auto boundary-crossing 1–3 keys); scale benchmarks
-   50–1000 atoms × 100–5000 replicas on **C++ OpenCL** driver, plus pyOpenCL overhead check.
+7. **Phase 6 PBC (#45–#47) CLOSED 2026-12-03;** #48 large scale sweep is **central** (not optional) —
+   systems + Paolo typing + PBC status notes in `done/scale_systems_and_pbc_status.md`. Prefer
+   diacid PBC H-bond chains, typed CG/AT, typed xylitol. **#30 planar-N deferred** until Paolo talk.
+   Charged-cell PBC is not a priority. Full `run_step_PN` under PBC is required (host nPBC reject
+   lifted 2026-12-04; was Python-only, not a kernel/C++ issue).
 
 ### Production readiness review for Phases 6–7
 
@@ -221,8 +223,9 @@ negative tests, including malformed typed input and a deliberately overfull excl
    decoding/comparison before enabling larger windows. Verify both bonded and nonbonded
    paths at real entry points. Specify wrapping/reimaging together with the finite Coulomb
    image window. Check exact common-translation invariance, short-range image equivalence,
-   and charged-cell parity against the *same* finite sum. Assess image-window convergence
-   independently before using periodic energies to rank assemblies.
+   against the *same* finite sum when needed. **Charged-cell convergence is deprioritized** —
+   prefer neutral/charge-balanced cells; do not block production on charged-cell studies
+   (see `done/scale_systems_and_pbc_status.md`).
 
 3. **Strengthen scientific gates (#25, #27–#29, #42).** The archived matrix has 160 evaluated
    rows (80 fragment-order mirror pairs equal at CSV precision) and 38 HF skips. The current

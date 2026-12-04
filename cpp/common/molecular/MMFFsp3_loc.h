@@ -20,6 +20,7 @@
 
 #include "NBFF.h" // Non-Bonded Force Field
 #include "EpairSR.h" // opt-in PN short-range epair correction
+#include "PNNonBond.h" // #55 shared CPU PN nonbond (MMFF+UFF)
 
 //#include <cstdio>
 
@@ -1075,89 +1076,10 @@ void validatePNConfig() const {
     }
 }
 
-/// D5 Morse + damped Coulomb + H2 attractive-branch amplification (mirrors relax_nonbond_pn.cl::getRealRealD5_pn).
-/// REQ.w carries per-type Hb; product H=Hb_i*Hb_j; sH=1-min(H,0) amplifies the attractive Morse branch for donor×acceptor.
-static inline double getMorseQ_PN( const Vec3d& dp, Vec3d& f, const Quat4d& REQi, const Quat4d& REQj, double alpha, double R2damp ){
-    const double r2=dp.norm2();
-    if(r2==0.0){ printf("ERROR MMFFsp3_loc::getMorseQ_PN(): exact real-real overlap => Exit()\n"); exit(EXIT_FAILURE); }
-    const double r=sqrt(r2);
-    const double u=exp(-alpha*(r-(REQi.x+REQj.x)));
-    const double eps=REQi.y*REQj.y; // REQ.y already stores sqrt(EvdW).
-    const double Ec=COULOMB_CONST*REQi.z*REQj.z/sqrt(r2+R2damp);
-    const double Hprod=REQi.w*REQj.w;
-    const double sH=1.0 - fmin(Hprod, 0.0);
-    const double E=eps*u*(u-2.0*sH)+Ec;
-    f.set_mul( dp, -2.0*alpha*eps*u*(u-sH)/r - Ec/(r2+R2damp) );
-    return E;
-}
-
-/// Opt-in PN nonbonded evaluator using direct sorted exclusion rows. Returns half of the directed per-atom sum so the sum over ia counts each pair once.
+/// Opt-in PN nonbonded evaluator — shared body in PNNonBond.h (#55); uses this object's buffers.
 __attribute__((hot))
 double evalPNNonBond_ex2_atom( int ia ){
-    const double R2damp=Rdamp*Rdamp;
-    const Vec3d pi=apos[ia];
-    const Quat4d REQi=REQs[ia];
-    const bool idum=(ia>=idum0);
-    const int* exclRow=excl+ia*EXCL_MAX;
-    Vec3d fi=Vec3dZero;
-    double E=0.0;
-    // PBC image traversal mirroring the OpenCL kernels: x-inner/y-mid/z-outer enumeration over
-    // symmetric extents [-nPBC,+nPBC] per dimension; nPBC=(0,0,0) reduces to the single self-image
-    // (non-PBC behavior). Exclusion keys are +1-encoded image keys ((idx+1)<<24)|atom; plain entries
-    // (high bits zero) mean the self-image exclusion — same semantics the GPU host pack-time transform produces.
-    const int nxim = 2*nPBC.x+1;
-    const int nyim = 2*nPBC.y+1;
-    const int nzim = 2*nPBC.z+1;
-    const int ipbc0 = nPBC.x + nxim*( nPBC.y + nyim*nPBC.z );  // zero-shift traversal index
-    for(int ja=0; ja<natoms; ja++){
-        const bool jdum=(ja>=idum0);
-        if(idum && jdum) continue;
-        // decode this row's exclusions for atom ja into a per-image mask (indexed by traversal idx)
-        bool exclimg[512]; for(int q=0;q<512;q++) exclimg[q]=false;
-        bool bPlainSelf = false;
-        for(int k=0; k<EXCL_MAX; k++){
-            const int jx=exclRow[k];
-            if(jx<0) break;
-            const int jax = jx & 0xFFFFFF;
-            if(jax!=ja) continue;
-            const int imgbits = (int)(((unsigned int)jx)>>24);
-            if(imgbits==0){ bPlainSelf=true; }      // plain atom id -> self-image exclusion
-            else{ const int idx=imgbits-1; if(idx<512) exclimg[idx]=true; }
-        }
-        for(int iz=-nPBC.z; iz<=nPBC.z; iz++){
-            for(int iy=-nPBC.y; iy<=nPBC.y; iy++){
-                for(int ix=-nPBC.x; ix<=nPBC.x; ix++){
-                    const int ipbc = (ix+nPBC.x) + nxim*( (iy+nPBC.y) + nyim*(iz+nPBC.z) );
-                    if( (ja==ia) && (ipbc==ipbc0) ) continue;   // self-interaction skip (only the zero-shift image)
-                    const bool bexcl = exclimg[ipbc<512?ipbc:0] || ( bPlainSelf && (ipbc==ipbc0) );
-                    if( bexcl ) continue;
-                    Vec3d fij=Vec3dZero;
-                    const Vec3d dp = apos[ja] + lvec.a*ix + lvec.b*iy + lvec.c*iz - pi;
-                    if(idum != jdum){
-                        const int ie=idum?ia:ja;
-                        const int ir=idum?ja:ia;
-                        const Quat4d sre=srParams[ie];
-                        const double rw=srParams[ir].z;
-                        if(sr_model==3){
-                            // SR3 mixing: H=w_epair*w_real, R0=x_epair unscaled (mirrors -DSR_MIX_SR3)
-                            const double H=sEpairs*sre.y*rw;
-                            const double R0=sre.x;
-                            E += getSR3_EF( dp, fij, H, R0, SRcut );
-                        }else{
-                            const double A=sEpairs*sre.x*rw;
-                            const double B=sEpairs*sre.y*rw;
-                            E += getSR4_EF( dp, fij, A, B, SRcut );
-                        }
-                    }else{
-                        E += getMorseQ_PN( dp, fij, REQi, REQs[ja], alphaMorse, R2damp );
-                    }
-                    fi.add(fij);
-                }
-            }
-        }
-    }
-    fapos[ia].add(fi);
-    return E*0.5;
+    return evalPNNonBond_ex2_atom_shared( ia, natoms, idum0, sr_model, apos, fapos, REQs, srParams, excl, lvec, nPBC, SRcut, sEpairs, alphaMorse, Rdamp );
 }
 
 // add neighbor recoil forces to an atom (ia)

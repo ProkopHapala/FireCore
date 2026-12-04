@@ -710,7 +710,7 @@ public:
     }
 
     void eval(bool bClearForce = true) {
-        printf("OCL_UFF::eval() bClearForce=%i bUFF_bonds=%i bUFF_angles=%i bUFF_dihedrals=%i bUFF_inversions=%i bUFF_assemble=%i\n", bClearForce, bUFF_bonds, bUFF_angles, bUFF_dihedrals, bUFF_inversions, bUFF_assemble);
+        // Hot path — mute by default (was dumping every step even at host verbosity 0).
         // bUFF_bonds      &= nBonds>0;
         // bUFF_angles     &= nAngles>0;
         // bUFF_dihedrals  &= nDihedrals>0;

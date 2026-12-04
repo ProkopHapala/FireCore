@@ -462,6 +462,18 @@ def setPNConfig(sr_model=3, SRcut=4.0, sEpairs=1.0, Rdamp=0.0, alphaMorse=1.6):
     """Production FitREQ_PN defaults: SR3 / SRcut=4 / exact Coulomb / kMorse=1.6."""
     return lib.setPNConfig(int(sr_model), float(SRcut), float(sEpairs), float(Rdamp), float(alphaMorse))
 
+lib.loadEpairTypes.argtypes = [c_char_p]
+lib.loadEpairTypes.restype  = None
+def loadEpairTypes(fname):
+    """Load fitted EpairTypes.dat before init when using sr_model=3 + bPNLayout (#54)."""
+    return lib.loadEpairTypes(cstr(fname))
+
+lib.useSyntheticSRFixtures.argtypes = []
+lib.useSyntheticSRFixtures.restype  = None
+def useSyntheticSRFixtures():
+    """Explicit synthetic SR table for campaign/oracle fixtures (clears fitted bundle)."""
+    return lib.useSyntheticSRFixtures()
+
 lib.setPnGpuMode.argtypes = [c_int]
 lib.setPnGpuMode.restype  = None
 def setPnGpuMode(mode=1):

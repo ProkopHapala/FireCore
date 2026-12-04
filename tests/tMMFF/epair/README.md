@@ -1,56 +1,89 @@
-# tests/tMMFF/epair — H-bond epair (FitREQ_PN) validation & production harnesses
+# tests/tMMFF/epair — H-bond epair (FitREQ_PN) harness
 
-Tests, probes, and demos for the hydrogen-bond correction via epairs (lone-pair and sigma-hole
-charge-shift dummies). **Run scripts from this directory** — paths are relative.
-Full context: [../../../doc/DevNotes/Hbond_epair_validation_report.md](../../../doc/DevNotes/Hbond_epair_validation_report.md)
-(problems found, mechanisms, open issues) — read that first.
+Production SR3+H2 hydrogen-bond correction (lone-pair / sigma-hole dummies) on MMFFsp3 or UFF,
+CPU and GPU, with and without PBC.
 
-## Main entry points (start here)
+**Run all scripts from this directory.** Paths are relative.
 
-- `relax_water_dimer_movie.py` — **the production demo**: water dimer relaxation with the full
-  Paolo topology (4 lone pairs + 4 sigma holes), writes `out_relax/water_dimer_relax_split.xyz`
-  (lone pairs as `X`, sigma holes as `He`) + convergence plot
-- `eval_scan_H2O.py` — **the acceptance test**: rigid-scan production GPU vs wb97m reference
-  (z00 slice), prints verdict, writes `out_scan/scan_z00_comparison.dat`
-- `eval_scan_fitref.py` — same scan evaluated by Paolo's own fitting evaluator (ctypes
-  FitREQ_PN, evaluation-only) — the fit-quality oracle; requires the sibling repo
-  `/home/prokophapala/git/FireCore-fitREQH` (scan data + library source)
-- `plot_scan_comparison.py` — three-way plot production/fitref/wb97m + residual panel
-  → `out_scan/scan_z00_final.png`
+## Documentation (read these)
 
-## Correctness oracles
+| doc | role |
+|---|---|
+| [User guide — run UFF/MMFF ± PN ± PBC](../../../doc/Topics/HbondEpair/UserGuide_PN_MMFF_UFF.md) | **How to run** every path |
+| [Topic index](../../../doc/Topics/HbondEpair/README.md) | Links hub |
+| [Scale campaign 2026-12-04](../../../doc/Tasks/HbondEpair/done/scale_campaign_2026-12-04.md) | Systems, benches, movies, break scan |
+| [Topical audit](../../../doc/topical_audit/hbond_epair_correction.md) | Implementations / parity / open issues |
+| [Design axioms](../../../doc/Tasks/HbondEpair/design_axioms_and_architecture.md) | Binding physics + architecture |
+| [Validation report](../../../doc/DevNotes/Hbond_epair_validation_report.md) | Scan acceptance postmortem |
 
-- `test_pbc_oracle.py` — kernel-vs-python-oracle parity for SR3/SR4/H2, fused/split modes
-  (the core numerical correctness test, ~5e-6 agreement)
-- `probe_sigma_angle_force.py` — recoil-force probe for angular restraints, reads `fneigh`
-  slots directly (the only clean way — see validation report sec 3.1)
-- `probe_epair_geometry.py` — verifies production dummy placement vs reference reconstruction
-- `run_cpu_parity.py` / `test_parity_e2e.py` — CPU↔GPU parity (currently blocked: CPU evaluator
-  lacks SR3+H2, see validation report open issue 2)
+## Quick start
 
-## Shared modules (imported, not run)
+```bash
+# GPU pyOpenCL water dimer (MMFFsp3+PN, no PBC)
+python3 -u relax_water_dimer_movie.py
 
-- `paolo_sr.py` — loaders for Paolo's typed+charged xyz (`mol_xyzs/*.xyz`) and AtomTypes.dat,
-  production parameter injection (`apply_paolo_sr_params`)
+# Scale geometries + relax movies (diacid PBC, xylitol, real CG/AT)
+python3 -u relax_pbc_movies.py all 250 5
 
-## Development/validation harnesses (multi-agent campaign artifacts)
+# Break CG H-bond (relaxed COM scan)
+python3 -u relax_basepair_break_scan.py CG
 
-- `test_gpu_fused.py` / `test_gpu_split.py` / `test_gpu_fused_vs_split.py` — mode-specific kernel tests
-- `test_host_isolation.py` — standalone kernel relaunch on host-packed buffers (isolation pattern)
-- `test_ex2_baseline.py` / `test_sr_ocl.py` / `test_driver.py` / `test_topology.py` — wiring/topology tests
-- `gen_goldens.py` — golden fixture generator (frozen-state references)
-- `bench_kernels.py` / `plot_bench.py` — performance benchmarks
+# C++ GPU MMFFsp3+PN / UFF+PN smokes
+python3 -u test_cpp_production_relax.py
+python3 -u test_uff_pn_gpu_smoke.py
 
-## Input data
+# CPU PBC MMFFsp3+PN
+python3 -u test_driver.py cpp_pbc
 
-- `Paolos_Data/mol_xyzs/H2O.xyz` — typed+charged water molecule (Paolo's format)
-- `Paolos_Data/AtomTypes.dat` — type table with O1/H7/E_H7 types; H rows carry Kss=6.0
-  angular stiffness (added 2026-12-02 — restrains sigma holes linear; lone pairs use O1's Kss=5.99)
-- Scan reference data: NOT here — in `/home/prokophapala/git/FireCore-fitREQH/tests/tFitREQ_PN/wb97m-split/`
+# #48 timing matrix → out_bench/
+python3 -u bench_kernels.py scale_matrix
+```
+
+## Main entry points
+
+### Relaxation / movies / scans
+- **`relax_water_dimer_movie.py`** — production water-dimer demo
+- **`relax_pair_movie.py`** — scan-file pair → GPU relax movie (`--x0`, set `dt=0.1`)
+- **`relax_pbc_movies.py`** — #48 prepare + movies (`prepare` / `movies` / `all`); forces `dt=0.1`
+- **`relax_basepair_break_scan.py`** — CG/AT adiabatic COM break scan + plot/CSV/Jmol traj
+- **`make_all_xyz_movies.py`** — batch monomer/pair movies
+
+### Acceptance / oracles
+- **`eval_scan_H2O.py`** / **`eval_scan_pairs.py`** / **`eval_scan_matrix.py`** — rigid scan vs wb97m
+- **`test_oracle_scan_parity.py`** — GPU vs fitREQH oracle
+- **`test_pbc_oracle.py`** — PBC kernel↔oracle
+- **`test_pbc_excl_compose.py`** — excl compose + `run_step_PN` under PBC smoke
+- **`test_pn_eval_contract.py`** — CPU/GPU UFF+PN contract
+- **`probe_sigma_angle_force.py`** — angular restraint / pin forces
+
+### Scale / perf
+- **`bench_kernels.py`** — `scale_smoke` / `scale_matrix` / pack / overhead
+- **`epair_system.py`** — shared builder: fragments, diacid/xylitol/CG/AT, `frag_builder_sets`
+- **`paolo_sr.py`** — AtomTypes / EpairTypes / mol_xyzs loaders
+
+## Inputs
+
+- **`Paolos_Data/mol_xyzs/`** — typed+charged monomers (Paolo)
+- **`Paolos_Data/mol_xyzs_scale/`** — #48 geometries (+ `jmol/` element-only)
+- **`Paolos_Data/AtomTypes.dat`**, **`EpairTypes.dat`** — required for `sr_model=3`
+- Scan refs: sibling `FireCore-fitREQH/.../wb97m-split/` (not in this tree)
+
+## Outputs (gitignored, regenerable)
+
+| dir | contents |
+|---|---|
+| `out_relax/movies_xyz/` | Scale trajs; `jmol/` = real atoms only; `INDEX_scale_movies.txt` |
+| `out_relax/break_scan/` | CG/AT break CSV/PNG/XYZ |
+| `out_bench/` | `scale_matrix.csv`, `SCALE_MATRIX_SUMMARY.md`, plots |
+| `out_scan/` | Rigid-scan comparisons |
+
+## Shared modules (import, don’t treat as CLI)
+
+- `epair_system.py`, `epair_scan.py`, `paolo_sr.py`, `relax_pair_movie.py` (helpers)
 
 ## Caveats
 
-- `out_*/` directories are gitignored (regenerable artifacts) — force-add evidence docs only when needed
-- `init_PN` defaults are the production configuration — do not override Rdamp/alphaMorse back
-  to legacy values; see validation report problem 1
-- Bonded energy is never written by `getMMFFf4` — energy printouts in relaxation are nonbonded-only
+- `init_PN` / `setPNConfig` production = SR3, SRcut=4, Rdamp=0, α=1.6 — do not revert to campaign SR4 defaults for “production” claims
+- Default `mm.dt=0.01` freezes movies; scale/break scripts set `0.1`
+- Nucleobase scale charges are heuristic until Paolo RESP; #30 planar-N parked
+- `out_*/` regenerable — force-add only curated evidence docs when needed

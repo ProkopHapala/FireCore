@@ -15,6 +15,7 @@
 #include "SMat3.h"             // Symmetric Matrix
 #include "molecular_utils.h"   // various molecular utilities
 #include "NBFF.h" // Non-Bonded Force Field
+#include "PNNonBond.h" // #55 shared CPU PN nonbond (same as MMFFsp3_loc)
 #include "GOpt.h"
 #include "Buckets.h" // Buckets
 
@@ -251,6 +252,12 @@ class UFF : public NBFF { public:
 
     // set lattice vectors
     void setLvec(const Mat3d& lvec_){ lvec=lvec_; lvec.invert_T_to( invLvec ); }
+
+    /// Opt-in PN nonbonded — same shared evaluator as MMFFsp3_loc (#55); uses UFF buffers (not ffl).
+    __attribute__((hot))
+    double evalPNNonBond_ex2_atom( int ia ){
+        return evalPNNonBond_ex2_atom_shared( ia, natoms, idum0, sr_model, apos, fapos, REQs, srParams, excl, lvec, nPBC, SRcut, sEpairs, alphaMorse, Rdamp );
+    }
 
     /// Same PN config checks as MMFFsp3_loc::validatePNConfig (sr_model, dummy Q=0, excl, srParams).
     void validatePNConfig() const {
@@ -1626,9 +1633,10 @@ class UFF : public NBFF { public:
                 if(bNonBonded){
                     if(bNonBondNeighs){
                         if(bPBC){ Eb+=evalLJQs_ng4_PBC_atom_omp( ia ); }
-                        else    { 
-                            if(bExclusion2){Eb+=evalLJQs_ex2_atom( ia );     }
-                            else           {Eb+=evalLJQs_ng4_atom_omp( ia ); }
+                        else    {
+                            // #55: PN when sr_model!=0 (legacy LJ otherwise) — same gate as MolWorld_sp3::eval
+                            if(bExclusion2){ Eb += (sr_model!=0) ? evalPNNonBond_ex2_atom(ia) : evalLJQs_ex2_atom(ia); }
+                            else           { Eb+=evalLJQs_ng4_atom_omp( ia ); }
                         }
                     }else{
                         if(bPBC){ Eb+=evalLJQs_PBC_atom_omp( ia, Fmax2 ); }
@@ -1787,8 +1795,9 @@ class UFF : public NBFF { public:
                 fapos[ia]=Vec3dZero;
                 Eb           +=evalAtomBonds        ( ia, R2damp, Fmax2 );
                 if(bPBC){ Enb+=evalLJQs_PBC_atom_omp( ia, Fmax2 ); }
-                else    { 
-                    if(bExclusion2){ Enb+=evalLJQs_ex2_atom( ia        ); }
+                else    {
+                    // #55: PN when sr_model!=0 (legacy LJ otherwise)
+                    if(bExclusion2){ Enb += (sr_model!=0) ? evalPNNonBond_ex2_atom(ia) : evalLJQs_ex2_atom(ia); }
                     else           { Enb+=evalLJQs_atom_omp( ia, Fmax2 ); }
                 }
                 // // if(bPBC){ Enb+=ffl.evalLJQs_ng4_PBC_atom_omp( ia ); }

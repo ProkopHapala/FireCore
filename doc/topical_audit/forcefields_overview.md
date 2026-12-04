@@ -55,6 +55,7 @@ These describe van der Waals, electrostatic, and short-range repulsive interacti
 |-------|--------|-----------|--------|
 | **NBFF** | Base class for LJ (12-6), Morse, Coulomb, and H-bond pseudo-charge interactions. | `cpp/common/molecular/NBFF.h`, `relax_multi.cl` | Production |
 | **NBFF_SR** | Short-range variant with AABB collision acceleration for steric hindrance in rigid-body assembly. | `cpp/common/molecular/NBFF_SR.h` | Production |
+| **FitREQ_PN (epair)** | Directional H-bonds via lone-pair/sigma-hole dummies + SR3+H2; rides on MMFFsp3 or UFF. | `EpairSR.h`, `relax_nonbond_pn.cl`, `tests/tMMFF/epair/` | Production (see [hbond_epair_correction.md](hbond_epair_correction.md), [UserGuide](../Topics/HbondEpair/UserGuide_PN_MMFF_UFF.md)) |
 | **FMM** | Fast Multipole Method (tile-based, single-layer) for long-range electrostatics on GPU. | `cpp/common_resources/cl/FMM.cl`, `cpp/common/math/Multipoles.h` | Experimental |
 
 ### Design Philosophy

@@ -2,7 +2,8 @@
 
 This document covers pairwise and many-body non-covalent interactions: van der Waals, electrostatics, and short-range repulsion. FireCore implements these across several abstraction levels, from brute-force O(N²) pairwise loops to approximate O(N log N) tile-based Fast Multipole Methods.
 
-**Child topic:** [hbond_epair_correction.md](hbond_epair_correction.md) — the directional hydrogen-bond correction (epair/PN): dummy-site construction, SR3/H2 terms, design axioms, validation status.
+**Child topic:** [hbond_epair_correction.md](hbond_epair_correction.md) — the directional hydrogen-bond correction (epair/PN): dummy-site construction, SR3/H2 terms, design axioms, validation status.  
+**User guide:** [../Topics/HbondEpair/UserGuide_PN_MMFF_UFF.md](../Topics/HbondEpair/UserGuide_PN_MMFF_UFF.md) — run MMFFsp3/UFF ± PN on CPU & GPU ± PBC.
 
 **Related Windsurf Codemaps:**
 - [FireCore Classical Forcefields: MMFFsp3 & UFF (CPU/GPU/Python)](https://windsurf.com/codemaps/53f2fe2c-ac5c-4c0b-b905-af6653adde97-8796fe608a7d71c1) — NBFF base class and LJ/Morse/Coulomb evaluation architecture.

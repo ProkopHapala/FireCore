@@ -32,7 +32,7 @@ def main():
     print(f'=== F.5 UFF+PN GPU smoke: H2O SR3 nSys={NSYS} nsteps={NSTEPS}')
     mmff.setVerbosity(verbosity=0, idebug=0)
     mmff.setPNLayout(True)
-    mmff.setPNConfig(sr_model=SR_MODEL, SRcut=SRCUT, sEpairs=SEPAIRS, Rdamp=RDAMP, alphaMorse=ALPHA)
+    mmff.loadEpairTypes(os.path.join(HERE, 'Paolos_Data/EpairTypes.dat'))  # #54 fitted bundle for SR3
     mmff.setPnGpuMode(2)  # split
     mmff.setExclusion2(1)
     mmff.init(

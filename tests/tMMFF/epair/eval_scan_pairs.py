@@ -111,6 +111,8 @@ def evaluate_pair(scanfile, slice_tag='z 00', verbose=True, md=None):
 
     buf = np.empty((nvecs, 4), dtype=np.float32)
     rows = []
+    # #49: static topology/excl/srParams once; per-frame only apos (+force scratch)
+    md.pack_system(0, mm, bParams=True)
     for fr in frames:
         # rigid donor translation measured on the first donor atom (input order index n0)
         delta = fr['pos'][n0] - xb['pos'][n0]
@@ -118,7 +120,7 @@ def evaluate_pair(scanfile, slice_tag='z 00', verbose=True, md=None):
         for ib in donor_builder:   apos[ib, :3] += delta.astype(np.float32)
         for idum in donor_dums:    apos[idum0 + idum, :3] += delta.astype(np.float32)
         mm.apos[:] = apos
-        md.pack_system(0, mm)
+        md.pack_system(0, mm, bParams=False)
         md.run_cleanForceMMFFf4()
         md.run_nonbondPN()
         cl.enqueue_copy(md.queue, buf, md.buffer_dict['aforce']); md.queue.finish()

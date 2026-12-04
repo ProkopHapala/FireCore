@@ -837,6 +837,12 @@ class MolecularDynamics(OpenCLBase):
             'iSRcut2': float(np.float32(1.0 / (SRcut * SRcut))),
             'sha_fused': hashlib.sha256(src_fused).hexdigest(),
         }
+        # #49/#50: cache Kernel objects — prg.name() re-retrieves each call (~95% of pyOpenCL wall)
+        self._kern_PN_fused = cl.Kernel(self.prg_pn, 'getNonBondPN_ex2') if mode == 'fused' else None
+        self._kern_PN_real  = cl.Kernel(self.prg_pn, 'getNonBondReal_ex2') if mode == 'split' else None
+        self._kern_PN_epair = cl.Kernel(self.prg_epair, 'addEpairPN_ex2') if (mode == 'split' and self.prg_epair is not None) else None
+        if self.prg is not None:
+            self._kern_cleanForce = cl.Kernel(self.prg, 'cleanForceMMFFf4')
         print(f"init_PN(): composed program built mode={mode} sha_fused={self.pn_config['sha_fused'][:16]} iSRcut2={self.pn_config['iSRcut2']:.6f}")
 
     def _pn_args_common(self):
@@ -868,7 +874,8 @@ class MolecularDynamics(OpenCLBase):
             np.float32(cfg['iSRcut2']),                                  # 11 iSRcut2
             np.float32(cfg['sEpairs']),                                  # 12 sEpairs
         ]
-        self.prg_pn.getNonBondPN_ex2(self.queue, self.sz_na, self.sz_loc, *args)
+        kern = getattr(self, '_kern_PN_fused', None) or cl.Kernel(self.prg_pn, 'getNonBondPN_ex2')
+        kern(self.queue, self.sz_na, self.sz_loc, *args)
         self.queue.finish()
 
     def run_getNonBondPN_split(self):
@@ -882,7 +889,8 @@ class MolecularDynamics(OpenCLBase):
         if self.buffer_dict.get('excl') is None or self.buffer_dict.get('srParams') is None:
             raise RuntimeError("run_getNonBondPN_split(): excl/srParams buffers missing — enable_nonbond=True required")
         base = self._pn_args_common()
-        self.prg_pn.getNonBondReal_ex2(self.queue, self.sz_na, self.sz_loc, *base)     # real-only pass (overwrite)
+        kern_r = getattr(self, '_kern_PN_real', None) or cl.Kernel(self.prg_pn, 'getNonBondReal_ex2')
+        kern_r(self.queue, self.sz_na, self.sz_loc, *base)     # real-only pass (overwrite)
         self.queue.finish()
         Rpad = ((cfg['idum0'] + self.nloc - 1) // self.nloc) * self.nloc
         Dpad = ((cfg['ndum']  + self.nloc - 1) // self.nloc) * self.nloc
@@ -891,7 +899,8 @@ class MolecularDynamics(OpenCLBase):
             np.float32(cfg['iSRcut2']),                                  # 11 iSRcut2
             np.float32(cfg['sEpairs']),                                  # 12 sEpairs
         ]
-        self.prg_epair.addEpairPN_ex2(self.queue, (Rpad + Dpad, self.nSystems), self.sz_loc, *args)   # additive SR gather (+=)
+        kern_e = getattr(self, '_kern_PN_epair', None) or cl.Kernel(self.prg_epair, 'addEpairPN_ex2')
+        kern_e(self.queue, (Rpad + Dpad, self.nSystems), self.sz_loc, *args)   # additive SR gather (+=)
         self.queue.finish()
 
     def run_nonbondPN(self):
@@ -908,8 +917,11 @@ class MolecularDynamics(OpenCLBase):
         if self.nloc != 32: raise RuntimeError(f"PN kernels require nloc=32 (fixed width-32 local tiles in relax_nonbond_pn.cl/relax_epair.cl); got nloc={self.nloc}")
         if self.kernel_args_getMMFFf4PN is None or self.kernel_args_finishForcesPN is None:
             raise RuntimeError("PN bonded or finalization kernel is unbound — call setup_kernels() first")
-        if any(self.nPBC) or self.ntors or getattr(self, 'has_gridff', False):
-            raise ValueError("PN bonded evaluation and relaxation currently require isolated, non-torsional systems without GridFF")
+        # PBC is supported: getMMFFf4PN uses neighCell+pbc_shifts (same as getMMFFf4); PN nonbond
+        # enumerates images. Do NOT reject nPBC here — that was an incorrect host-only gate.
+        # Still unsupported with this bonded PN path: torsions (ntors) and GridFF/surface.
+        if self.ntors or getattr(self, 'has_gridff', False):
+            raise ValueError("PN bonded evaluation and relaxation (run_step_PN) do not support torsions or GridFF/surface; nPBC is allowed")
 
     def _run_PN(self, move):
         self._pn_preflight_step()
@@ -1045,7 +1057,10 @@ class MolecularDynamics(OpenCLBase):
         # Therefore it must be launched with global size covering nvec, not natoms.
         # Also must NOT pad to nloc when nvec < nloc, otherwise iG spans beyond nvec and writes OOB across systems.
         sz = (int(self.nvecs), int(self.nSystems))
-        self.prg.cleanForceMMFFf4(self.queue, sz, None, *self.kernel_args_cleanForceMMFFf4)
+        kern = getattr(self, '_kern_cleanForce', None)
+        if kern is None:
+            kern = cl.Kernel(self.prg, 'cleanForceMMFFf4'); self._kern_cleanForce = kern
+        kern(self.queue, sz, None, *self.kernel_args_cleanForceMMFFf4)
         # cleanForceMMFFf4 kernel only zeros sigma portion of fneigh (nnode*4 entries).
         # The pi portion (nnode*4 to nnode*8-1) may contain stale data.
         # Zero the full fneigh buffer to prevent accumulation → NaN.
@@ -1917,16 +1932,23 @@ class MolecularDynamics(OpenCLBase):
             hosts = np.asarray(mmff.epairHost)
             if np.any(hosts < 0) or np.any(hosts >= idum0): raise ValueError(f"pack_system preflight: epairHost out of real-atom range [0,{idum0}): min {hosts.min()} max {hosts.max()}")
 
-    def pack_system(self, iSys, mmff):
-        """Packs data from an MMFF instance into GPU buffers for a specific system index."""
-        #print("pack_system() iSys=%d" % iSys)
-        # Homogeneous rectangle contract: all replicas share natoms/nvecs/nnode. Packing a heterogeneous
-        # replica would silently corrupt per-system buffer offsets -> fail loud instead.
-        if getattr(self, 'pn_config', None) is not None:
+    def pack_system(self, iSys, mmff, bParams=True):
+        """Pack MMFF → GPU for system iSys.
+
+        bParams=True (default): full upload — topology, excl, srParams, REQs, apars, lvec, apos.
+        bParams=False (#49): positions (+force scratch) only. Static buffers must already be resident
+        from a prior pack_system(..., bParams=True). Use for rigid scans / repeated frames.
+        """
+        # Homogeneous rectangle contract: all replicas share natoms/nvecs/nnode.
+        if bParams and getattr(self, 'pn_config', None) is not None:
             self._pn_pack_preflight(iSys, mmff)
         if hasattr(self, 'natoms') and self.natoms is not None:
             if int(mmff.natoms) != int(self.natoms) or int(mmff.nvecs) != int(self.nvecs) or int(mmff.nnode) != int(self.nnode):
                 raise ValueError(f"pack_system() heterogeneous replica rejected: system nvecs/natoms/nnode=({mmff.nvecs},{mmff.natoms},{mmff.nnode}) does not match homogeneous rectangle ({self.nvecs},{self.natoms},{self.nnode}); heterogeneous multi-replica is unsupported by design")
+        if (not bParams) and getattr(self, 'pn_config', None) is not None:
+            # Light check: apos finite (full preflight already ran on static pack)
+            if mmff.apos.shape != (mmff.nvecs, 4) or not np.isfinite(mmff.apos[:, :3]).all():
+                raise ValueError("pack_system(bParams=False): invalid apos")
         nvecs       = mmff.nvecs
         natoms      = mmff.natoms
         nnode       = mmff.nnode
@@ -1937,10 +1959,21 @@ class MolecularDynamics(OpenCLBase):
         if self.bPrintPackSystem:
             self._print_pack_system_params(iSys, mmff)
 
-        # Back-neighbor indices per vector (atoms + pi) for recoil force accumulation; default to -1 if not provided.
-        # IMPORTANT: updateAtomsMMFFf4 uses these as direct indices into the global `fneigh` buffer.
-        # `fneigh` is laid out per-system with stride (nnode*4*2) float4 entries.
-        # Therefore bkNeighs MUST be offset per-system, otherwise replicas read recoil from other systems.
+        offset_atoms  = iSys * nvecs  * float4_size
+        offset_REQs   = iSys * natoms * float4_size
+        offset_neighs = iSys * natoms * int4_size
+        offset_apars  = iSys * nnode  * float4_size
+        offset_lvec   = iSys * mat3_size
+        offset_bk     = iSys * nvecs * int4_size
+
+        # Dynamic: always refresh positions (+ force scratch)
+        self.toGPU('apos',      self._flat32(mmff.apos),    byte_offset=offset_atoms)
+        self.toGPU('aforce',    self._flat32(mmff.fapos),   byte_offset=offset_atoms)
+        self.toGPU('aforce_old', self._flat32(mmff.fapos),  byte_offset=offset_atoms)
+        if not bParams:
+            return
+
+        # Static topology / params (upload once per setup or param change)
         bk = np.full((nvecs, 4), -1, dtype=np.int32)
         if hasattr(mmff, 'back_neighs') and (mmff.back_neighs is not None):
             ncopy = min(mmff.back_neighs.shape[0], nvecs)
@@ -1950,16 +1983,6 @@ class MolecularDynamics(OpenCLBase):
                 fneigh_off = int(iSys) * fneigh_stride
                 mask = bk[:ncopy, :] >= 0
                 bk[:ncopy, :][mask] += np.int32(fneigh_off)
-        offset_bk     = iSys * nvecs * int4_size
-        offset_atoms  = iSys * nvecs  * float4_size
-        offset_REQs   = iSys * natoms * float4_size
-        offset_neighs = iSys * natoms * int4_size
-        offset_apars  = iSys * nnode  * float4_size
-        offset_lvec   = iSys * mat3_size
-        
-        self.toGPU('apos',      self._flat32(mmff.apos),    byte_offset=offset_atoms)
-        self.toGPU('aforce',    self._flat32(mmff.fapos),   byte_offset=offset_atoms)
-        self.toGPU('aforce_old', self._flat32(mmff.fapos),  byte_offset=offset_atoms)
         self.toGPU('REQs',      self._flat32(mmff.REQs),    byte_offset=offset_REQs)
         self.toGPU('neighs',    self._int32 (mmff.neighs),    byte_offset=offset_neighs)
         self.toGPU('neighCell', self._int32 (mmff.neighCell), byte_offset=offset_neighs)
@@ -1996,14 +2019,12 @@ class MolecularDynamics(OpenCLBase):
         self.toGPU('bKs',       self._flat32(mmff.bKs),     byte_offset=offset_apars)
         self.toGPU('Ksp',       self._flat32(mmff.Ksp),     byte_offset=offset_apars)
         self.toGPU('Kpp',       self._flat32(mmff.Kpp),     byte_offset=offset_apars)
-        
+
         # Upload lattice vectors if present
         if hasattr(mmff, 'lvec') and mmff.lvec is not None:
             lvec_padded = np.zeros((3,4), dtype=np.float32)
             lvec_padded[:,:3] = mmff.lvec
             self.toGPU('lvecs', lvec_padded.flatten(), byte_offset=offset_lvec)
-            
-            # Inverse lattice vectors
             try:
                 inv_lvec = np.linalg.inv(mmff.lvec)
                 inv_lvec_padded = np.zeros((3,4), dtype=np.float32)
@@ -2011,22 +2032,14 @@ class MolecularDynamics(OpenCLBase):
                 self.toGPU('ilvecs', inv_lvec_padded.flatten(), byte_offset=offset_lvec)
             except np.linalg.LinAlgError:
                 pass
-            
-            # PBC Shifts
             if hasattr(mmff, 'nPBC') and mmff.nPBC is not None:
                 shifts = self.update_pbc_shifts(mmff.lvec, mmff.nPBC)
-                # Ensure we don't overflow allocated pbc_shifts buffer
-                # The allocation size is nSystems * npbc * 4 * float_size
-                # self.npbc should match len(shifts)
                 offset_shifts = iSys * self.npbc * float4_size
-                # Check size
                 if shifts.size <= self.npbc * 4:
                     self.toGPU('pbc_shifts', shifts.flatten(), byte_offset=offset_shifts)
                 else:
                     print(f"Warning: Calculated PBC shifts size {shifts.size} exceeds buffer size {self.npbc*4}")
 
-        #print("pack_system() iSys=%d" % iSys, "offset_atoms=%d" % offset_atoms, "offset_REQs=%d" % offset_REQs, "offset_neighs=%d" % offset_neighs, "offset_apars=%d" % offset_apars)
-        #print("pack_system() iSys=%d" % iSys, "atoms.nbytes=%d" % mmff.apos.nbytes, "REQs.nbytes=%d" % mmff.REQs.nbytes, "neighs.nbytes=%d" % mmff.neighs.nbytes, "apars.nbytes=%d" % mmff.apars.nbytes)
         if self.pn_config is None:
             md_params = [mmff.dt, mmff.damp, mmff.damp]  # legacy mover ABI
         else:

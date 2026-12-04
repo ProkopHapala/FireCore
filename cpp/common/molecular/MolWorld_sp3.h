@@ -1398,6 +1398,11 @@ void printPBCshifts(){
  */
     void makeMMFFs(){
         print("MolWorld_sp3::makeMMFFs()\n" );
+        // Production SR3+PN must use fitted EpairTypes.dat — synthetic nonzero rows would falsely pass smoke tests (#54).
+        if(bPNLayout && ffl.sr_model==3 && !builder.bFittedEpairLoaded){
+            printf("ERROR MolWorld_sp3::makeMMFFs(): bPNLayout+sr_model=3 requires loadEpairTypes(EpairTypes.dat) before init (synthetic SR blocked for production) => Exit()\n");
+            exit(EXIT_FAILURE);
+        }
         // check if all bonds are in atom neighbors
         if( builder.checkBondsInNeighs(true) ) { 
             printf("ERROR some bonds are not in atom neighbors => exit"); 
@@ -1484,6 +1489,8 @@ void printPBCshifts(){
                     if(!ffu.checkPBCNeighCells("makeMMFFs")) exit(0);
                     printf("makeMMFFs(): UFF PBC sanity check PASSED (npbc=%i shiftNorm2=%g)\n", npbc, shiftNorm2);
                 }
+                // #45: rebuild PN excl with image-aware 1-2/composed 1-3 keys now that neighCell is filled
+                if(bPNLayout){ builder.makeSecondNeighsPN_UFF( ffu, nPBC ); }
             }else{
                 ff.bPBCbyLvec = true;
                 ff .setLvec( builder.lvec);
@@ -1515,6 +1522,11 @@ void printPBCshifts(){
 
         if ( bUFF ){
             initNBmol( &ffu );
+            // #54: H_real dual role — after REQs are bound, sync REQ.w from srParams.z (dummies stay 0)
+            if(bPNLayout && ffu.REQs && ffu.srParams){
+                for(int ia=0; ia<ffu.natoms; ia++){ ffu.REQs[ia].w = (ia>=ffu.idum0) ? 0.0 : ffu.srParams[ia].z; }
+                printf("makeFFs: UFF+PN synced REQ.w from srParams.z for %i real atoms\n", ffu.idum0);
+            }
             setNonBond( bNonBonded );
             ffu.go = &go;
             nbmol.evalPLQs(gridFF.alphaMorse);
@@ -1572,6 +1584,11 @@ void printPBCshifts(){
             }                         
         }else{
             initNBmol( &ffl );
+            // #54: H_real dual role — after REQs are bound, sync REQ.w from srParams.z (dummies stay 0)
+            if(bPNLayout && ffl.REQs && ffl.srParams){
+                for(int ia=0; ia<ffl.natoms; ia++){ ffl.REQs[ia].w = (ia>=ffl.idum0) ? 0.0 : ffl.srParams[ia].z; }
+                printf("makeFFs: PN synced REQ.w from srParams.z for %i real atoms\n", ffl.idum0);
+            }
             if(builder.atom2group.size() > 0){ ffl.initBBsFromGroups(builder.atom2group.size(), builder.atom2group.data()); }
             //ffl.printAtomParams();
             setNonBond( bNonBonded );
@@ -1857,15 +1874,33 @@ virtual void clear( bool bParams=true, bool bSurf=false ){
         printf("MolWorld_sp3::setPNConfig(sr_model=%i,SRcut=%.17g,sEpairs=%.17g,Rdamp=%.17g,alphaMorse=%.17g)\n", ffl.sr_model, ffl.SRcut, ffl.sEpairs, ffl.Rdamp, ffl.alphaMorse );
     }
 
+    /// Load fitted EpairTypes.dat into builder and apply global @config via setPNConfig + Lepair.
+    /// Must be called BEFORE makeMMFFs when sr_model=3 + bPNLayout (production path). Clears prior fitted state.
+    void loadEpairTypes( const char* fname ){
+        if(!fname || !fname[0]){ printf("ERROR MolWorld_sp3::loadEpairTypes(): empty path => Exit()\n"); exit(EXIT_FAILURE); }
+        builder.loadEpairTypesDat(fname);
+        setPNConfig( builder.epair_sr_model, builder.epair_SRcut, builder.epair_sEpairs, builder.epair_Rdamp, builder.epair_kMorse );
+        printf("MolWorld_sp3::loadEpairTypes(%s): applied bundle config; Lepair=%g\n", fname, builder.Lepair);
+    }
+
+    /// Explicit synthetic SR fixtures for campaign/oracle tests (clears any fitted bundle).
+    void useSyntheticSRFixtures(){
+        builder.clearFittedEpairBundle();
+        builder.srTypeTable.clear();
+        builder.initSyntheticSRTypeTable();
+        printf("MolWorld_sp3::useSyntheticSRFixtures(): synthetic srTypeTable ready (%zu entries)\n", builder.srTypeTable.size());
+    }
+
     /// Validate world-level mode restrictions for active PN evaluation. Legacy sr_model=0 returns immediately.
     /// UFF+PN is allowed when bPNLayout (bonded UFF + OCL_UFF PN nonbond kernels).
+    /// PBC is allowed (image-aware excl + neighCell + pbc_shifts); surface/GridFF still unsupported.
     void validatePNActiveForEval(){
         const int sr = bUFF ? ffu.sr_model : ffl.sr_model;
         if(sr==0) return;
         if(!bUFF && !bMMFF){ printf("ERROR MolWorld_sp3::validatePNActiveForEval(): PN requires bMMFF or bUFF => Exit()\n"); exit(EXIT_FAILURE); }
         if(!bPNLayout){ printf("ERROR MolWorld_sp3::validatePNActiveForEval(): PN nonbonded evaluation requires bPNLayout=1 => Exit()\n"); exit(EXIT_FAILURE); }
-        if(bPBC){ printf("ERROR MolWorld_sp3::validatePNActiveForEval(): periodic PN evaluation is unsupported in v1 (D8 isolated molecules) => Exit()\n"); exit(EXIT_FAILURE); }
-        if(bSurfAtoms){ printf("ERROR MolWorld_sp3::validatePNActiveForEval(): surface/GridFF PN evaluation is unsupported in v1 => Exit()\n"); exit(EXIT_FAILURE); }
+        // if(bPBC){ printf("ERROR MolWorld_sp3::validatePNActiveForEval(): periodic PN evaluation is unsupported in v1 (D8 isolated molecules) => Exit()\n"); exit(EXIT_FAILURE); }  // lifted 2026-12-04: was stale v1 D8 gate; PBC production (#45–#47) + PNNonBond image loop
+        if(bSurfAtoms){ printf("ERROR MolWorld_sp3::validatePNActiveForEval(): surface/GridFF PN evaluation is unsupported => Exit()\n"); exit(EXIT_FAILURE); }
         if(!bNonBondNeighs){ printf("ERROR MolWorld_sp3::validatePNActiveForEval(): PN requires direct neighbor-driven evaluation bNonBondNeighs=1 => Exit()\n"); exit(EXIT_FAILURE); }
         if(!bExclusion2){ printf("ERROR MolWorld_sp3::validatePNActiveForEval(): PN requires direct 1-2/1-3 exclusions bExclusion2=1 => Exit()\n"); exit(EXIT_FAILURE); }
         if(bUFF){
@@ -1910,8 +1945,11 @@ virtual void clear( bool bParams=true, bool bSurf=false ){
             if(bNonBondNeighs){
                 if(bPBC){ E += nb.evalLJQs_ng4_PBC_omp(); }
                 else{
-                    if(bExclusion2){ for(int ia=0; ia<nb.natoms; ia++){ E += (ffl.sr_model!=0) ? ffl.evalPNNonBond_ex2_atom(ia) : nb.evalLJQs_ex2_atom(ia); } }
-                    else           { E += nb.evalLJQs_ng4_omp   (); }
+                    // #55: gate+eval on the active backend (ffu when bUFF) — never ffl buffers under UFF
+                    if(bExclusion2){
+                        if(bUFF){ for(int ia=0; ia<ffu.natoms; ia++){ E += (ffu.sr_model!=0) ? ffu.evalPNNonBond_ex2_atom(ia) : nb.evalLJQs_ex2_atom(ia); } }
+                        else    { for(int ia=0; ia<ffl.natoms; ia++){ E += (ffl.sr_model!=0) ? ffl.evalPNNonBond_ex2_atom(ia) : nb.evalLJQs_ex2_atom(ia); } }
+                    }else{ E += nb.evalLJQs_ng4_omp(); }
                 }
             }else{
                 if(bPBC){ E += nb.evalLJQs_PBC_simd(); }

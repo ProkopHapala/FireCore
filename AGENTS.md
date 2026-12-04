@@ -73,6 +73,7 @@ This repo uses a **hierarchical DOX** system: `AGENTS.md` files act as local con
 ## Topical Audit Quick Reference
 
 - **Force Fields** — `forcefields_overview.md` | `intramolecular_forcefields.md` | `nonbonding_forcefields.md` | `hbond_epair_correction.md` | `surface_interactions.md` | `RigidSurfPotential_GridFF.md` | `forcefields_web_implementation.md`
+- **H-bond PN user guide / scale** — `doc/Topics/HbondEpair/` | `doc/Tasks/HbondEpair/done/scale_campaign_2026-12-04.md` | harness `tests/tMMFF/epair/README.md`
 - **eFF relaxation / FIRE optimizer** — `eFF_optimizer_speedup.md` — stiffness/mass-preconditioning study, convergence stalls, fixed bugs
 - **Molecular Topology** — `molecular_topology.md` | `molecular_topology_types.md` | `molecular_topology_editors.md`
 - **Nanocrystals / FTIR** — `SiNCs.md` | `XRD.md` | `Nanocrystal_Vibrations.md` | `Hessian_fitting.md` | `doc/Topics/FTIR_Nanocrystals/`

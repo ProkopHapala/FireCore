@@ -110,12 +110,45 @@ def run_matrix(pairs, slice_tag='z 00'):
     return 0
 
 
+def _load_frozen_manifest():
+    """Frozen expected key→status from matrix_manifest_frozen.csv (+ permitted skips)."""
+    import csv
+    here = os.path.dirname(os.path.abspath(__file__))
+    path = os.path.join(here, 'matrix_manifest_frozen.csv')
+    skips_path = os.path.join(here, 'matrix_permitted_skips.txt')
+    if not os.path.isfile(path):
+        raise FileNotFoundError(f'frozen matrix manifest missing: {path}')
+    frozen = {}
+    with open(path) as f:
+        for r in csv.DictReader(f):
+            frozen[r['key']] = r['expected_status']
+    permitted = set()
+    if os.path.isfile(skips_path):
+        with open(skips_path) as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith('#'): continue
+                permitted.add(line.split('\t')[0].split()[0])
+    return frozen, permitted
+
+
 def run_full_matrix(acc_first_only=False):
     """Full 198-pair/site manifest. Unavailable (HF) recorded explicitly; only hard failures count as FAIL."""
     entries = discover_full_manifest(acc_first_only=acc_first_only)
+    frozen, permitted = _load_frozen_manifest()
+    if not acc_first_only and len(entries) != len(frozen):
+        raise RuntimeError(f'manifest size drift: live={len(entries)} frozen={len(frozen)}')
+    for e in entries:
+        exp = frozen.get(e['key'])
+        if exp is None and not acc_first_only:
+            raise RuntimeError(f'live key not in frozen manifest: {e["key"]}')
+        if exp is not None and e['status'] != exp:
+            raise RuntimeError(f'status drift {e["key"]}: live={e["status"]} frozen={exp}')
+        if e['status'] != 'ok' and e['key'] not in permitted:
+            raise RuntimeError(f'unpermitted skip {e["key"]} status={e["status"]}')
     n_ok = sum(1 for e in entries if e['status'] == 'ok')
     n_skip = sum(1 for e in entries if e['status'] != 'ok')
-    print(f"FULL MATRIX: {len(entries)} pair/site keys, {n_ok} mappable, {n_skip} unavailable/skipped", flush=True)
+    print(f"FULL MATRIX: {len(entries)} pair/site keys, {n_ok} mappable, {n_skip} unavailable/skipped (frozen OK)", flush=True)
     lines = ['key,order,sp0,site0,sp1,site1,orient,Emin_mod_eV,x0_mod_A,Emin_ref_eV,x0_ref_A,rms_meV,max_meV,status']
     nfail = 0
     t0 = time.time()

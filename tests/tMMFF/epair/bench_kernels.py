@@ -311,6 +311,260 @@ def main_all():
     return 0
 
 
+def scenario_scale_smoke(nwarm=5, nsteps=20):
+    """#48 smoke: cold build / setup / steady wall + device event times by pass.
+    Small default (water-dimer fixture × {1,8} replicas × fused/split × nPBC=0|(1,0,0)).
+    Writes CSV under out_bench/. Large sweeps: use scale_matrix."""
+    sys.path.insert(0, os.path.abspath(os.path.join(this_dir, "../../..")))
+    import pyopencl as cl
+    from test_pbc_oracle import load_fixture, make_pbc_carrier
+    from pyBall.OCL.MolecularDynamics import MolecularDynamics
+
+    bench_dir = os.path.join(this_dir, "out_bench")
+    os.makedirs(bench_dir, exist_ok=True)
+    fx_path = os.path.join(this_dir, "out_a6", "fixture_F1_water_dimer.dat")
+    if not os.path.isfile(fx_path):
+        print(f'FAIL: missing fixture {fx_path}'); return 1
+    fx = load_fixture(fx_path)
+    L = 12.0
+    lvec0 = np.eye(3) * L
+    pos = fx.pos - fx.pos.min(axis=0) + 4.0
+    rows = []
+    print(f'#48 scale_smoke device={device_info()}')
+    print(f'date={datetime.datetime.now().isoformat()}')
+    for nPBC in [(0, 0, 0), (1, 0, 0)]:
+        for mode in ('fused', 'split'):
+            for nSys in (1, 8):
+                excl = fx.excl
+                if any(nPBC):
+                    from test_pbc_oracle import image_key
+                    key0 = image_key((0, 0, 0), nPBC)
+                    excl = fx.excl.copy()
+                    for i in range(excl.shape[0]):
+                        for k in range(excl.shape[1]):
+                            v = int(excl[i, k])
+                            if v >= 0 and (v >> 24) == 0:
+                                excl[i, k] = (key0 << 24) | v
+                mm = make_pbc_carrier(fx, pos, lvec0, nPBC, excl)
+                t_cold0 = time.perf_counter()
+                md = MolecularDynamics(nloc=32, enable_nonbond=True)
+                md.realloc(mm, nSystems=nSys)
+                md.setup_kernels()
+                md.queue = cl.CommandQueue(md.ctx, properties=cl.command_queue_properties.PROFILING_ENABLE)
+                t_cold1 = time.perf_counter()
+                md.init_PN(sr_model=4, SRcut=fx.SRcut, sEpairs=fx.sEpairs, mode=mode,
+                           idum0=fx.idum0, ndum=mm.ndum, Rdamp=fx.Rdamp, alphaMorse=fx.alpha)
+                t_setup0 = time.perf_counter()
+                for iS in range(nSys):
+                    md.pack_system(iS, mm)
+                t_setup1 = time.perf_counter()
+                wall = []; ev_ms = []
+                for i in range(nwarm + nsteps):
+                    t0 = time.perf_counter()
+                    md.prg.cleanForceMMFFf4(md.queue, (int(md.nvecs), int(nSys)), None, *md.kernel_args_cleanForceMMFFf4)
+                    cfg = md.pn_config
+                    base = md._pn_args_common()
+                    if mode == 'split':
+                        ev_r = md.prg_pn.getNonBondReal_ex2(md.queue, md.sz_na, md.sz_loc, *base)
+                        Rpad = ((cfg['idum0'] + md.nloc - 1) // md.nloc) * md.nloc
+                        Dpad = ((cfg['ndum'] + md.nloc - 1) // md.nloc) * md.nloc
+                        args = base + [md.buffer_dict['srParams'], np.float32(cfg['iSRcut2']), np.float32(cfg['sEpairs'])]
+                        ev_s = md.prg_epair.addEpairPN_ex2(md.queue, (Rpad + Dpad, nSys), md.sz_loc, *args)
+                        md.queue.finish()
+                        ev_nb_ms = (ev_r.profile.end - ev_r.profile.start + ev_s.profile.end - ev_s.profile.start) * 1e-6
+                    else:
+                        args = base + [md.buffer_dict['srParams'], np.float32(cfg['iSRcut2']), np.float32(cfg['sEpairs'])]
+                        ev_nb = md.prg_pn.getNonBondPN_ex2(md.queue, md.sz_na, md.sz_loc, *args)
+                        md.queue.finish()
+                        ev_nb_ms = (ev_nb.profile.end - ev_nb.profile.start) * 1e-6
+                    wall_ms = (time.perf_counter() - t0) * 1e3
+                    if i >= nwarm:
+                        wall.append(wall_ms); ev_ms.append(ev_nb_ms)
+                med_wall = float(np.median(wall)); med_ev = float(np.median(ev_ms))
+                row = dict(mode=mode, nPBC=str(nPBC), nSys=nSys, natoms=fx.n,
+                           cold_s=t_cold1-t_cold0, setup_s=t_setup1-t_setup0,
+                           wall_med_ms=med_wall, nb_event_med_ms=med_ev)
+                rows.append(row)
+                print(f"  {mode:6s} nPBC={nPBC} nSys={nSys:2d} cold={row['cold_s']:.3f}s setup={row['setup_s']:.3f}s "
+                      f"wall_med={med_wall:.4f}ms nb_evt={med_ev:.4f}ms")
+    csv = os.path.join(bench_dir, "scale_smoke.csv")
+    with open(csv, 'w') as f:
+        f.write('mode,nPBC,nSys,natoms,cold_s,setup_s,wall_med_ms,nb_event_med_ms\n')
+        for r in rows:
+            f.write(f"{r['mode']},\"{r['nPBC']}\",{r['nSys']},{r['natoms']},{r['cold_s']:.4f},{r['setup_s']:.4f},{r['wall_med_ms']:.5f},{r['nb_event_med_ms']:.5f}\n")
+    print(f'wrote {csv} ({len(rows)} rows)')
+    print('SCALE_SMOKE PASS')
+    return 0
+
+
+def _nSys_ladder(natoms, target_dof=20000, max_nSys=2048):
+    """Choose nSys so nSys*natoms fills GPU: target_dof ~ 2×10k threads, keep powers of 2."""
+    need = max(1, int(np.ceil(target_dof / max(natoms, 1))))
+    # round up to power of 2
+    n = 1
+    while n < need: n *= 2
+    return min(n, max_nSys)
+
+
+def scenario_scale_matrix(nwarm=5, nsteps=15, nloc=32, target_dof=20000):
+    """#48 large parallel bench: typed scale systems × many replicas.
+    Requirement: nSys*natoms >> GPU threads (~10k); PN kernels require nloc=32.
+    Times full clean+nonbond(+optional bonded) with device events. Plots + SUMMARY."""
+    sys.path.insert(0, os.path.abspath(os.path.join(this_dir, "../../..")))
+    sys.path.insert(0, this_dir)
+    import pyopencl as cl
+    from paolo_sr import load_paolo_atom_types
+    from epair_system import (prepare_scale_geometries, make_diacid_fragment, make_xylitol_paolo,
+                              make_basepair_CG, make_basepair_AT, build_from_fragment)
+    from pyBall.OCL.MolecularDynamics import MolecularDynamics
+
+    if nloc != 32:
+        raise RuntimeError(f'PN production kernels require nloc=32 (reqd_work_group_size); got {nloc}')
+    bench_dir = os.path.join(this_dir, "out_bench")
+    plot_dir = os.path.join(bench_dir, "plots")
+    os.makedirs(plot_dir, exist_ok=True)
+    prepare_scale_geometries()
+    root = os.path.abspath(os.path.join(this_dir, "../../.."))
+    at = load_paolo_atom_types(root)
+
+    systems = []
+    for n in (2, 4, 8, 16):
+        fr = make_diacid_fragment(n)
+        systems.append((f'diacid_n{n}', fr, (1, 0, 0)))
+    systems.append(('xylitol', make_xylitol_paolo(), (0, 0, 0)))
+    systems.append(('CG_pair', make_basepair_CG(), (0, 0, 0)))
+    systems.append(('AT_pair', make_basepair_AT(), (0, 0, 0)))
+
+    rows = []
+    print(f'#48 scale_matrix device={device_info()} nloc={nloc} target_dof={target_dof}')
+    print(f'date={datetime.datetime.now().isoformat()}')
+    for tag, fr, nPBC in systems:
+        mm, info = build_from_fragment(fr, at)
+        mm.nPBC = tuple(nPBC)
+        mm.npbc = int((2*nPBC[0]+1)*(2*nPBC[1]+1)*(2*nPBC[2]+1))
+        mm.lvec = np.asarray(fr['lvec'], dtype=np.float64)
+        zsi = nPBC[0] + (2*nPBC[0]+1)*(nPBC[1] + (2*nPBC[1]+1)*nPBC[2])
+        mm.neighCell = np.full_like(mm.neighCell, zsi)
+        natoms = int(info['natoms'])
+        nSys_fill = _nSys_ladder(natoms, target_dof=target_dof)
+        # baseline + fill (nSys*natoms >> 10k); mid point if fill large
+        nSys_list = [1, nSys_fill] if nSys_fill <= 64 else [1, max(16, nSys_fill // 4), nSys_fill]
+        bc = info['bconfig']
+        print(f'\n--- {tag}: natoms={natoms} ndum={info["ndum"]} nvecs={info["nvecs"]} nPBC={nPBC} nSys_list={nSys_list} dof@fill={nSys_fill*natoms}')
+        for mode in ('fused', 'split'):
+            for nSys in nSys_list:
+                dof = nSys * natoms
+                t_cold0 = time.perf_counter()
+                md = MolecularDynamics(nloc=nloc, enable_nonbond=True)
+                if md.nloc != 32:
+                    raise RuntimeError(f'nloc mismatch: {md.nloc}')
+                md.realloc(mm, nSystems=nSys)
+                md.setup_kernels()
+                md.queue = cl.CommandQueue(md.ctx, properties=cl.command_queue_properties.PROFILING_ENABLE)
+                t_cold1 = time.perf_counter()
+                md.init_PN(sr_model=int(bc['sr_model']), SRcut=bc['SRcut'], sEpairs=bc['sEpairs'], mode=mode,
+                           idum0=info['idum0'], ndum=info['ndum'], alphaMorse=bc['kMorse'], Rdamp=bc['Rdamp'])
+                t_setup0 = time.perf_counter()
+                for iS in range(nSys):
+                    md.pack_system(iS, mm)
+                t_setup1 = time.perf_counter()
+                # replica sanity once per system (fused, fill nSys): replica0 vs fresh nSys=1
+                wall = []; ev_nb = []; ev_step = []
+                for i in range(nwarm + nsteps):
+                    t0 = time.perf_counter()
+                    md.prg.cleanForceMMFFf4(md.queue, (int(md.nvecs), int(nSys)), None, *md.kernel_args_cleanForceMMFFf4)
+                    cfg = md.pn_config
+                    base = md._pn_args_common()
+                    if mode == 'split':
+                        e1 = md.prg_pn.getNonBondReal_ex2(md.queue, md.sz_na, md.sz_loc, *base)
+                        Rpad = ((cfg['idum0'] + md.nloc - 1) // md.nloc) * md.nloc
+                        Dpad = ((cfg['ndum'] + md.nloc - 1) // md.nloc) * md.nloc
+                        args = base + [md.buffer_dict['srParams'], np.float32(cfg['iSRcut2']), np.float32(cfg['sEpairs'])]
+                        e2 = md.prg_epair.addEpairPN_ex2(md.queue, (Rpad + Dpad, nSys), md.sz_loc, *args)
+                        md.queue.finish()
+                        nb_ms = (e1.profile.end - e1.profile.start + e2.profile.end - e2.profile.start) * 1e-6
+                    else:
+                        args = base + [md.buffer_dict['srParams'], np.float32(cfg['iSRcut2']), np.float32(cfg['sEpairs'])]
+                        e1 = md.prg_pn.getNonBondPN_ex2(md.queue, md.sz_na, md.sz_loc, *args)
+                        md.queue.finish()
+                        nb_ms = (e1.profile.end - e1.profile.start) * 1e-6
+                    # bonded PN (uses neighCell+pbc_shifts)
+                    # NOTE (review 2026-12-04): this timer is EVAL-ONLY — clear+nonbond+getMMFFf4PN.
+                    # It does NOT include finishForcesPN (recoil gather) or updateAtoms/move.
+                    # Do not quote as full production step wall; re-bench with run_step_PN for that.
+                    md.prg.getMMFFf4PN(md.queue, md.sz_node, md.sz_loc, *md.kernel_args_getMMFFf4PN)
+                    md.queue.finish()
+                    wall_ms = (time.perf_counter() - t0) * 1e3
+                    if i >= nwarm:
+                        wall.append(wall_ms); ev_nb.append(nb_ms)
+                # finite-force check on replica 0
+                buf = np.empty((int(mm.nvecs), 4), dtype=np.float32)
+                cl.enqueue_copy(md.queue, buf, md.buffer_dict['aforce']); md.queue.finish()
+                finite = bool(np.isfinite(buf).all())
+                Fmax = float(np.linalg.norm(buf[:, :3].astype(np.float64), axis=1)[:info['idum0']].max())
+                row = dict(tag=tag, mode=mode, nPBC=str(nPBC), nSys=nSys, natoms=natoms, ndum=info['ndum'],
+                           dof=dof, nloc=nloc, cold_s=t_cold1-t_cold0, setup_s=t_setup1-t_setup0,
+                           wall_med_ms=float(np.median(wall)), nb_event_med_ms=float(np.median(ev_nb)),
+                           finite=int(finite), Fmax0=Fmax)
+                rows.append(row)
+                print(f"  {mode:6s} nSys={nSys:4d} dof={dof:7d} wall={row['wall_med_ms']:.3f}ms nb={row['nb_event_med_ms']:.3f}ms "
+                      f"setup={row['setup_s']:.3f}s Fmax0={Fmax:.3f} finite={finite}")
+                if not finite:
+                    print('FAIL: non-finite forces'); return 1
+                # free OpenCL objects between large allocations
+                del md
+
+    csv = os.path.join(bench_dir, "scale_matrix.csv")
+    keys = ['tag','mode','nPBC','nSys','natoms','ndum','dof','nloc','cold_s','setup_s','wall_med_ms','nb_event_med_ms','finite','Fmax0']
+    with open(csv, 'w') as f:
+        f.write(','.join(keys) + '\n')
+        for r in rows:
+            f.write(','.join([
+                r['tag'], r['mode'], f"\"{r['nPBC']}\"", str(r['nSys']), str(r['natoms']), str(r['ndum']),
+                str(r['dof']), str(r['nloc']), f"{r['cold_s']:.4f}", f"{r['setup_s']:.4f}",
+                f"{r['wall_med_ms']:.5f}", f"{r['nb_event_med_ms']:.5f}", str(r['finite']), f"{r['Fmax0']:.5f}"
+            ]) + '\n')
+    print(f'wrote {csv} ({len(rows)} rows)')
+
+    # plots
+    import matplotlib
+    matplotlib.use('Agg')
+    import matplotlib.pyplot as plt
+    tags = sorted(set(r['tag'] for r in rows))
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4.2), dpi=140)
+    for ax, metric, ylab in zip(axes, ['wall_med_ms', 'nb_event_med_ms'], ['wall med [ms]', 'NB device event [ms]']):
+        for tag in tags:
+            for mode in ('fused', 'split'):
+                pts = sorted([r for r in rows if r['tag']==tag and r['mode']==mode], key=lambda r: r['dof'])
+                if not pts: continue
+                ax.plot([r['dof'] for r in pts], [r[metric] for r in pts], 'o-', ms=3.5, lw=1.0, label=f'{tag}/{mode}')
+        ax.set_xscale('log'); ax.set_xlabel('nSys × natoms (DOF)'); ax.set_ylabel(ylab)
+        ax.axvline(10000, color='k', ls=':', lw=0.8, label='10k DOF')
+        ax.grid(True, which='both', alpha=0.3)
+    axes[0].set_title(f'#48 scale_matrix nloc={nloc}')
+    axes[1].legend(fontsize=5.5, ncol=2, loc='best')
+    fig.tight_layout()
+    p1 = os.path.join(plot_dir, 'scale_matrix_wall_nb_vs_dof.png')
+    fig.savefig(p1, bbox_inches='tight'); plt.close(fig)
+
+    # SUMMARY
+    lines = ['# #48 scale_matrix SUMMARY\n',
+             f'device: {device_info()}  nloc={nloc}  target_dof={target_dof}\n',
+             f'date: {datetime.datetime.now().isoformat()}\n',
+             '\n| tag | mode | nPBC | nSys | natoms | DOF | wall [ms] | NB evt [ms] | Fmax0 |',
+             '|-----|------|------|------|--------|-----|-----------|-------------|-------|']
+    for r in rows:
+        lines.append(f"| {r['tag']} | {r['mode']} | `{r['nPBC']}` | {r['nSys']} | {r['natoms']} | {r['dof']} | "
+                     f"{r['wall_med_ms']:.3f} | {r['nb_event_med_ms']:.3f} | {r['Fmax0']:.2f} |")
+    lines.append('\nPlots: `out_bench/plots/scale_matrix_wall_nb_vs_dof.png`\n')
+    lines.append('Workgroup: PN kernels fixed `nloc=32` (OpenCL `reqd_work_group_size(32)`).\n')
+    open(os.path.join(bench_dir, 'SCALE_MATRIX_SUMMARY.md'), 'w').write('\n'.join(lines) + '\n')
+    print(f'wrote {p1}')
+    print(f'wrote {os.path.join(bench_dir, "SCALE_MATRIX_SUMMARY.md")}')
+    print('SCALE_MATRIX PASS')
+    return 0
+
+
 if __name__ == "__main__":
     args = sys.argv[1:]
     if not args or args[0] == "all":
@@ -321,4 +575,8 @@ if __name__ == "__main__":
         sys.exit(scenario_cpp_e2e(args[1], int(args[2]), args[3]))
     if args[0] == "py_kevents":
         sys.exit(scenario_py_kevents(args[1], int(args[2]), args[3]))
+    if args[0] == "scale_smoke":
+        sys.exit(scenario_scale_smoke())
+    if args[0] == "scale_matrix":
+        sys.exit(scenario_scale_matrix())
     print(f"unknown scenario {args[0]}"); sys.exit(2)

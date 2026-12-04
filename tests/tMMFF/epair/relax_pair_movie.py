@@ -124,27 +124,30 @@ def render_frames(traj, energies, mm, info, types, atom_types, outdir, tag, azim
         if it % 20 == 0: print(f"  rendered frame {it}/{len(traj)}", flush=True)
     return pngs
 
-def write_xyz_movie(traj, energies, mm, info, types, atom_types, path):
-    """Multiframe xyz trajectory — open in any molecular viewer. Real atoms by element;
-    lone pairs written as He, sigma holes as Li (small universal dummy species, never present
-    in these molecules); comment line carries step energy."""
+def write_xyz_movie(traj, energies, mm, info, types, atom_types, path, include_dummies=True):
+    """Multiframe xyz trajectory — open in any molecular viewer. Real atoms by bare element
+    (H/C/N/O). If include_dummies: lone pairs=He, sigma holes=Li. Set include_dummies=False
+    for Jmol-friendly real-atom-only movies."""
     idum0 = info['idum0']; ndum = info['ndum']
     a2o = np.asarray(mm.atom2orig, dtype=np.int32)
     elems = [atom_types[types[int(a2o[ib])]].element_name.strip('_') for ib in range(idum0)]
     delems = []
-    for idum in range(ndum):
-        ht = types[int(a2o[int(mm.epairHost[idum])])]
-        delems.append('Li' if ht.startswith('H') else 'He')
-    n = idum0 + ndum
+    if include_dummies:
+        for idum in range(ndum):
+            ht = types[int(a2o[int(mm.epairHost[idum])])]
+            delems.append('Li' if ht.startswith('H') else 'He')
+    n = idum0 + (ndum if include_dummies else 0)
     with open(path, 'w') as f:
         for it, pos in enumerate(traj):
-            f.write(f"{n}\nframe {it}  E={energies[it]:.6f} eV  (lone pairs = He, sigma holes = Li)\n")
+            note = 'real+epairs(He/Li)' if include_dummies else 'real atoms only (Jmol)'
+            f.write(f"{n}\nframe {it}  E={energies[it]:.6f} eV  ({note})\n")
             for ib in range(idum0):
                 p = pos[ib]
                 f.write(f"{elems[ib]:2s} {p[0]:15.8f} {p[1]:15.8f} {p[2]:15.8f}\n")
-            for idum in range(ndum):
-                p = pos[idum0 + idum]
-                f.write(f"{delems[idum]:2s} {p[0]:15.8f} {p[1]:15.8f} {p[2]:15.8f}\n")
+            if include_dummies:
+                for idum in range(ndum):
+                    p = pos[idum0 + idum]
+                    f.write(f"{delems[idum]:2s} {p[0]:15.8f} {p[1]:15.8f} {p[2]:15.8f}\n")
     print(f"xyz movie written: {path} ({len(traj)} frames, {n} atoms/frame)", flush=True)
 
 def make_gif(pngs, gifpath, duration=90):

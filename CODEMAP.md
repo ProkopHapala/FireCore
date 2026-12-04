@@ -20,7 +20,7 @@ FireCore is a multi-component computational chemistry and physics repository con
 ### `/cpp/common_resources/` — Shared runtime assets
 - **`mol/`**, **`xyz/`**, **`crystals/`** — Example molecules and crystals in .mol2, .xyz, .cif, .poscar.
 - **`.dat` parameter files** — Canonical force field parameters (`ElementTypes.dat`, `AtomTypes.dat`, `BondTypes.dat`, `AngleTypes.dat`, `DihedralTypes.dat`) loaded by C++, Python, and JS parsers.
-- **`cl/`** — Canonical OpenCL compute kernels (`relax_multi.cl`, `UFF.cl`, `GridFF.cl`, `Surface.cl`, `eFF.cl`, `FMM.cl`, `Rigid.cl`) compiled by both C++ and PyOpenCL harnesses. Includes the FitREQ_PN hydrogen-bond epair kernels (`relax_nonbond_pn.cl` real–real D5 Morse+Coulomb+H2, `EpairSR.cl` short-range epair radial laws) — validated production model, see [`doc/DevNotes/Hbond_epair_validation_report.md`](doc/DevNotes/Hbond_epair_validation_report.md) and examples in `tests/tMMFF/epair/`. Note: `pyBall/*/cl/` contain domain-specific kernels (DFTB/Grid, PME, hubbard, MQCA, Assembly) and are not duplicates.
+- **`cl/`** — Canonical OpenCL compute kernels (`relax_multi.cl`, `UFF.cl`, `GridFF.cl`, `Surface.cl`, `eFF.cl`, `FMM.cl`, `Rigid.cl`) compiled by both C++ and PyOpenCL harnesses. Includes the FitREQ_PN hydrogen-bond epair kernels (`relax_nonbond_pn.cl` real–real D5 Morse+Coulomb+H2, `EpairSR.cl` / `relax_epair.cl` short-range epair laws) — production SR3+H2; run guide [`doc/Topics/HbondEpair/UserGuide_PN_MMFF_UFF.md`](doc/Topics/HbondEpair/UserGuide_PN_MMFF_UFF.md); validation [`doc/DevNotes/Hbond_epair_validation_report.md`](doc/DevNotes/Hbond_epair_validation_report.md); harness `tests/tMMFF/epair/`. Note: `pyBall/*/cl/` contain domain-specific kernels (DFTB/Grid, PME, hubbard, MQCA, Assembly) and are not duplicates.
 - **`shaders/`** — GLSL shaders for WebGL rendering (atom, bond, label, MD predictor/corrector, ProjectiveDynamics).
 - **Precalculated grids** — Large `.npy` B-spline PLQd grids for substrate surfaces (`NaCl_1x1_L3/`, `NaCl_8x8_L3_ClHole/`, `CaF2_6L_Ni3_rect_nx2_nz1_L2_top/`).
 
@@ -108,6 +108,7 @@ Each test directory is a self-contained workspace with its own `run.sh` and `AGE
 ### Force Field Tests
 - **`tests/tUFF/`** — UFF force field CPU/GPU parity validation.
 - **`tests/tMMFF/`** — MMFFsp3 force field, GridFF surface potentials, molecule-surface interactions, rigid-body dynamics, AFM/STM simulation pipelines.
+- **`tests/tMMFF/epair/`** — FitREQ_PN H-bond correction harness (SR3+H2): scan acceptance, PBC, UFF/MMFF CPU/GPU smokes, #48 scale movies/benches, CG/AT break scan. README: [`tests/tMMFF/epair/README.md`](tests/tMMFF/epair/README.md). User guide: [`doc/Topics/HbondEpair/UserGuide_PN_MMFF_UFF.md`](doc/Topics/HbondEpair/UserGuide_PN_MMFF_UFF.md). Campaign: [`doc/Tasks/HbondEpair/done/scale_campaign_2026-12-04.md`](doc/Tasks/HbondEpair/done/scale_campaign_2026-12-04.md).
 - **`tests/tMMFFsp3/`** — MMFFsp3-specific unit tests.
 - **`tests/tMMFFmulti/`** — Multi-system GPU MMFF evaluation.
 - **`tests/tEFF/`** — eFF (electron force field) and RARFF reactive force field CPU/GPU parity.
@@ -154,6 +155,7 @@ Cross-language, cross-framework audits of scattered implementations. These are t
 - **`forcefields_overview.md`** — High-level taxonomy of all force fields.
 - **`intramolecular_forcefields.md`** — Bonded force fields (UFF, MMFFsp3, XPBD, ProjectiveDynamics).
 - **`nonbonding_forcefields.md`** — Non-bonded interactions (NBFF, FMM, Coulomb, LJ).
+- **`hbond_epair_correction.md`** — Directional H-bond epair/PN topic map (links user guide + scale campaign).
 - **`surface_interactions.md`** — Molecule-surface interactions (GridFF, FAF, Surface.cl).
 - **`RigidSurfPotential_GridFF.md`** — GridFF and rigid surface potential systems.
 - **`forcefields_web_implementation.md`** — WebGL/WebGPU force field kernels.
@@ -175,6 +177,7 @@ Cross-language, cross-framework audits of scattered implementations. These are t
 - **`FTIR_Nanocrystals/`** — Si/diamond nanocrystal vibrations, FTIR, phonons (`README.md` indexes guides). **XRD / PDF:** [`doc/topical_audit/XRD.md`](doc/topical_audit/XRD.md). **Lead PDOS template:** [`PySCF_L1_neighborhood_PDOS.md`](doc/Topics/FTIR_Nanocrystals/PySCF_L1_neighborhood_PDOS.md). **Hessian FFfit audit:** [`doc/topical_audit/Hessian_fitting.md`](doc/topical_audit/Hessian_fitting.md). **C L1 MMFF k-fit (CH vs CH₂, negative result):** [`MMFF_C_CH_vs_CH2_kfit.md`](doc/Topics/FTIR_Nanocrystals/MMFF_C_CH_vs_CH2_kfit.md). **NPZ contracts:** [`NPZ_Crystal_Schema.md`](doc/Topics/FTIR_Nanocrystals/NPZ_Crystal_Schema.md), [`Nanocrystal_NPZ_Pipeline.guide.md`](doc/Topics/FTIR_Nanocrystals/Nanocrystal_NPZ_Pipeline.guide.md). **NPZ viewers:** [`CPP_MolecularBrowser_NPZ.md`](doc/Topics/FTIR_Nanocrystals/CPP_MolecularBrowser_NPZ.md), [`Python_Vispy_MolBrowser_Plugins.md`](doc/Topics/FTIR_Nanocrystals/Python_Vispy_MolBrowser_Plugins.md).
 - **`FFfit/`** — Hessian fitting theory (`HessianFitting_Theory.md`). Inventory/checklist: [`doc/topical_audit/Hessian_fitting.md`](doc/topical_audit/Hessian_fitting.md).
 - **`ForceFields/`** — Force field derivations and theory.
+- **`HbondEpair/`** — PN/epair user guide + topic index ([`README.md`](doc/Topics/HbondEpair/README.md), [`UserGuide_PN_MMFF_UFF.md`](doc/Topics/HbondEpair/UserGuide_PN_MMFF_UFF.md)). Design/tasks live under `doc/Tasks/HbondEpair/`.
 - **`Kekule_Topology/`** — Kekule structure enumeration and optimization.
 - **`OnSurfaceAssembly/`** — On-surface molecular assembly.
 - **`RigidBodyAssembly/`** — Rigid body assembly algorithms.

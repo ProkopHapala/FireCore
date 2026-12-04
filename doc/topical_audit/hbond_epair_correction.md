@@ -23,17 +23,23 @@ of the bonded model** (UFF vs MMFFsp3) — see design axiom 1 in the design docu
 
 | document | role |
 |---|---|
+| **[UserGuide_PN_MMFF_UFF.md](../Topics/HbondEpair/UserGuide_PN_MMFF_UFF.md)** | **USER GUIDE** — run MMFFsp3/UFF ± PN on CPU & GPU, with/without PBC |
+| [Topics/HbondEpair/README.md](../Topics/HbondEpair/README.md) | Topic index for guides |
 | [design_axioms_and_architecture.md](../Tasks/HbondEpair/design_axioms_and_architecture.md) | **MAIN DESIGN DOCUMENT** — axioms, architecture inventory, mandatory fixes D1–D7 |
+| [scale_campaign_2026-12-04.md](../Tasks/HbondEpair/done/scale_campaign_2026-12-04.md) | #48 scale systems, benches, movies, CG/AT break scan |
+| [scale_systems_and_pbc_status.md](../Tasks/HbondEpair/done/scale_systems_and_pbc_status.md) | PBC full-step status (host gates lifted) |
+| [scale_systems_prep.md](../Tasks/HbondEpair/done/scale_systems_prep.md) | #48 system prep SSOT |
 | [generalization_plan.md](../Tasks/HbondEpair/generalization_plan.md) | living campaign status — scan-matrix validation, converged HCOOH results, reproduction recipes |
-| [production_completion_plan.md](../Tasks/HbondEpair/production_completion_plan.md) | original S1–S6 production milestones |
-| [pbc_followup_design.md](../Tasks/HbondEpair/pbc_followup_design.md) | PBC support design |
-| [production_qc_response_plan.md](../Tasks/HbondEpair/production_qc_response_plan.md) | QC response plan |
-| [task_master.md](../Tasks/HbondEpair/task_master.md) + agent01–11 cards | original orchestration decomposition |
+| [production_completion_plan.md](../Tasks/HbondEpair/done/production_completion_plan.md) | original S1–S6 production milestones |
+| [pbc_followup_design.md](../Tasks/HbondEpair/done/pbc_followup_design.md) | PBC support design |
+| [production_qc_response_plan.md](../Tasks/HbondEpair/done/production_qc_response_plan.md) | QC response plan |
+| [task_master.md](../Tasks/HbondEpair/done/task_master.md) + agent01–11 cards | orchestration decomposition / phase status |
 | [Hbond_epair_implementation_review.md](../DevNotes/Hbond_epair_implementation_review.md) | mixing-semantics derivation, kernel review |
 | [Hbond_epair_validation_report.md](../DevNotes/Hbond_epair_validation_report.md) | postmortem of the SR4→SR3 validation campaign |
 | [Hbond_epair_production_QC.md](../DevNotes/Hbond_epair_production_QC.md) | external QC review blockers |
 | [nonbonding_forcefields.md](nonbonding_forcefields.md) | parent topic — generic NBFF/LJ/Morse/Coulomb/H2 |
 | [intramolecular_forcefields.md](intramolecular_forcefields.md) | parent topic — MMFFsp3/UFF bonded models the correction rides on |
+| [../../../tests/tMMFF/epair/README.md](../../tests/tMMFF/epair/README.md) | Harness script index |
 
 ## Implementations
 
@@ -49,8 +55,9 @@ of the bonded model** (UFF vs MMFFsp3) — see design axiom 1 in the design docu
 | Python driver/orchestration | `pyBall/OCL/MolecularDynamics.py` (`init_PN`/`run_step_PN`) | active | test orchestration; production C++ driver pending (D6) |
 | Production C++ multi-driver | `cpp/libs_OCL/MMFFmulti_lib.cpp`, `MolWorld_sp3_multi.h` | partial | PN kernels integrated; full epair-aware relaxation unfinished |
 | Parameter bundle | `tests/tMMFF/epair/Paolos_Data/` | active | `EpairTypes.dat`, `AtomTypes.dat`, `mol_xyzs/` (atom-code key), `ScanTypeMap.dat` (frozen) |
-| Validation harness | `tests/tMMFF/epair/` | active | scan matrix, oracle parity, invariance tests, relaxation movies, converged intramolecular probes |
-| UFF port | — | **unstarted** | per axiom 1: only restraint parameters needed, no re-derivation (D7) |
+| Validation harness | `tests/tMMFF/epair/` | active | scan matrix, oracle parity, PBC smoke, scale movies, CG/AT break scan, benches |
+| Scale geometries | `tests/tMMFF/epair/Paolos_Data/mol_xyzs_scale/` | active | diacid n=2..16, xylitol_paolo, real CG/AT XYZ + jmol elem |
+| UFF+PN CPU/GPU | `test_pn_eval_contract.py`, `test_uff_pn_gpu_smoke.py`, `test_uff_pbc_excl.py` | active | axiom 1: same PN nonbond; D7 smokes PASS |
 
 ## Parity status (verified)
 
@@ -63,7 +70,23 @@ of the bonded model** (UFF vs MMFFsp3) — see design axiom 1 in the design docu
 - Monomer construction invariants: carbonyl lone pairs 120°, rotation covariance, permutation
   invariance — `test_build_monomers.py`.
 
+## Scale / PBC status (2026-12-04)
+
+- Full `run_step_PN` under PBC: **YES** (host gates lifted; see scale_systems_and_pbc_status.md).
+- #48 matrix on GTX 1650: DOF≫10k via replicas; diacid/xylitol timings recorded. CG/AT matrix
+  rows were pre-real-geometry (natoms=22 stand-in) — re-bench after quoting nucleobase scale.
+- Scale timer is **eval-only** (clear+NB+`getMMFFf4PN`); not full `run_step_PN` wall.
+- CG/AT restrained break scan: ΔE(R0→R0+4Å) ≈ +0.85 eV (CG), +0.45 eV (AT); diagnostic only.
+- Details: [scale_campaign_2026-12-04.md](../Tasks/HbondEpair/done/scale_campaign_2026-12-04.md).
+
 ## Open issues (priority order — details in the design document)
+
+0. **C++ OpenCL UFF energy channel** — kernels never wrote `ibuff_energies`; `eval_UFF_ocl` now
+   reduces `0.5*sum(fapos.w)` provisionally. Bond directed-visit double-count + assemble `.w`
+   ownership still need a frozen CPU UFF parity gate. Multi-replica `run()` re-pack **fixed**
+   (`bUFF_gpu_coords_resident`).
+0b. **C++ OpenCL MMFFsp3 bonded** — still `getMMFFf4`, not `getMMFFf4PN`; warning at setup.
+   Cross-host bonded+PN force parity open.
 
 1. ~~Ksp never assigned to epair slots~~ — FIXED in python PN builder (D1, 2026-12-03).
 2. ~~Baseline HCOOH planar twist~~ — FIXED (2026-12-03): cause was Kpp aligning the hydroxyl O
@@ -74,9 +97,10 @@ of the bonded model** (UFF vs MMFFsp3) — see design axiom 1 in the design docu
 4. **C++↔python builder parity** — C++ `MMFFBuilder.h` DOES construct epairs and has a PN export;
    it must match the oracle-validated python PN topology (typed sigma holes, conjugation rule,
    Ksp_Scale=3 divergence). Test `test_topology_typed.py` in progress.
-5. **Planar-N epair** — perpendicular epair on amide/pyrrole N breaks symmetry; pending
-   user↔Paolo discussion; restraint design deferred.
-6. Full 198-pair scan matrix run, per-channel/force parity, bond-transfer permutation freezing.
+5. **Planar-N epair (#30)** — perpendicular epair on amide/pyrrole N; parked until Paolo talk.
+6. **Nucleobase RESP / ScanTypeMap** — CG/AT use connectivity types + heuristic charges; not
+   science gates until Paolo tables land.
+7. Full 198-pair scan matrix run, per-channel/force parity; re-bench real CG/AT DOF.
 
 ## Questions batched for Paolo (in generalization_plan.md)
 
