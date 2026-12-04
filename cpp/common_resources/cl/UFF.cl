@@ -292,34 +292,16 @@ __kernel void evalBondsAndHNeigh_UFF(
         }
 
         ftot += fi;
-        float E_contrib = (E - Enb) * 0.5f; // Energy contribution per atom
-        E_b += (E - Enb); // Accumulate total bond energy for atom ia
-
-        // this is not done in UFF.cl assembleAtomForce, so I don't see why should we do it here. Keep it simple !!!
-        // // Store bond recoil forces into fint
-        // {
-        //     int idx0 = i0bon + ib * 2;
-        //     int idx1 = idx0 + 1;
-        //     int2 atoms_ib = bonAtoms[ib];
-        //     if (atoms_ib.x == ia) {
-        //         fint[idx0] = (float4)(fi.x, fi.y, fi.z, E_contrib);
-        //         fint[idx1] = (float4)(fj.x, fj.y, fj.z, E_contrib);
-        //     } else {
-        //         fint[idx1] = (float4)(fi.x, fi.y, fi.z, E_contrib);
-        //         fint[idx0] = (float4)(fj.x, fj.y, fj.z, E_contrib);
-        //     }
-        // }
+        // Directed bond visit writes HALF the bond energy: both endpoints evaluate each bond,
+        // so sum_ia fapos.w bond channel = E_bonds once (matches angle/dihedral/inv /n_sites shares).
+        // Host reduction must NOT apply another 0.5 to the whole .w sum.
+        E_b += (E - Enb) * 0.5f;
     } // End loop over neighbors
 
 
     // After loop: ADD onto existing fapos so nonbond/PN can run first (overwrite init), then bonded accumulates.
     // Host must clear_fapos before the first contribution of each step (see run_uff_ocl / eval(bClearForce=true)).
-    // Old SET semantics (commented): fapos[i0a + ia] = (float4)(ftot, E_b);
     fapos[i0a + ia] += (float4)(ftot, E_b);
-
-    //if (Eb_contrib) Eb_contrib[ia] = E_b;
-    //if (Eb_contrib) Eb_contrib[ia] = E_b * 0.5f; // Energy contribution is per-bond, associate half with ia? Check C++ E calculation. C++ adds E per bond.
-                                                 // Let's store total bond energy involving ia.
 
 
 }
@@ -869,15 +851,14 @@ __kernel void assembleForces_UFF(
         E_local += force_piece.w; // Accumulate energy contribution
     }
 
-    // --- Combine with bond forces and write final force ---
+    // --- Combine with bond(+NB) forces and write final force/energy ---
+    // fapos.w already holds bond half-shares (+ PN/LJ if nonbond ran first). Angle/dih/inv
+    // E_local is already per-site share (E/n_sites). Must ADD into .w — never replace
+    // (review 2026-12-04: host 0.5*sum undercounted because assemble wiped bond/PN .w).
     if (bClearForce != 0) {
-        // Read bond force accumulated by Kernel 1 (assuming it's in fapos)
-        float4 bond_force = fapos[i0a + ia];
-        // Final force = bond_force + fint_forces
-        fapos[i0a + ia] = (float4)(bond_force.xyz + f_local, E_local); // Store total E in .w ? Or keep bond energy separate? C++ doesn't store E in fapos.
-                                                                 // Let's store total E contrib in .w here.
+        float4 prev = fapos[i0a + ia];
+        fapos[i0a + ia] = (float4)(prev.xyz + f_local, prev.w + E_local);
     } else {
-        // Accumulate angle/dih/inv forces onto existing forces (which should include bonds from Kernel 1)
         fapos[i0a + ia] += (float4)(f_local, E_local);
     }
 }

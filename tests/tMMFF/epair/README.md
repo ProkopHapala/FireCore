@@ -28,16 +28,25 @@ python3 -u relax_pbc_movies.py all 250 5
 # Break CG H-bond (relaxed COM scan)
 python3 -u relax_basepair_break_scan.py CG
 
-# C++ GPU MMFFsp3+PN / UFF+PN smokes
+# C++ GPU MMFFsp3+PN / UFF+PN smokes + release gates
 python3 -u test_cpp_production_relax.py
 python3 -u test_uff_pn_gpu_smoke.py
+python3 -u test_cpp_getmmff4pn_parity.py          # C++ getMMFFf4PN ↔ py bonded
+python3 -u test_multi_replica_distinct_poses.py   # MMFF distinct poses
+python3 -u test_uff_first_call_distinct_poses.py  # UFF bulk first-call
+python3 -u test_uff_first_call_distinct_poses.py --per-replica
+python3 -u test_uff_oute_parity.py                # UFF outE ↔ CPU + FD
+# python3 -u test_uff_oute_parity.py Paolos_Data/mol_xyzs/HCOOH.xyz  # separate process
 
 # CPU PBC MMFFsp3+PN
 python3 -u test_driver.py cpp_pbc
 
-# #48 timing matrix → out_bench/
+# #48 timing matrix → out_bench/  (wall = full run_step_PN; force check before NB profile)
 python3 -u bench_kernels.py scale_matrix
 ```
+
+**Do not rediscover:** UFF energy/residency/per-replica offset bugs and channel ownership table are
+documented in [scale_campaign §6](../../../doc/Tasks/HbondEpair/done/scale_campaign_2026-12-04.md).
 
 ## Main entry points
 
@@ -54,6 +63,10 @@ python3 -u bench_kernels.py scale_matrix
 - **`test_pbc_oracle.py`** — PBC kernel↔oracle
 - **`test_pbc_excl_compose.py`** — excl compose + `run_step_PN` under PBC smoke
 - **`test_pn_eval_contract.py`** — CPU/GPU UFF+PN contract
+- **`test_cpp_getmmff4pn_parity.py`** — C++ multi `getMMFFf4PN` bonded ↔ pyOpenCL
+- **`test_multi_replica_distinct_poses.py`** — MMFF multi-replica pose independence
+- **`test_uff_first_call_distinct_poses.py`** — UFF first-call + `--per-replica` transfer
+- **`test_uff_oute_parity.py`** — UFF GPU energy channel ↔ CPU + FD
 - **`probe_sigma_angle_force.py`** — angular restraint / pin forces
 
 ### Scale / perf

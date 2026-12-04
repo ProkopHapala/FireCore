@@ -75,18 +75,18 @@ of the bonded model** (UFF vs MMFFsp3) — see design axiom 1 in the design docu
 - Full `run_step_PN` under PBC: **YES** (host gates lifted; see scale_systems_and_pbc_status.md).
 - #48 matrix on GTX 1650: DOF≫10k via replicas; diacid/xylitol timings recorded. CG/AT matrix
   rows were pre-real-geometry (natoms=22 stand-in) — re-bench after quoting nucleobase scale.
-- Scale timer is **eval-only** (clear+NB+`getMMFFf4PN`); not full `run_step_PN` wall.
+- Scale timer is full `run_step_PN` wall (no extra NB before the timed step); NB events profiled separately after.
 - CG/AT restrained break scan: ΔE(R0→R0+4Å) ≈ +0.85 eV (CG), +0.45 eV (AT); diagnostic only.
 - Details: [scale_campaign_2026-12-04.md](../Tasks/HbondEpair/done/scale_campaign_2026-12-04.md).
 
 ## Open issues (priority order — details in the design document)
 
-0. **C++ OpenCL UFF energy channel** — kernels never wrote `ibuff_energies`; `eval_UFF_ocl` now
-   reduces `0.5*sum(fapos.w)` provisionally. Bond directed-visit double-count + assemble `.w`
-   ownership still need a frozen CPU UFF parity gate. Multi-replica `run()` re-pack **fixed**
-   (`bUFF_gpu_coords_resident`).
-0b. **C++ OpenCL MMFFsp3 bonded** — still `getMMFFf4`, not `getMMFFf4PN`; warning at setup.
-   Cross-host bonded+PN force parity open.
+0. ~~**C++ OpenCL UFF energy / residency**~~ — **FIXED 2026-12-04** (see scale_campaign §6 discovery trail):
+   bond half at write; assemble adds `.w`; host `sum(fapos.w)`; `upload*` sets residency;
+   per-replica offsets use packed `host_*_UFF`. Gates: `test_uff_oute_parity.py`,
+   `test_uff_first_call_distinct_poses.py` [ `--per-replica` ].
+0b. **C++ OpenCL MMFFsp3** — `getMMFFf4PN` wired (`setup_getMMFFf4PN`); water bonded parity PASS.
+   **Still open:** combined objective + nontrivial π force parity vs pyOpenCL.
 
 1. ~~Ksp never assigned to epair slots~~ — FIXED in python PN builder (D1, 2026-12-03).
 2. ~~Baseline HCOOH planar twist~~ — FIXED (2026-12-03): cause was Kpp aligning the hydroxyl O

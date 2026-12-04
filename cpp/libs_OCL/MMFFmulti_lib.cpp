@@ -268,13 +268,14 @@ double eval_force_MMFF( int iParalel ){
         // blvec=false: lvec already uploaded during init; avoids 0-size pbcshifts upload when npbc=0
         W.pack_system  ( isys, W.ffls[isys], true, false, false, false );
         W.upload_sys   ( isys, true, false, false, false );
-        // Set bSubtractVdW consistent with NonBonded switch (same as run_ocl_opt)
+        // Set bSubtractVdW consistent with NonBonded switch (same as run_ocl_opt).
+        // getMMFFf4PN has no bSubtractVdW arg — only legacy getMMFFf4 (sr_model==0).
         W.ocl.bSubtractVdW = W.bNonBonded ? (!W.bExclusion2) : 0;
-        if(W.task_MMFF){
+        if(W.task_MMFF && W.ffl.sr_model==0){
             int err_set = clSetKernelArg( W.ocl.kernels[W.task_MMFF->ikernel], 16, sizeof(int), &W.ocl.bSubtractVdW );
             OCL_checkError(err_set, "eval_force_MMFF.set_bSubtractVdW");
         }
-        // Force evaluation: getMMFFf4 computes per-atom forces and stores recoil in fneigh;
+        // Force evaluation: getMMFFf4/getMMFFf4PN stores recoil in fneigh;
         // updateAtomsMMFFf4 assembles recoil via bkNeighs. With dt=0 it skips dynamics.
         Quat4f MDpars_save = W.MDpars[isys];
         W.MDpars[isys] = Quat4f{0.0f, 0.0f, 0.0f, 0.0f};  // dt=0 → assembly only, no move
@@ -390,15 +391,15 @@ int run( int nstepMax, double dt, double Fconv, int ialg, double damping, double
             case 3:  { // GPU: run_uff_ocl = UFF bonded + NonBond/PN (F.5)
                 const double dt_use  = (dt>0) ? dt : 0.05;
                 const double damp_use = (damping>=0.0 && damping<1.0) ? damping : 0.1;
-                // Resident GPU coords: pack+upload ALL replicas from W.ffu ONLY on first GPU call
-                // (or after explicit invalidate). Re-packing every run() cloned W.ffu into every
-                // replica and wiped independent poses (review 2026-12-04).
+                // Resident GPU coords: pack+upload from W.ffu ONLY when never uploaded.
+                // Explicit upload()/upload_uff() sets bUFF_gpu_coords_resident (init upload too).
+                // Re-packing here from W.ffu wiped distinct per-replica poses on the FIRST call
+                // even after the user had already uploaded them (review 2026-12-04 round 2).
                 if( !W.bUFF_gpu_coords_resident ){
                     for(int isys=0; isys<W.nSystems; isys++){
                         W.pack_uff_system( isys, W.ffu, true, false, false, true );
                     }
-                    W.upload_uff( true, false, false, true );
-                    W.bUFF_gpu_coords_resident = true;
+                    W.upload_uff( true, false, false, true ); // sets bUFF_gpu_coords_resident
                 }
                 if(iParalel==2){
                     double Etot = W.eval_UFF_ocl( nstepMax );

@@ -99,30 +99,70 @@ charges; Paolo RESP / #30 planar-N still open).
 
 Plots/CSV: `out_relax/break_scan/{CG,AT}_break_scan.{png,csv}`
 
-## 6. Review corrections (2026-12-04 clever-agent audit)
+## 6. Review corrections (2026-12-04) — discovery trail (do not rediscover)
 
-Agreed and acted on:
+### Round 1 — clever-agent audit (scale / docs / obvious High bugs)
 
-| Finding | Action |
+| Finding | Root cause | Fix | Gate |
+|---|---|---|---|
+| UFF GPU `outE` = 0 | `ibuff_energies` never written | Reduce from `fapos.w` | (superseded by R2) |
+| UFF `run()` clones all replicas | re-pack from `W.ffu` every call | `bUFF_gpu_coords_resident` | (superseded by R2 first-call) |
+| C++ MMFF still `getMMFFf4` under PN | setup bound legacy bonded kernel | `setup_getMMFFf4PN` when `sr_model!=0` | `test_cpp_getmmff4pn_parity.py` |
+| Scale timer eval-only | timed clear+NB+bonded, no finish/move | time `run_step_PN` | `bench_kernels.py scale_matrix` |
+| Fake CG/AT = HCONH2 | wrong geometry source | real `CG.xyz` / AT XYZ | scale prep |
+| Thymine methyl `C_R` | 4-coord C typing | → `C_3` | builder |
+| Break scan oversold | COM-pinned diagnostic | docstring | — |
+
+### Round 2 — UFF release gates (GTX 1650 re-check)
+
+| Finding | Root cause | Fix | Gate |
+|---|---|---|---|
+| First GPU call wiped uploaded poses | `!resident` → pack from `W.ffu` even after user `upload()` | **`upload()` / `upload_uff_sys()` set `bUFF_gpu_coords_resident=true`** | `test_uff_first_call_distinct_poses.py` |
+| `outE` undercounts angles/PN | host did `0.5*sum(fapos.w)` while only bonds are double-visited; assemble **replaced** `.w` (lost bond+PN) | bond write `(E-Enb)*0.5` per endpoint; assemble **adds** `prev.w+E_local`; host `Etot=sum(fapos.w)` | `test_uff_oute_parity.py` (CLI fixture; nonfinite reject; FD) |
+| Bench force check after NB profile | NB-only pass overwrote `aforce` before finite check; only replica 0 | check **before** NB profile; all replicas finite | `bench_kernels.scale_matrix` |
+
+**Channel ownership (frozen — quote this, don’t reinvent):**
+
+| Channel | Who writes `fapos.w` | Sum_ia equals |
+|---|---|---|
+| Bonds | each directed endpoint `+= 0.5*(E−Enb)` | `E_bonds` once |
+| Angles | fint piece `E/3` × 3 sites → assemble add | `E_angles` once |
+| Dihedrals / inv | `E/4` × 4 sites | once |
+| PN / LJ NB | half-share pair energy | `E_nb` once |
+
+### Round 2b — per-replica transfer (found after bulk upload passed)
+
+Bulk `upload()` preserved poses; **`upload_uff_sys` / `download_uff_sys` were still wrong:**
+
+| Bug | Symptom | Fix |
+|---|---|---|
+| Device offset omitted (upload at GPU index 0) | replica `isys>0` overwrote replica 0 | pass `i0a` / `i0b` / … as OpenCL offset |
+| Params from `ffu.neigh*` + `+i0a` | read past single-system UFF object | upload from packed `host_neighs_UFF` / `host_*` |
+| Download same offset bug | per-replica readback ≠ bulk | `download(..., i0a)` + bounds check |
+
+Gate: `test_uff_first_call_distinct_poses.py --per-replica` (NaN-wipe host then `download_sys` must match bulk).
+
+### Round 2c — what is NOT done
+
+- **MMFFsp3 combined objective + nontrivial π forces** cross-host parity — water bonded-only PASS (`max|ΔF|~2e-6`); π-heavy systems open.
+- HCOOH deformation monomer minimizer; diacid PBC H-bond pose quality; Paolo RESP/#30.
+
+### Regression scripts (commit these)
+
+| script | covers |
 |---|---|
-| UFF GPU `outE` from empty `ibuff_energies` | `eval_UFF_ocl` reduces `0.5*sum(fapos.w)`; docs warn provisional |
-| UFF `run()` re-packs all replicas from `W.ffu` | `bUFF_gpu_coords_resident` — pack once, then advance |
-| C++ MMFF still `getMMFFf4` under PN | Loud WARNING in `setup_MMFFf4_ocl`; parity still open |
-| Scale timer misses finishForces/move | Comment in `bench_kernels.scale_matrix` + user guide |
-| Break scan oversold as free binding curve | Docstring: restrained diagnostic |
-| Thymine methyl as `C_R` | Typing: 4-coord C → `C_3` |
-| Hot-path UFF `eval()` printf | Muted |
-
-Still open: channel-owned UFF energy vs CPU; wire `getMMFFf4PN` on C++ multi; float64 force
-parity; distinct-pose multi-replica regression test; HCOOH deformation monomer minimizer.
+| `test_cpp_getmmff4pn_parity.py` | C++ `getMMFFf4PN` ↔ pyOpenCL bonded H2O |
+| `test_multi_replica_distinct_poses.py` | MMFF (`bUFF=False`) distinct poses |
+| `test_uff_first_call_distinct_poses.py` | UFF bulk + `--per-replica` first/second call |
+| `test_uff_oute_parity.py` | UFF GPU↔CPU energy + FD (`[fixture.xyz]` one init/process) |
 
 ## 7. Open / next
 
-- Re-bench scale_matrix with real CG/AT + full `run_step_PN` wall
+- MMFF bonded+π(+NB) cross-host force parity on nontrivial π system
 - Diacid PBC H-bond pose quality (visual + Fmax floor)
 - Paolo RESP / ScanTypeMap for nucleobases; #30 planar-N after Paolo
-- Replica crosstalk log (nSys=1 vs 8 bit-identity) as documented in prep §2
-- Frozen CPU↔GPU UFF energy/force gate; C++ `getMMFFf4PN`
+- Replica crosstalk log (nSys=1 vs 8 bit-identity) as in prep §2
+- Quote production timings from `out_bench/SCALE_MATRIX_SUMMARY.md` (CG/AT ~0.52–0.54 ms @256 fused)
 
 ## 8. Doc integration
 

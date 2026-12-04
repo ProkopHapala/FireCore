@@ -409,7 +409,8 @@ def _nSys_ladder(natoms, target_dof=20000, max_nSys=2048):
 def scenario_scale_matrix(nwarm=5, nsteps=15, nloc=32, target_dof=20000):
     """#48 large parallel bench: typed scale systems × many replicas.
     Requirement: nSys*natoms >> GPU threads (~10k); PN kernels require nloc=32.
-    Times full clean+nonbond(+optional bonded) with device events. Plots + SUMMARY."""
+    Times full production `run_step_PN` wall (clean+NB+getMMFFf4PN+finishForcesPN/move),
+    plus NB device-event median. Plots + SUMMARY."""
     sys.path.insert(0, os.path.abspath(os.path.join(this_dir, "../../..")))
     sys.path.insert(0, this_dir)
     import pyopencl as cl
@@ -468,13 +469,30 @@ def scenario_scale_matrix(nwarm=5, nsteps=15, nloc=32, target_dof=20000):
                 for iS in range(nSys):
                     md.pack_system(iS, mm)
                 t_setup1 = time.perf_counter()
-                # replica sanity once per system (fused, fill nSys): replica0 vs fresh nSys=1
-                wall = []; ev_nb = []; ev_step = []
+                # Full production step wall ONLY — no extra NB pass before the timed call
+                # (review: prior loop double-dispatched NB for profiling and polluted the wall).
+                # NB device events: optional separate profiling pass after the timed series.
+                wall = []
                 for i in range(nwarm + nsteps):
                     t0 = time.perf_counter()
+                    md.run_step_PN()
+                    md.queue.finish()
+                    wall_ms = (time.perf_counter() - t0) * 1e3
+                    if i >= nwarm:
+                        wall.append(wall_ms)
+                # Check the completed full step before profiling overwrites its forces.
+                buf = np.empty((nSys, int(mm.nvecs), 4), dtype=np.float32)
+                cl.enqueue_copy(md.queue, buf, md.buffer_dict['aforce'])
+                finite = bool(np.isfinite(buf).all())
+                if not finite:
+                    print(f'FAIL: non-finite full-step forces for {tag}/{mode}, nSys={nSys}'); return 1
+                Fmax = float(np.linalg.norm(buf[0, :info['idum0'], :3].astype(np.float64), axis=1).max())
+                # Separate NB-only device profiling (does not affect wall numbers above)
+                ev_nb = []
+                cfg = md.pn_config
+                base = md._pn_args_common()
+                for _ in range(max(3, nsteps)):
                     md.prg.cleanForceMMFFf4(md.queue, (int(md.nvecs), int(nSys)), None, *md.kernel_args_cleanForceMMFFf4)
-                    cfg = md.pn_config
-                    base = md._pn_args_common()
                     if mode == 'split':
                         e1 = md.prg_pn.getNonBondReal_ex2(md.queue, md.sz_na, md.sz_loc, *base)
                         Rpad = ((cfg['idum0'] + md.nloc - 1) // md.nloc) * md.nloc
@@ -488,30 +506,14 @@ def scenario_scale_matrix(nwarm=5, nsteps=15, nloc=32, target_dof=20000):
                         e1 = md.prg_pn.getNonBondPN_ex2(md.queue, md.sz_na, md.sz_loc, *args)
                         md.queue.finish()
                         nb_ms = (e1.profile.end - e1.profile.start) * 1e-6
-                    # bonded PN (uses neighCell+pbc_shifts)
-                    # NOTE (review 2026-12-04): this timer is EVAL-ONLY — clear+nonbond+getMMFFf4PN.
-                    # It does NOT include finishForcesPN (recoil gather) or updateAtoms/move.
-                    # Do not quote as full production step wall; re-bench with run_step_PN for that.
-                    md.prg.getMMFFf4PN(md.queue, md.sz_node, md.sz_loc, *md.kernel_args_getMMFFf4PN)
-                    md.queue.finish()
-                    wall_ms = (time.perf_counter() - t0) * 1e3
-                    if i >= nwarm:
-                        wall.append(wall_ms); ev_nb.append(nb_ms)
-                # finite-force check on replica 0
-                buf = np.empty((int(mm.nvecs), 4), dtype=np.float32)
-                cl.enqueue_copy(md.queue, buf, md.buffer_dict['aforce']); md.queue.finish()
-                finite = bool(np.isfinite(buf).all())
-                Fmax = float(np.linalg.norm(buf[:, :3].astype(np.float64), axis=1)[:info['idum0']].max())
+                    ev_nb.append(nb_ms)
                 row = dict(tag=tag, mode=mode, nPBC=str(nPBC), nSys=nSys, natoms=natoms, ndum=info['ndum'],
                            dof=dof, nloc=nloc, cold_s=t_cold1-t_cold0, setup_s=t_setup1-t_setup0,
                            wall_med_ms=float(np.median(wall)), nb_event_med_ms=float(np.median(ev_nb)),
                            finite=int(finite), Fmax0=Fmax)
                 rows.append(row)
-                print(f"  {mode:6s} nSys={nSys:4d} dof={dof:7d} wall={row['wall_med_ms']:.3f}ms nb={row['nb_event_med_ms']:.3f}ms "
+                print(f"  {mode:6s} nSys={nSys:4d} dof={dof:7d} run_step_PN={row['wall_med_ms']:.3f}ms nb={row['nb_event_med_ms']:.3f}ms "
                       f"setup={row['setup_s']:.3f}s Fmax0={Fmax:.3f} finite={finite}")
-                if not finite:
-                    print('FAIL: non-finite forces'); return 1
-                # free OpenCL objects between large allocations
                 del md
 
     csv = os.path.join(bench_dir, "scale_matrix.csv")
@@ -551,12 +553,13 @@ def scenario_scale_matrix(nwarm=5, nsteps=15, nloc=32, target_dof=20000):
     lines = ['# #48 scale_matrix SUMMARY\n',
              f'device: {device_info()}  nloc={nloc}  target_dof={target_dof}\n',
              f'date: {datetime.datetime.now().isoformat()}\n',
-             '\n| tag | mode | nPBC | nSys | natoms | DOF | wall [ms] | NB evt [ms] | Fmax0 |',
-             '|-----|------|------|------|--------|-----|-----------|-------------|-------|']
+             '\n| tag | mode | nPBC | nSys | natoms | DOF | run_step_PN [ms] | NB evt [ms] | Fmax0 |',
+             '|-----|------|------|------|--------|-----|------------------|-------------|-------|']
     for r in rows:
         lines.append(f"| {r['tag']} | {r['mode']} | `{r['nPBC']}` | {r['nSys']} | {r['natoms']} | {r['dof']} | "
                      f"{r['wall_med_ms']:.3f} | {r['nb_event_med_ms']:.3f} | {r['Fmax0']:.2f} |")
     lines.append('\nPlots: `out_bench/plots/scale_matrix_wall_nb_vs_dof.png`\n')
+    lines.append('Wall = full `run_step_PN` (clean+NB+getMMFFf4PN+finishForcesPN/move), not eval-only.\n')
     lines.append('Workgroup: PN kernels fixed `nloc=32` (OpenCL `reqd_work_group_size(32)`).\n')
     open(os.path.join(bench_dir, 'SCALE_MATRIX_SUMMARY.md'), 'w').write('\n'.join(lines) + '\n')
     print(f'wrote {p1}')

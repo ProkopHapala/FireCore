@@ -182,6 +182,7 @@ class OCL_MM: public OCLsystem { public:
         newTask( "getNonBond_GridFF_Bspline_ex2",program_relax, 2);
         newTask( "getNonBond_GridFF_Bspline_tex",program_relax, 2);
         newTask( "getMMFFf4"              ,program_relax, 2);
+        newTask( "getMMFFf4PN"            ,program_relax, 2); // PN linear-angle bonded law (same buffers as getMMFFf4, no bSubtractVdW)
         newTask( "cleanForceMMFFf4"       ,program_relax, 2);
         newTask( "updateGroups"           ,program_relax, 1);
         newTask( "groupForce"             ,program_relax, 2);
@@ -866,6 +867,39 @@ class OCL_MM: public OCLsystem { public:
         // __global float4*  Kpp,          // 11 [nnode]  stiffness of pi-planarization for each neighbor
         // const cl_Mat3 lvec,             // 12
         // const cl_Mat3 invLvec           // 13
+    }
+
+    /// PN bonded kernel: same dynamic/param buffers as getMMFFf4, but no bSubtractVdW arg (kernel hardcodes 0 + pn=true).
+    OCLtask* setup_getMMFFf4PN( int na, int nNode, bool bPBC=false, OCLtask* task=0){
+        printf("setup_getMMFFf4PN(na=%i,nnode=%i) \n", na, nNode);
+        if(task==0) task = getTask("getMMFFf4PN");
+        int nloc = 32;
+        task->local.x  = nloc;
+        task->global.x = nNode + nloc-(nNode%nloc); // round up to multiple of nloc
+        task->global.y = nSystems;
+        useKernel( task->ikernel );
+        nDOFs.x=na;
+        nDOFs.y=nNode;
+        nDOFs.w=bPBC;
+        int err=0;
+        err |= _useArg   ( nDOFs );            // 1
+        err |= useArgBuff( ibuff_atoms  );     // 2
+        err |= useArgBuff( ibuff_aforces);     // 3
+        err |= useArgBuff( ibuff_neighForce ); // 4
+        err |= useArgBuff( ibuff_neighs    );  // 5
+        err |= useArgBuff( ibuff_neighCell );  // 6
+        err |= useArgBuff( ibuff_REQs   );     // 7
+        err |= useArgBuff( ibuff_MMpars );     // 8
+        err |= useArgBuff( ibuff_BLs    );     // 9
+        err |= useArgBuff( ibuff_BKs    );     // 10
+        err |= useArgBuff( ibuff_Ksp    );     // 11
+        err |= useArgBuff( ibuff_Kpp    );     // 12
+        err |= useArgBuff( ibuff_lvecs  );     // 13
+        err |= useArgBuff( ibuff_ilvecs );     // 14
+        err |= useArgBuff( ibuff_pbcshifts );  // 15
+        err |= _useArg   ( npbc         );     // 16
+        OCL_checkError(err, "setup_getMMFFf4PN");
+        return task;
     }
 
     OCLtask* setup_updateAtomsMMFFf4( int na, int nNode,  OCLtask* task=0 ){

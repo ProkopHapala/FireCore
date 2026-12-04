@@ -49,23 +49,24 @@ selects NVIDIA when present.
 | Path | Host module | Bonded | PN nonbond | Full step ±PBC | Entry smoke | What the smoke establishes |
 |---|---|---|---|---|---|---|
 | **GPU pyOpenCL MMFFsp3+PN** | `pyBall.OCL.MolecularDynamics` | `getMMFFf4PN` | fused/split | **YES** (`run_step_PN`) | `relax_water_dimer_movie.py`, `relax_pbc_movies.py` | Finite E/F; visible relax with `dt=0.1` |
-| **GPU C++ OpenCL MMFFsp3+PN** | `pyBall.MMFF_multi` | **legacy `getMMFFf4`** (not PN angle law) | `setPnGpuMode` | YES (XYZ with `lvs`) | `test_cpp_production_relax.py` | Finite forces + nonzero PN; **not** bonded parity vs pyOpenCL |
+| **GPU C++ OpenCL MMFFsp3+PN** | `pyBall.MMFF_multi` | **`getMMFFf4PN`** (wired when `sr_model!=0`) | `setPnGpuMode` | YES (XYZ with `lvs`) | `test_cpp_production_relax.py`, `test_cpp_getmmff4pn_parity.py` | Bonded force parity vs pyOpenCL on H2O (max\|ΔF\|~1e-6) |
 | **CPU MMFFsp3+PN** | `pyBall.MMFF` | `ffl` | `PNNonBond.h` | YES | `test_driver.py cpp_pbc` | Finite F under PBC |
-| **GPU C++ OpenCL UFF+PN** | `pyBall.MMFF_multi` `bUFF=True` | `run_uff_ocl` | same PN | YES | `test_uff_pn_gpu_smoke.py` | Finite nonzero F; **outE is provisional** (see below) |
+| **GPU C++ OpenCL UFF+PN** | `pyBall.MMFF_multi` `bUFF=True` | `run_uff_ocl` | same PN | YES | `test_uff_pn_gpu_smoke.py`, `test_uff_oute_parity.py`, `test_uff_first_call_distinct_poses.py` | outE ↔ CPU + FD; first-call replica poses preserved |
 | **CPU UFF+PN** | `pyBall.MMFF` `bUFF=True` | `run_FIRE` | same | YES | `test_pn_eval_contract.py` | PN vs LJ increment on CPU; GPU early-stop / CPU↔GPU energy parity **not** covered |
 
 Still unsupported on the bonded PN step path: **torsions**, **GridFF/surface**. Prefer **neutral**
 cells for energy ranking (charged-cell PBC is not a priority).
 
-### Known High issues (corrected or still open, 2026-12-04 review)
+### Known High issues (corrected 2026-12-04 — full trail in scale_campaign §6)
 
-1. **UFF GPU `outE`:** `ibuff_energies` was never written by kernels → public energy returned 0.
-   **Partial fix:** `eval_UFF_ocl` now reduces `0.5 * sum(fapos.w)` (bond kernel double-counts
-   endpoint visits). Treat as nonzero/finite gate only until channel ownership matches CPU.
-2. **UFF multi-replica `run()`:** every call re-packed all replicas from `W.ffu`, cloning replica 0.
-   **Fixed:** pack+upload once (`bUFF_gpu_coords_resident`); subsequent `run()` advances GPU-resident state.
-3. **C++ MMFFsp3 bonded under PN:** still `getMMFFf4`, not `getMMFFf4PN`. Warning printed at setup.
-   Cross-host bonded+PN force parity remains **open**.
+1. **UFF GPU `outE`:** bond `+=0.5*(E−Enb)` per endpoint; assemble **adds** `.w`; host `sum(fapos.w)`.
+   Do **not** reintroduce host `0.5*sum` or assemble overwrite of `.w`.
+   Gate: `python3 -u test_uff_oute_parity.py` [optional typed XYZ; one init per process].
+2. **UFF replica independence:** `upload()` / `upload_uff_sys()` set residency; per-replica I/O must
+   use packed `host_*_UFF` + device offsets (`i0a`…), never `ffu.neigh*+i0a`.
+   Gate: `test_uff_first_call_distinct_poses.py` and `… --per-replica`.
+3. **C++ MMFFsp3+PN bonded:** `getMMFFf4PN` when `sr_model!=0`. Water bonded PASS;
+   combined+π parity still open (`test_cpp_getmmff4pn_parity.py`).
 
 ---
 
@@ -238,10 +239,10 @@ python3 -u bench_kernels.py scale_matrix        # #48 timing → out_bench/
 1. **`mm.dt` default 0.01** — with `force_limit≈0.9`, 120 steps move ~0.008 Å. Movie fixtures use `dt=0.1`.
 2. **Forget `loadEpairTypes` before `sr_model=3`** — empty / wrong SR (#54).
 3. **PBC without `lvs` / image-aware excl** — NaNs or wrong exclusions.
-4. **UFF GPU `outE`** — do not treat as CPU-grade totals; use forces / atom `.w` reduction until channel ownership is fixed.
-5. **C++ MMFF GPU bonded ≠ pyOpenCL PN bonded** until `getMMFFf4PN` is wired on C++ multi.
+4. **UFF GPU `outE`** — channel-correct after bond half-write + assemble `.w` add; gate `test_uff_oute_parity.py`.
+5. **C++ MMFF GPU bonded** uses `getMMFFf4PN` under PN; gate `test_cpp_getmmff4pn_parity.py` (bonded water; combined/pi open).
 6. **Nucleobase typing** — heuristic; 4-coord C → `C_3`; ring N donor/acceptor still both `N3`. Break scan is a **restrained diagnostic**, not a free binding curve.
-7. **`bench_kernels.scale_matrix`** times clear+NB+`getMMFFf4PN` only — not full `run_step_PN` (no finishForces/move).
+7. **`bench_kernels.scale_matrix`** times full `run_step_PN` wall (clean+NB+bonded+finishForces/move) plus NB device events.
 8. **nloc must be 32** on pyOpenCL PN kernels.
 
 ---

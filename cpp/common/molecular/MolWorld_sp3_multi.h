@@ -952,18 +952,20 @@ void unpack_uff_system( int isys, UFF& ff, bool bForces=false, bool bVel=false )
 
 
 void upload_uff_sys( int isys, bool bParams, bool bForces, bool bVel, bool blvec, bool bPrint=false ){
+    if(isys<0 || isys>=nSystems){ printf("ERROR upload_uff_sys: replica %i outside [0,%i)\n", isys, nSystems); exit(EXIT_FAILURE); }
     //bPrint=true;
     if(bPrint)printf("MolWorld_sp3_multi::upload_uff_sys(%i) nAtoms=%i nBonds=%i nAngles=%i nDihedrals=%i nInversions=%i \n", isys, uff_ocl->nAtoms, uff_ocl->nBonds, uff_ocl->nAngles, uff_ocl->nDihedrals, uff_ocl->nInversions);
     int i0a = isys * uff_ocl->nAtoms;
     int err=0;
-    err             |= uff_ocl->upload( uff_ocl->ibuff_apos,  (float*)(atoms  +i0a), uff_ocl->nAtoms );
-    if(bForces){ err|= uff_ocl->upload( uff_ocl->ibuff_fapos, (float*)(aforces+i0a), uff_ocl->nAtoms ); }
+    err             |= uff_ocl->upload( uff_ocl->ibuff_apos,  atoms  +i0a, uff_ocl->nAtoms, i0a );
+    if(bForces){ err|= uff_ocl->upload( uff_ocl->ibuff_fapos, aforces+i0a, uff_ocl->nAtoms, i0a ); }
+    if(bVel   ){ err|= uff_ocl->upload( uff_ocl->ibuff_avel,  avel   +i0a, uff_ocl->nAtoms, i0a ); }
     if(blvec){
-        err|= uff_ocl->upload( uff_ocl->ibuff_lvecs, lvecs+isys, 1 );
+        err|= uff_ocl->upload( uff_ocl->ibuff_lvecs,  lvecs+isys, 1, isys );
         // Upload at least one PBC shift record even if npbc==0 (buffer was allocated with safe size 1)
         int nPBC_safe = (npbc>0)? npbc : 1;
         int i0pbc = isys * nPBC_safe;
-        err|= uff_ocl->upload( uff_ocl->ibuff_pbcshifts, pbcshifts + i0pbc, nPBC_safe );
+        err|= uff_ocl->upload( uff_ocl->ibuff_pbcshifts, pbcshifts + i0pbc, nPBC_safe, i0pbc );
     }
     if(bParams){
         int i0b = isys * uff_ocl->nBonds;
@@ -972,9 +974,15 @@ void upload_uff_sys( int isys, bool bParams, bool bForces, bool bVel, bool blvec
         int i0I = isys * uff_ocl->nInversions;
         int i0F = isys * uff_ocl->nA2F;
         // Topology needed by all kernels: neighbors and neighbor bond indices
-        err|= uff_ocl->upload( uff_ocl->ibuff_neighs,           (int*)  (ffu.neighs               + i0a), uff_ocl->nAtoms,      i0a, bPrint );
-        err|= uff_ocl->upload( uff_ocl->ibuff_neighCell,        (int*)  (ffu.neighCell            + i0a), uff_ocl->nAtoms,      i0a, bPrint );
-        err|= uff_ocl->upload( uff_ocl->ibuff_neighBs,          (int*)  (ffu.neighBs              + i0a), uff_ocl->nAtoms,      i0a, bPrint );
+        err|= uff_ocl->upload( uff_ocl->ibuff_REQs,      REQs                     + i0a, uff_ocl->nAtoms, i0a, bPrint );
+        err|= uff_ocl->upload( uff_ocl->ibuff_neighs,    host_neighs_UFF.data()    + i0a, uff_ocl->nAtoms, i0a, bPrint );
+        err|= uff_ocl->upload( uff_ocl->ibuff_neighCell, host_neighCell_UFF.data() + i0a, uff_ocl->nAtoms, i0a, bPrint );
+        err|= uff_ocl->upload( uff_ocl->ibuff_neighBs,   host_neighBs_UFF.data()   + i0a, uff_ocl->nAtoms, i0a, bPrint );
+        if(ffu.sr_model!=0){
+            if(!excl || !srParams || uff_ocl->ibuff_excl<0 || uff_ocl->ibuff_srParams<0){ printf("ERROR upload_uff_sys: missing PN buffers\n"); exit(EXIT_FAILURE); }
+            err|= uff_ocl->upload( uff_ocl->ibuff_excl, excl + i0a*EXCL_MAX, uff_ocl->nAtoms*EXCL_MAX, i0a*EXCL_MAX, bPrint );
+            err|= uff_ocl->upload( uff_ocl->ibuff_srParams, srParams + i0a, uff_ocl->nAtoms, i0a, bPrint );
+        }
         if(uff_ocl->nBonds>0){
             err|= uff_ocl->upload( uff_ocl->ibuff_bonAtoms,     (int*)  (host_bon_atoms.data()    + i0b), uff_ocl->nBonds,      i0b, bPrint );
             err|= uff_ocl->upload( uff_ocl->ibuff_bonParams,    (float*)(host_bon_params.data()   + i0b), uff_ocl->nBonds,      i0b, bPrint );
@@ -1001,6 +1009,7 @@ void upload_uff_sys( int isys, bool bParams, bool bForces, bool bVel, bool blvec
     }
     err |= uff_ocl->finishRaw();
     OCL_checkError(err, "MolWorld_sp3_multi::upload_uff_sys().finish");
+    bUFF_gpu_coords_resident = true; // per-replica upload also establishes residency
 }
 
 void upload_uff( bool bParams, bool bForces, bool bVel, bool blvec, bool bPrint=false ){
@@ -1066,16 +1075,19 @@ void upload_uff( bool bParams, bool bForces, bool bVel, bool blvec, bool bPrint=
         OCL_checkError(err, "MolWorld_sp3_multi::upload_uff().PN");
     }
     err |= uff_ocl->finishRaw(); OCL_checkError(err, "MolWorld_sp3_multi::upload_uff().finish");
+    // Explicit upload owns GPU coords — first public run() must NOT re-pack from W.ffu (wipes distinct poses).
+    bUFF_gpu_coords_resident = true;
 }
 
 void download_uff_sys( int isys, bool bForces, bool bVel ){
+    if(isys<0 || isys>=nSystems){ printf("ERROR download_uff_sys: replica %i outside [0,%i)\n", isys, nSystems); exit(EXIT_FAILURE); }
     int i0a = isys * uff_ocl->nAtoms;
-    uff_ocl->download( uff_ocl->ibuff_apos, (float*)(atoms+i0a), uff_ocl->nAtoms );
-    if(bForces){ uff_ocl->download( uff_ocl->ibuff_fapos, (float*)(aforces+i0a), uff_ocl->nAtoms ); }
-    // download GPU-computed hneigh (float4) for parity/debugging
-    uff_ocl->download( uff_ocl->ibuff_hneigh, (float*)(hneigh_ocl + i0a*4), uff_ocl->nAtoms*4 );
-    //if(bVel   ){ uff_ocl->download( uff_ocl->ibuff_avel,  (float*)(avel+i0a),    uff_ocl->nAtoms ); } // not implemented yet
-    uff_ocl->finishRaw();
+    int err = uff_ocl->download( uff_ocl->ibuff_apos, atoms+i0a, uff_ocl->nAtoms, i0a );
+    if(bForces){ err |= uff_ocl->download( uff_ocl->ibuff_fapos, aforces+i0a, uff_ocl->nAtoms, i0a ); }
+    if(bVel   ){ err |= uff_ocl->download( uff_ocl->ibuff_avel,  avel+i0a,    uff_ocl->nAtoms, i0a ); }
+    err |= uff_ocl->download( uff_ocl->ibuff_hneigh, hneigh_ocl+i0a*4, uff_ocl->nAtoms*4, i0a*4 );
+    err |= uff_ocl->finishRaw();
+    OCL_checkError(err, "MolWorld_sp3_multi::download_uff_sys");
 }
 
 
@@ -1483,19 +1495,18 @@ double eval_UFF_ocl( int niter=1 ){
         if(ffu.bDoBond){ uff_ocl->eval(false); } // ADD onto NB/PN
     }
     uff_ocl->finishRaw();
-    // ibuff_energies is allocated but NO UFF/PN kernel writes it — downloading it returned 0 while
-    // forces were nonzero (confirmed 2026-12-04). Reduce atom force .w lanes instead.
-    // Bond kernel accumulates full bond E on EACH endpoint (directed neigh visit) → sum(E_b)=2*E_bonds;
-    // angle/dihedral pieces via assemble ADD half-ish into .w. Halve the atom-.w sum as a provisional
-    // total; NOT bit-identical to CPU UFF.Etot — use for nonzero/finite gates only until channel ownership is fixed.
+    // ibuff_energies unused — reduce atom force .w. Channel ownership (UFF.cl):
+    //   bonds: each directed endpoint writes 0.5*(E-Enb) → sum_ia = E_bonds once
+    //   angles/dihedrals/inv: E/n_sites on each fint piece → assemble sums to E once
+    //   PN/LJ nonbond: half-share pair energy in .w → sum_ia = E_nb once
+    // Therefore Etot = sum_ia fapos.w with NO extra host half-factor.
     if(!aforces){ printf("ERROR eval_UFF_ocl: aforces host buffer null => Exit()\n"); exit(EXIT_FAILURE); }
     uff_ocl->download( uff_ocl->ibuff_fapos, (float*)aforces );
     uff_ocl->finishRaw();
-    double Esum = 0.0;
+    double Etot = 0.0;
     const int nAt = uff_ocl->nAtoms; // replica 0
-    for(int ia=0; ia<nAt; ia++){ Esum += (double)aforces[ia].w; }
-    const double Etot = 0.5 * Esum;
-    if(verbosity>0) printf("eval_UFF_ocl: Etot≈%g eV (0.5*sum fapos.w; ibuff_energies unused)\n", Etot);
+    for(int ia=0; ia<nAt; ia++){ Etot += (double)aforces[ia].w; }
+    if(verbosity>0) printf("eval_UFF_ocl: Etot=%g eV (sum fapos.w; bond half at write)\n", Etot);
     return Etot;
 }
 
@@ -1886,13 +1897,15 @@ void setup_MMFFf4_ocl(){
     if(!task_cleanF)   task_cleanF = ocl.setup_cleanForceMMFFf4 ( ffl.natoms, ffl.nnode       );
     if(!task_move  )   task_move   = ocl.setup_updateAtomsMMFFf4( ffl.natoms, ffl.nnode       );
     if(!task_print )   task_print  = ocl.setup_printOnGPU       ( ffl.natoms, ffl.nnode       );
-    // OPEN (2026-12-04 review): C++ multi still binds legacy getMMFFf4. PyOpenCL production uses
-    // getMMFFf4PN (PN linear-angle / epair Ksp). Cross-host bonded+PN force parity is unverified
-    // until setup_getMMFFf4PN is wired here. PN nonbond path is separate and active.
-    if( ffl.sr_model!=0 ){
-        printf("WARNING setup_MMFFf4_ocl: sr_model=%i but bonded task is legacy getMMFFf4 (not getMMFFf4PN) — bonded PN law may disagree with pyOpenCL\n", ffl.sr_model);
+    // PN active => getMMFFf4PN (linear-angle / epair Ksp); legacy getMMFFf4 otherwise. Matches pyOpenCL run_step_PN.
+    if(!task_MMFF){
+        if( ffl.sr_model!=0 ){
+            printf("setup_MMFFf4_ocl: sr_model=%i => binding getMMFFf4PN (PN bonded law)\n", ffl.sr_model);
+            task_MMFF = ocl.setup_getMMFFf4PN( ffl.natoms, ffl.nnode, bPBC );
+        }else{
+            task_MMFF = ocl.setup_getMMFFf4( ffl.natoms, ffl.nnode, bPBC );
+        }
     }
-    if(!task_MMFF  )   task_MMFF   = ocl.setup_getMMFFf4        ( ffl.natoms, ffl.nnode, bPBC );
 
     Vec3i nPBC_=nPBC; if(!bPBC){ nPBC_=Vec3iZero; }; printf( "MolWorld_sp3_multi::setup_MMFFf4_ocl() bPBC=%i nPBC(%i,%i,%i) n", bPBC, nPBC_.x,nPBC_.y,nPBC_.z );
 
@@ -2319,7 +2332,8 @@ int run_ocl_opt( int niter, double Fconv=1e-6 ){
     bool dovdW=true;
     //bool dovdW=false;
     ocl.bSubtractVdW = (!bExclusion2);
-    if(task_MMFF){
+    // getMMFFf4PN has no bSubtractVdW arg (hardcoded 0); only legacy getMMFFf4 takes arg index 16
+    if(task_MMFF && ffl.sr_model==0){
         //printf("run_ocl_opt() clSetKernelArg bSubtractVdW=%i\n", ocl.bSubtractVdW);
         int err_set = clSetKernelArg( ocl.kernels[task_MMFF->ikernel], 16, sizeof(int), &ocl.bSubtractVdW );
         OCL_checkError(err_set, "run_ocl_opt.set_bSubtractVdW");
