@@ -55,12 +55,13 @@ alpha_blend_modes={
     #"maximum"    :(GL_MAX, GL_ONE, GL_ONE)
 }
 
-def rotation_to_gl_matrix( rotation_obj):
-    mat3x3 = rotation_obj.as_matrix()
+def rotation_to_gl_matrix(rotation_obj, translation=None):
+    """Column-major 4x4 for glUniformMatrix4fv(..., transpose=GL_FALSE)."""
     mat4x4 = np.eye(4, dtype=np.float32)
-    mat4x4[:3, :3] = mat3x3
-    #return mat4x4.flatten(order='F').copy()
-    return mat4x4.copy()
+    mat4x4[:3, :3] = rotation_obj.as_matrix()
+    if translation is not None:
+        mat4x4[0, 3] = float(translation[0]); mat4x4[1, 3] = float(translation[1]); mat4x4[2, 3] = float(translation[2])
+    return np.asfortranarray(mat4x4)
 
 def set_ogl_blend_mode(mode, depth_test=True):
     #print("set_ogl_blend_mode", mode)
@@ -493,7 +494,9 @@ class BaseGLWidget(QOpenGLWidget):
 
         self.zoom_factor    = 10.0  # Initial zoom
         self.orientation    = R.identity()
+        self.pan            = np.zeros(3, dtype=np.float64)  # model-space translation after rotation
         self.last_mouse_pos = None
+        self._drag_mode     = None  # 'rotate' | 'pan'
         self.shader_program = None
         self.default_sphere_mesh = None # For common sphere rendering
 
@@ -606,11 +609,11 @@ class BaseGLWidget(QOpenGLWidget):
         #print("BaseGLWidget.paintGL_base()")
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
         
-        # Camera / View transformation
+        # Camera / View transformation (orbit trackball: rotate+pan in model, camera on +Z)
         self.camera_pos = QVector3D(0, 0, self.zoom_factor)
         self.view_matrix.setToIdentity()
         self.view_matrix.lookAt(self.camera_pos, QVector3D(0, 0, 0), QVector3D(0, 1, 0))
-        self.model_matrix = rotation_to_gl_matrix(self.orientation)
+        self.model_matrix = rotation_to_gl_matrix(self.orientation, self.pan)
 
         programs_to_update = self.all_shader_programs
         
@@ -729,54 +732,65 @@ class BaseGLWidget(QOpenGLWidget):
         self.projection_matrix.perspective(45.0, aspect_ratio, 0.1, 200.0)
 
     def mousePressEvent(self, event):
-        if event.buttons() == Qt.LeftButton:
-            self.last_mouse_pos = event.pos()
+        self.last_mouse_pos = event.pos()
+        mods = event.modifiers()
+        if event.button() == Qt.MiddleButton or (event.button() == Qt.LeftButton and (mods & Qt.ShiftModifier)):
+            self._drag_mode = 'pan'
+        elif event.button() == Qt.LeftButton:
+            self._drag_mode = 'rotate'
+        else:
+            self._drag_mode = None
+
+    def mouseReleaseEvent(self, event):
+        self.last_mouse_pos = None
+        self._drag_mode = None
 
     def mouseMoveEvent(self, event):
-        if event.buttons() == Qt.LeftButton and self.last_mouse_pos:
-            p1 = self._project_to_sphere(self.last_mouse_pos.x(), self.last_mouse_pos.y())
-            p2 = self._project_to_sphere(event.x(), event.y())
-            
-            rotation_axis = np.cross(p1, p2)
-            rotation_axis_norm = np.linalg.norm(rotation_axis)
-
-            if rotation_axis_norm > 1e-6:
-                rotation_axis /= rotation_axis_norm
-                dot_product = np.dot(p1, p2)
-                rotation_angle = np.arccos(np.clip(dot_product, -1.0, 1.0))
-                delta_rotation = R.from_rotvec(rotation_angle * rotation_axis)
-                self.orientation = delta_rotation * self.orientation
-            
-            self.last_mouse_pos = event.pos()
-            self.update()
+        if self.last_mouse_pos is None or self._drag_mode is None: return
+        x0, y0 = self.last_mouse_pos.x(), self.last_mouse_pos.y()
+        x1, y1 = event.x(), event.y()
+        if self._drag_mode == 'rotate':
+            p1 = self._project_to_sphere(x0, y0)
+            p2 = self._project_to_sphere(x1, y1)
+            axis = np.cross(p1, p2)
+            nrm = np.linalg.norm(axis)
+            if nrm > 1e-8:
+                axis /= nrm
+                ang = np.arccos(np.clip(np.dot(p1, p2), -1.0, 1.0))
+                self.orientation = R.from_rotvec(ang * axis) * self.orientation
+        elif self._drag_mode == 'pan':
+            # Screen-space pan → camera right/up at current zoom (scale ~ viewport)
+            h = max(self.height(), 1)
+            s = self.zoom_factor * 2.0 / h
+            dx = (x1 - x0) * s
+            dy = (y0 - y1) * s  # Qt y down
+            # pan in view/camera axes so motion matches mouse; undo current model rotation
+            right = self.orientation.inv().apply([1.0, 0.0, 0.0])
+            up    = self.orientation.inv().apply([0.0, 1.0, 0.0])
+            self.pan += right * dx + up * dy
+        self.last_mouse_pos = event.pos()
+        self.update()
 
     def wheelEvent(self, event):
         delta = event.angleDelta().y()
-        self.zoom_factor -= delta * 0.01 
-        self.zoom_factor = max(1.0, min(self.zoom_factor, 100.0)) # Clamp zoom
+        self.zoom_factor *= 0.9 if delta > 0 else (1.0 / 0.9 if delta < 0 else 1.0)
+        self.zoom_factor = max(0.5, min(self.zoom_factor, 200.0))
         self.update()
 
     def _project_to_sphere(self, x, y):
-        width = self.width()
-        height = self.height()
-        radius = min(width, height) * 0.4 
-
-        vx = (x - width / 2.0) / radius
-        vy = (height / 2.0 - y) / radius 
-
-        vz_squared = 1.0 - vx * vx - vy * vy
-        if vz_squared > 0:
-            vz = np.sqrt(vz_squared)
+        """Bell trackball: unit sphere for r²≤½, hyperbolic sheet outside (stable at rim)."""
+        w = max(self.width(), 1); h = max(self.height(), 1)
+        s = 0.5 * min(w, h)  # ball radius in pixels
+        vx = (x - 0.5 * w) / s
+        vy = (0.5 * h - y) / s
+        r2 = vx * vx + vy * vy
+        if r2 <= 0.5:
+            vz = np.sqrt(max(1.0 - r2, 0.0))
         else:
-            norm_xy = np.sqrt(vx*vx + vy*vy)
-            if norm_xy > 1e-6: 
-                vx /= norm_xy
-                vy /= norm_xy
-            vz = 0.0
-        
-        p = np.array([vx, vy, vz])
-        norm_p = np.linalg.norm(p)
-        return p / norm_p if norm_p > 1e-6 else np.array([0.0, 0.0, 1.0])
+            vz = 0.5 / np.sqrt(r2)
+        p = np.array([vx, vy, vz], dtype=np.float64)
+        n = np.linalg.norm(p)
+        return p / n if n > 1e-12 else np.array([0.0, 0.0, 1.0])
 
     def draw_scene(self):
         # This method MUST be overridden by derived classes to perform actual drawing.

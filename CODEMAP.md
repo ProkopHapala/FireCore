@@ -108,7 +108,7 @@ Each test directory is a self-contained workspace with its own `run.sh` and `AGE
 ### Force Field Tests
 - **`tests/tUFF/`** — UFF force field CPU/GPU parity validation.
 - **`tests/tMMFF/`** — MMFFsp3 force field, GridFF surface potentials, molecule-surface interactions, rigid-body dynamics, AFM/STM simulation pipelines.
-- **`tests/tMMFF/epair/`** — FitREQ_PN H-bond correction harness (SR3+H2): scan acceptance, PBC, UFF/MMFF CPU/GPU smokes, #48 scale movies/benches, CG/AT break scan. README: [`tests/tMMFF/epair/README.md`](tests/tMMFF/epair/README.md). User guide: [`doc/Topics/HbondEpair/UserGuide_PN_MMFF_UFF.md`](doc/Topics/HbondEpair/UserGuide_PN_MMFF_UFF.md). Campaign: [`doc/Tasks/HbondEpair/done/scale_campaign_2026-12-04.md`](doc/Tasks/HbondEpair/done/scale_campaign_2026-12-04.md).
+- **`tests/tMMFF/epair/`** — FitREQ_PN H-bond correction harness (SR3+H2): scan acceptance, PBC, UFF/MMFF CPU/GPU smokes, #48 scale movies/benches, CG/AT break scan, **FIRE e2e movies** (`relax_scale_fire_movies.py` → `out_relax/fire_movies/`). README: [`tests/tMMFF/epair/README.md`](tests/tMMFF/epair/README.md). User guide: [`doc/Topics/HbondEpair/UserGuide_PN_MMFF_UFF.md`](doc/Topics/HbondEpair/UserGuide_PN_MMFF_UFF.md). Campaigns: [`scale_campaign_2026-12-04.md`](doc/Tasks/HbondEpair/done/scale_campaign_2026-12-04.md), [`gpu_relax_fire_campaign_2026-12-09.md`](doc/Tasks/HbondEpair/done/gpu_relax_fire_campaign_2026-12-09.md). View Paolo-typed traj: `python -u -m pyBall.GUI.MolViewer -f …`.
 - **`tests/tMMFFsp3/`** — MMFFsp3-specific unit tests.
 - **`tests/tMMFFmulti/`** — Multi-system GPU MMFF evaluation.
 - **`tests/tEFF/`** — eFF (electron force field) and RARFF reactive force field CPU/GPU parity.
@@ -155,7 +155,7 @@ Cross-language, cross-framework audits of scattered implementations. These are t
 - **`forcefields_overview.md`** — High-level taxonomy of all force fields.
 - **`intramolecular_forcefields.md`** — Bonded force fields (UFF, MMFFsp3, XPBD, ProjectiveDynamics).
 - **`nonbonding_forcefields.md`** — Non-bonded interactions (NBFF, FMM, Coulomb, LJ).
-- **`hbond_epair_correction.md`** — Directional H-bond epair/PN topic map (links user guide + scale campaign).
+- **`hbond_epair_correction.md`** — Directional H-bond epair/PN topic map (user guide, scale + FIRE campaigns, open issues).
 - **`surface_interactions.md`** — Molecule-surface interactions (GridFF, FAF, Surface.cl).
 - **`RigidSurfPotential_GridFF.md`** — GridFF and rigid surface potential systems.
 - **`forcefields_web_implementation.md`** — WebGL/WebGPU force field kernels.

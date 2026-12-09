@@ -1,7 +1,7 @@
 from re import S
 import sys
 import numpy as np
-from PyQt5.QtWidgets import (QApplication, QVBoxLayout, QHBoxLayout, QWidget, QSlider, QLabel, QComboBox)
+from PyQt5.QtWidgets import (QApplication, QVBoxLayout, QHBoxLayout, QWidget, QSlider, QLabel, QComboBox)  # QVBoxLayout used by MolViewer layout
 from PyQt5.QtCore    import Qt
 import argparse
 import os
@@ -9,7 +9,7 @@ import os
 sys.path.append("../../") # To find pyBall
 from pyBall import elements
 from pyBall.GUI.GLGUI import BaseGLWidget, InstancedData, set_ogl_blend_mode, disable_blend, alpha_blend_modes, GLobject, rotation_to_gl_matrix
-from pyBall.OGL.BaseGUI import BaseGUI
+from pyBall.GUI.BaseGUI import BaseGUI
 from pyBall.atomicUtils import findAllBonds, findBondsNP
 
 import OpenGL.GL as GL
@@ -55,7 +55,7 @@ class MolViewerWidget(BaseGLWidget):
         self.shader_program_sphere_raytrace = None
         self.shader_program_sphere_max_vol = None
         self.instance_data_dirty = True
-        self.electron_names = set(["E", "e", "e2", "e+", "e-"])
+        self.electron_names = set(elements.EPAIR_SYMBOLS)  # E/e2 + PN movie He/Li/X
         self.render_modes = {}
         self.current_render_mode_key = None
 
@@ -91,13 +91,8 @@ class MolViewerWidget(BaseGLWidget):
         self.all_shader_programs.append(self.shader_program_sphere_raytrace)
         self.all_shader_programs.append(self.shader_program_sphere_max_vol)
             
-        # Initialize bond rendering
-        vert_bond = open(shader_folder + "/cylinder.glslv").read()
-        frag_bond = open(shader_folder + "/cylinder.glslf").read()
-        self.bond_shader = self.compile_shader_program(vert_bond, frag_bond)
-
-        self.all_shader_programs.append(self.bond_shader)
-
+        # Bonds: GL_LINES via GLobject + simple shader (cylinder.glslv was never shipped; MolecularBrowser uses instances.glslv+cylinder.glslf for stick bonds)
+        self.bond_shader = None
         self.bonds = GLobject(components=[3], mode=GL.GL_LINES)
         
         # Define render modes after shaders are compiled
@@ -126,11 +121,15 @@ class MolViewerWidget(BaseGLWidget):
         self.elec_instances.associate_mesh(sphere_mesh)
         self.elec_instances.setup_instance_vbos(atribs)
 
-        self.font_atlas_tex = self.load_texture(shader_folder + "/font_atlas.png")
-        print(f"DEBUG: font_atlas_tex loaded: {self.font_atlas_tex}")
-        with open(shader_folder + "/font_atlas.json") as f:
-            self.font_atlas_data = json.load(f)
-        print(f"DEBUG: font_atlas_data loaded: {self.font_atlas_data}")
+        # Optional labels (generate via: python3 pyBall/GUI/make_font.py)
+        atlas_png = shader_folder + "/font_atlas.png"
+        atlas_json = shader_folder + "/font_atlas.json"
+        self.font_atlas_tex = self.load_texture(atlas_png) if os.path.isfile(atlas_png) else 0
+        self.font_atlas_data = None
+        if os.path.isfile(atlas_json):
+            with open(atlas_json) as f: self.font_atlas_data = json.load(f)
+        else:
+            print(f"WARNING: {atlas_json} missing — atom labels disabled (run pyBall/GUI/make_font.py)", flush=True)
 
     def cleanupGL(self):
         super().cleanupGL()
@@ -206,21 +205,20 @@ class MolViewerWidget(BaseGLWidget):
             epos,erad,ecol,ename=[],[],[],[]
             if na > 0:
                 for i in range(na):
-                    atom_symbol = es[i]
-                    print(f"i: {i}, atom_symbol: {atom_symbol}")
+                    atom_symbol = elements.to_element_symbol(es[i])
                     current_radius = self.trj[frame_idx][3][i]
-                    rec = elements.ELEMENT_DICT[atom_symbol]
-                    #r_col, g_col, b_col = elements.ELEMENTS[ elements.ELEMENT_DICT[atom_symbol] ][1][:3]
-                    r_col, g_col, b_col = self.hex2rgb(rec[elements.index_color][1:])
-                    if atom_symbol == "e":
+                    if atom_symbol in self.electron_names:
+                        r_col, g_col, b_col = elements.epair_rgb(atom_symbol)
                         epos.append(ps[i])
-                        erad.append(current_radius)
+                        erad.append(elements.EPAIR_RADIUS)
                         ecol.append([r_col, g_col, b_col, self.opacity])
                         ename.append(atom_symbol)
-                    else: 
+                    else:
+                        rec = elements.ELEMENT_DICT[atom_symbol]
+                        r_col, g_col, b_col = self.hex2rgb(rec[elements.index_color][1:])
                         apos.append(ps[i])
                         arad.append(current_radius)
-                        acol.append([r_col, g_col, b_col, self.opacity])
+                        acol.append([r_col, g_col, b_col, 1.0])
                         aname.append(atom_symbol)
             frame_data.atoms = [np.array(apos,dtype=dtype), np.array(arad,dtype=dtype), np.array(acol,dtype=dtype), aname]
             frame_data.electrons = [np.array(epos,dtype=dtype), np.array(erad,dtype=dtype), np.array(ecol,dtype=dtype), ename]
@@ -280,24 +278,20 @@ class MolViewerWidget(BaseGLWidget):
         self.use_simple_shader()
         self.bonds.draw()
 
-        # --- Render Atom Labels ---
-        if (self.atom_labels is None) or (self.atom_labels.dirty):
-            atom_positions, _, _, atom_enames = self.frames_data[self.current_frame_index].atoms
-            self.atom_labels = self.make_labels( atom_positions, atom_enames )
-
-        if self.atom_labels.nelements > 0:
-
-            # --- DEBUG: Force GL state to a known-good configuration ---
-            GL.glDisable(GL.GL_CULL_FACE)
-            GL.glDisable(GL.GL_SCISSOR_TEST)
-            GL.glColorMask(GL.GL_TRUE, GL.GL_TRUE, GL.GL_TRUE, GL.GL_TRUE)
-            GL.glDisable(GL.GL_DEPTH_TEST)
-
-            self.use_text_shader()
-            self.atom_labels.draw()
-
-            GL.glEnable(GL.GL_DEPTH_TEST) # <<< DEBUG: Re-enable depth test
-            GL.glDisable(GL.GL_BLEND)
+        # --- Render Atom Labels (optional; needs font_atlas.*) ---
+        if self.font_atlas_data is not None and self.font_atlas_tex:
+            if (self.atom_labels is None) or (self.atom_labels.dirty):
+                atom_positions, _, _, atom_enames = self.frames_data[self.current_frame_index].atoms
+                self.atom_labels = self.make_labels( atom_positions, atom_enames )
+            if self.atom_labels is not None and self.atom_labels.nelements > 0:
+                GL.glDisable(GL.GL_CULL_FACE)
+                GL.glDisable(GL.GL_SCISSOR_TEST)
+                GL.glColorMask(GL.GL_TRUE, GL.GL_TRUE, GL.GL_TRUE, GL.GL_TRUE)
+                GL.glDisable(GL.GL_DEPTH_TEST)
+                self.use_text_shader()
+                self.atom_labels.draw()
+                GL.glEnable(GL.GL_DEPTH_TEST)
+                GL.glDisable(GL.GL_BLEND)
 
     def use_shader(self, shader_prog_id):
         GL.glUseProgram(shader_prog_id)
@@ -308,6 +302,8 @@ class MolViewerWidget(BaseGLWidget):
             self.current_frame_index = frame_idx
             self.instance_data_dirty = True
             self.label_data_dirty    = True
+            if self.atom_labels is not None: self.atom_labels.dirty = True
+            if self.bonds is not None: self.bonds.dirty = True
             self.update()
 
     def set_opacity(self, opacity_percent):
@@ -368,44 +364,60 @@ class MolViewerWidget(BaseGLWidget):
 class MolViewer(BaseGUI):
     def __init__(self, trj=None):
         super().__init__("Modern OpenGL Molecular Viewer")
-        self.setGeometry(100, 100, 800, 600)
+        self.setGeometry(100, 100, 960, 640)
 
-        main_layout = QHBoxLayout(self.main_widget)
-        main_layout.setContentsMargins(0, 0, 0, 0)
-        main_layout.setSpacing(0)
+        root = QVBoxLayout(self.main_widget)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        # Top: viewport + thin side tools
+        top = QHBoxLayout(); top.setContentsMargins(0, 0, 0, 0); top.setSpacing(2)
+        root.addLayout(top, 1)
 
         self.gl_widget = MolViewerWidget()
-        main_layout.addWidget(self.gl_widget, 1)
+        top.addWidget(self.gl_widget, 1)
 
-        self.controls_panel = QWidget()
+        self.controls_panel = QWidget(); self.controls_panel.setFixedWidth(120)
         self.controls_layout = QVBoxLayout(self.controls_panel)
-        self.controls_layout.setContentsMargins(0, 0, 0, 0)
-        self.controls_layout.setSpacing(0)
-        main_layout.addWidget(self.controls_panel, 0)
+        self.controls_layout.setContentsMargins(4, 4, 4, 4); self.controls_layout.setSpacing(4)
+        top.addWidget(self.controls_panel, 0)
 
         self.gl_widget.trj = trj
-        self.gl_widget.update()
-        if self.gl_widget.trj:
-            # The slider range needs to be set after trj is loaded and its length is known
-            self.frame_slider = self.slider(0, 1, 100, 0, len(self.gl_widget.trj) - 1, layout=self.controls_layout, label="Frame", callback=self.gl_widget.set_frame)
-        else:
-            self.frame_slider = self.slider(0, 1, 100, 0, 100, layout=self.controls_layout, label="Frame", callback=self.gl_widget.set_frame) # Default range
-        self.opacity_slider = self.slider(50, 1, 100, 0, 100, layout=self.controls_layout, label="Opacity", callback=self.gl_widget.set_opacity)
-        self.gl_widget.precalculate_frames_data()
-        self.gl_widget.update()
-        self.gl_widget.main_window = self
-        self.render_mode_combo = self.comboBox(items=self.gl_widget.render_modes.keys(), callback=self.on_render_mode_changed, layout=self.controls_layout)
+        nfr = max(len(trj) - 1, 0) if trj else 0
+        self.nfr = nfr
 
-        # Add Save Image and Quit buttons
+        self.label("Opacity", layout=self.controls_layout)
+        self.opacity_slider = QSlider(Qt.Horizontal)
+        self.opacity_slider.setMinimum(0); self.opacity_slider.setMaximum(100); self.opacity_slider.setValue(50)
+        self.opacity_slider.setFixedHeight(18)
+        self.opacity_slider.valueChanged.connect(self.gl_widget.set_opacity)
+        self.controls_layout.addWidget(self.opacity_slider)
+        self.gl_widget.main_window = self
+        self.render_mode_combo = self.comboBox(items=[], callback=self.on_render_mode_changed, layout=self.controls_layout)
         self.button("Save Image", callback=lambda: self.gl_widget.save_gl_frame_to_image(), layout=self.controls_layout)
         self.button("Quit", callback=self.close, layout=self.controls_layout)
         self.controls_layout.addStretch(1)
 
-        # self.gl_widget.initializeGL()
-        # self.render_mode_combo.addItems(self.gl_widget.render_modes.keys())
-        # self.render_mode_combo.setCurrentText(self.gl_widget.current_render_mode_key)
+        # Bottom: compact video-style scrubber under the whole image
+        scrub = QWidget(); scrub.setFixedHeight(28)
+        scrub_l = QHBoxLayout(scrub); scrub_l.setContentsMargins(6, 2, 6, 2); scrub_l.setSpacing(6)
+        self.frame_label = QLabel(f"0/{nfr}")
+        self.frame_label.setFixedWidth(56)
+        self.frame_slider = QSlider(Qt.Horizontal)
+        self.frame_slider.setMinimum(0); self.frame_slider.setMaximum(nfr); self.frame_slider.setValue(0)
+        self.frame_slider.setFixedHeight(18)
+        self.frame_slider.valueChanged.connect(self._on_frame_changed)
+        scrub_l.addWidget(self.frame_label, 0)
+        scrub_l.addWidget(self.frame_slider, 1)
+        root.addWidget(scrub, 0)
 
+        self.gl_widget.precalculate_frames_data()
+        self.gl_widget.update()
         self.show()
+
+    def _on_frame_changed(self, iframe):
+        self.frame_label.setText(f"{iframe}/{self.nfr}")
+        self.gl_widget.set_frame(iframe)
 
     def on_render_mode_changed(self, text):
         self.gl_widget.set_render_mode(text)
@@ -416,34 +428,26 @@ if __name__ == '__main__':
     import sys
     import argparse
     from .. import atomicUtils as au
+    from .. import elements
 
-    # Run Like this:
-    #   python -u -m pyBall.GUI.MolViewer -f ./tests/tEFF/H2O_relaxation.xyz         | tee OUT
-    #   python -u -m pyBall.GUI.MolViewer -f ./cpp/common_resources/xyz/uracil.xyz   | tee OUT
-    #   python -u -m pyBall.GUI.MolViewer -f ./cpp/common_resources/xyz/thymine.xyz  | tee OUT
-    #   python -u -m pyBall.GUI.MolViewer -f ./cpp/common_resources/xyz/adenine.xyz  | tee OUT
-    #   python -u -m pyBall.GUI.MolViewer -f ./cpp/common_resources/xyz/citosine.xyz | tee OUT
-    #   python -u -m pyBall.GUI.MolViewer -f ./cpp/common_resources/xyz/guanine.xyz  | tee OUT
-    #   python -u -m pyBall.GUI.MolViewer -f ./cpp/common_resources/xyz/CG.xyz       | tee OUT
-    #   python -u -m pyBall.GUI.MolViewer -f ./cpp/common_resources/xyz/PTCDA.xyz    | tee OUT
+    # Run from repo root:
+    #   python -u -m pyBall.GUI.MolViewer -f ./tests/tMMFF/epair/out_relax/break_scan/CG_break_scan.xyz
+    #   python -u -m pyBall.GUI.MolViewer -f ./tests/tEFF/H2O_relaxation.xyz
+    #   python -u -m pyBall.GUI.MolViewer -f ./cpp/common_resources/xyz/CG.xyz
 
-    # relative path to the directory with the molecules
-    # /home/prokop/git/FireCore/cpp/common_resources/xyz/
-    dir_path = "../../cpp/common_resources/xyz/"
-    dir_path = "../../cpp/common_resources/xyz_mini/"
-    this_path = os.path.dirname(os.path.abspath(__file__))
-    # resolve the full absolute path
-    dir_path = os.path.abspath(os.path.join(this_path, dir_path))
-    
     parser = argparse.ArgumentParser(description="Modern OpenGL Molecular Viewer")
     parser.add_argument("-f", "--file", type=str, help="Path to the XYZ trajectory file", default=None) # Default to None
     args = parser.parse_args()
+    if not args.file:
+        raise SystemExit("ERROR: provide -f path/to/movie.xyz")
 
     trj = au.load_xyz_movie(args.file)
     trj = au.trj_to_ename(trj)
+    trj = au.trj_normalize_enames(trj)  # Paolo C_R→C; keep He/Li/X epair dummies
     trj = au.trj_fill_radius(trj, bVdw=True, rFactor=0.001, rmin=0.05) # Adjusted rFactor for visibility
     #trj = au.trj_fill_radius(trj, bVdw=False, rFactor=1.0)
-    print( "trj[0]: ", trj[0])
+    nE = sum(1 for e in trj[0][0] if e in elements.EPAIR_SYMBOLS)
+    print(f"loaded {len(trj)} frames, {len(trj[0][0])} sites/frame ({nE} epair dummies)", flush=True)
 
     app = QApplication(sys.argv)
     viewer = MolViewer(trj=trj)

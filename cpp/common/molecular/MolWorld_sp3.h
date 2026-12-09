@@ -1537,6 +1537,9 @@ void printPBCshifts(){
                 }else{
                     ffu.makeSecondNeighs();
                 }
+                // Exclusion2 and bonded NB-subtract are mutually exclusive: excl already drops 1-2/1-3 from NB;
+                // leaving subtract on injects -LJ into bonded forces → Flim blow-up on GPU (bSub baked at setup_kernels).
+                ffu.setNonBondStrategy( bNonBondNeighs*2-1, /*bExclude2=*/true );
                 ffu.printSecondNeighs();
             }
             ffu.atomForceFunc = [&](int ia,const Vec3d p,Vec3d& f)->double{    

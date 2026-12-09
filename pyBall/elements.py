@@ -126,18 +126,38 @@ ELEMENTS = [
 [        111       ,        "Rg"       ,        7        ,        1        ,        "d"        ,        "Roentgenium"        ,       2.000,   2.00      ,    '#FF1493'  , 0 , 268.0 ]  ,
 [        112       ,        "Uub"      ,        7        ,        2        ,        "d"        ,        "Ununbium"           ,       2.000,   2.00      ,    '#FF1493'  , 0 , 269.0 ]  ,
 
+[        198       ,        "E"        ,        -1        ,        -1        ,     "d"        ,        "electronPair"        ,        0.5,   0.5      ,    '#00FFFF'  , 0 , 5.489e-4 ],
+[        199       ,        "X"        ,        -1        ,        -1        ,     "d"        ,        "epairDummy"          ,        0.35,  0.35     ,    '#00FFFF'  , 0 , 5.489e-4 ],
 [        200       ,        "e2"       ,        -1        ,        -1        ,     "d"        ,        "electronPair"        ,        0.5,   0.5      ,    '#F0F0F0'  , 0 , 5.489e-4 ],
 [        201       ,        "e+"       ,        -1        ,        -1        ,     "d"        ,        "electronUp"          ,        0.5,   0.5      ,    '#F0A010'  , 0 , 5.489e-4 ],
 [        202       ,        "e-"       ,        -1        ,        -1        ,     "d"        ,        "electronDown"        ,        0.5,   0.5      ,    '#10A0F0'  , 0 , 5.489e-4 ],
-]                                                                                                                                            
-                                                                                                                                             
-def elementDict( ELEMENTS ):                                                                                                                 
-	dic = { }                                                                                                                            
-	for elem in  ELEMENTS:                                                                                                               
-		dic[ elem[1] ] = elem                                                                                                       
+]
+
+# XYZ movie dummies: PN Hbond uses He=lone-pair, Li=sigma-hole; also X/E/e2 (see tests/tMMFF/epair)
+EPAIR_SYMBOLS = frozenset({"E", "e", "e2", "e+", "e-", "He", "Li", "X"})
+EPAIR_COLOR_HEX = {"He": "#00FFFF", "X": "#00FFFF", "E": "#00FFFF", "e": "#F0F0F0", "e2": "#F0F0F0", "Li": "#FFB000", "e+": "#F0A010", "e-": "#10A0F0"}
+EPAIR_RADIUS = 0.35
+
+def elementDict( ELEMENTS ):
+	dic = { }
+	for elem in  ELEMENTS:
+		dic[ elem[1] ] = elem
 	return dic
 
 ELEMENT_DICT = elementDict( ELEMENTS )
+
+def to_element_symbol(t):
+	"""Map Paolo subtypes / epair tags → XYZ symbol (C_R→C, H8→H, He/Li/X kept)."""
+	t = str(t).strip()
+	if not t: raise ValueError('to_element_symbol: empty type')
+	if t in EPAIR_SYMBOLS: return t
+	if t.startswith('E_'): return 'He'
+	if len(t) >= 2 and t[0].isalpha() and t[1].islower(): return t[0].upper() + t[1]  # Cl, Br, Si…
+	return t[0].upper()
+
+def epair_rgb(sym):
+	"""RGB in [0,1] for epair dummy display (overrides elemental He/Li colors)."""
+	return hex_to_float_rgb(EPAIR_COLOR_HEX[sym])
 
 def hex_to_float_rgb(hex_color):
     # Remove the '#' from the beginning of the string

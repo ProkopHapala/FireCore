@@ -7,6 +7,8 @@ timestamp: 2026-12-04
 
 # Scale campaign results — 2026-12-04
 
+**Follow-on (FIRE / Flim / e2e):** [gpu_relax_fire_campaign_2026-12-09.md](gpu_relax_fire_campaign_2026-12-09.md)
+
 Companion prep: [scale_systems_prep.md](scale_systems_prep.md) · PBC audit: [scale_systems_and_pbc_status.md](scale_systems_and_pbc_status.md)  
 User guide: [../../Topics/HbondEpair/UserGuide_PN_MMFF_UFF.md](../../Topics/HbondEpair/UserGuide_PN_MMFF_UFF.md)  
 Harness: [../../../tests/tMMFF/epair/README.md](../../../tests/tMMFF/epair/README.md)

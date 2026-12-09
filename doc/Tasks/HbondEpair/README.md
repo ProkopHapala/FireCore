@@ -11,6 +11,7 @@ production paths lives under Topics (not here):
 | [generalization_plan.md](generalization_plan.md) | Living G-campaign status |
 | [done/task_master.md](done/task_master.md) | Phase checklist |
 | [done/scale_campaign_2026-12-04.md](done/scale_campaign_2026-12-04.md) | #48 results, benches, break scan |
+| [done/gpu_relax_fire_campaign_2026-12-09.md](done/gpu_relax_fire_campaign_2026-12-09.md) | GPU FIRE movies, Flim policy, open-issue map |
 | [done/scale_systems_prep.md](done/scale_systems_prep.md) | Scale system prep SSOT |
 | [done/scale_systems_and_pbc_status.md](done/scale_systems_and_pbc_status.md) | PBC full-step status |
 | [done/](done/) | Closed agent cards, PBC/QC plans |

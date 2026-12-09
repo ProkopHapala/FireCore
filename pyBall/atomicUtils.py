@@ -1706,6 +1706,14 @@ def trj_to_ename(trj):
         trj[i] = (es,apos,qs,rs,comment)
     return trj
 
+def trj_normalize_enames(trj):
+    """Strip Paolo subtypes (C_R→C) and keep epair dummies (He/Li/X/E/e2)."""
+    for i in range(len(trj)):
+        es,apos,qs,rs,comment = trj[i]
+        es = [elements.to_element_symbol(e) for e in es]
+        trj[i] = (es,apos,qs,rs,comment)
+    return trj
+
 def trj_fill_radius(trj, bOnlyNAN=True, rFactor=1.0, bVdw=False, rmin=0.1 ):
     if bVdw:
         index_R = elements.index_Rvdw

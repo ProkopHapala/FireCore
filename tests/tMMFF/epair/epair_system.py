@@ -112,14 +112,9 @@ def site_geometry_report(mm, info):
 SCALE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'Paolos_Data', 'mol_xyzs_scale')
 
 def paolo_type_to_element(t):
-    """Map Paolo subtype (C_2, H8, O4, N7, …) → bare element for Jmol."""
-    t = str(t).strip()
-    if not t: raise ValueError('paolo_type_to_element: empty type')
-    if t in ('He', 'Li', 'X'): return t
-    if t.startswith('E_') or t == 'E': return 'He'  # lone-pair dummy if ever written
-    if len(t) >= 2 and t[0].isalpha() and t[1].islower():
-        return t[0].upper() + t[1]  # Cl, Br, Si…
-    return t[0].upper()  # C_2→C, H8→H, O4→O, N7→N, H_→H
+    """Map Paolo subtype (C_2, H8, O4, N7, …) → bare element for Jmol. SSOT: pyBall.elements.to_element_symbol."""
+    from pyBall.elements import to_element_symbol
+    return to_element_symbol(t)
 
 
 def write_paolo_xyz(path, types, pos, qs, comment='', lvec=None):

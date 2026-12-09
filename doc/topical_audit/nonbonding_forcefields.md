@@ -248,8 +248,9 @@ bonded energy never written by `getMMFFf4`.
 - **Validation report & postmortem**: [../DevNotes/Hbond_epair_validation_report.md](../DevNotes/Hbond_epair_validation_report.md) — mechanisms, pitfalls, open issues, how-to-run
 - Pre-implementation audit: [../DevNotes/Hbond_epair_implementation_review.md](../DevNotes/Hbond_epair_implementation_review.md)
 - GPU host pitfalls: [../DevNotes/GPU_nonbonded_host_pitfalls.md](../DevNotes/GPU_nonbonded_host_pitfalls.md)
-- Task plan: [../Tasks/HbondEpair/production_completion_plan.md](../Tasks/HbondEpair/production_completion_plan.md)
-- **Example scripts**: `tests/tMMFF/epair/` — `relax_water_dimer_movie.py` (main demo), `eval_scan_H2O.py` (acceptance test), `paolo_sr.py` (input loaders); see the folder README
+- Task plan: [../Tasks/HbondEpair/done/production_completion_plan.md](../Tasks/HbondEpair/done/production_completion_plan.md)
+- FIRE/e2e: [../Tasks/HbondEpair/done/gpu_relax_fire_campaign_2026-12-09.md](../Tasks/HbondEpair/done/gpu_relax_fire_campaign_2026-12-09.md)
+- **Example scripts**: `tests/tMMFF/epair/` — `relax_water_dimer_movie.py`, `eval_scan_H2O.py`, `relax_scale_fire_movies.py`, `paolo_sr.py`; see folder README
 
 ---
 
@@ -261,7 +262,7 @@ bonded energy never written by `getMMFFf4`.
 | **NBFF_SR (AABB)** | O(N) | Short | CPU (OpenMP) | Production |
 | **FMM (tile)** | O(N log N) | Long | OpenCL | Experimental |
 | **Ewald/PME** | O(N log N) | Long | OpenCL (partial) | Experimental |
-| **Epair SR + H2 (FitREQ_PN)** | O(N²) | Short (SRcut=4 Å) | OpenCL | Production (validated 2026-12-02) |
+| **Epair SR + H2 (FitREQ_PN)** | O(N²) | Short (SRcut=4 Å) | OpenCL | Production (scan 2026-12-02; FIRE e2e 2026-12-09) |
 
 ---
 
@@ -276,4 +277,4 @@ bonded energy never written by `getMMFFf4`.
 
 ---
 
-*Last updated: 2026-12-02 (epair/H-bond section added)*
+*Last updated: 2026-12-09 (FIRE campaign cross-link)*

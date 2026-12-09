@@ -23,7 +23,7 @@ class MolViewerWidget(BaseGLWidget):
         self.shader_program_sphere_raytrace = None
         self.shader_program_sphere_max_vol = None
         self.instance_data_dirty = True
-        self.electron_names = set(["E", "e", "e2", "e+", "e-"])
+        self.electron_names = set(elements.EPAIR_SYMBOLS)  # E/e2 + PN movie He/Li/X
         self.render_modes = {}
         self.current_render_mode_key = None
 
@@ -102,16 +102,17 @@ class MolViewerWidget(BaseGLWidget):
             epos,erad,ecol=[],[],[]
             if na > 0:
                 for i in range(na):
-                    atom_symbol = es[i]
+                    atom_symbol = elements.to_element_symbol(es[i])
                     current_radius = rs[i]
-                    element_data = elements.ELEMENT_DICT[atom_symbol]
-                    hex_color_str = element_data[elements.index_color]
-                    r_col, g_col, b_col = elements.hex_to_float_rgb(hex_color_str)
-                    if atom_symbol in self.electron_names: # Electron or transparent particle
+                    if atom_symbol in self.electron_names:
+                        r_col, g_col, b_col = elements.epair_rgb(atom_symbol)
                         epos.append(ps[i])
-                        erad.append(current_radius)
+                        erad.append(elements.EPAIR_RADIUS)
                         ecol.append([r_col, g_col, b_col, self.opacity])
-                    else: 
+                    else:
+                        element_data = elements.ELEMENT_DICT[atom_symbol]
+                        hex_color_str = element_data[elements.index_color]
+                        r_col, g_col, b_col = elements.hex_to_float_rgb(hex_color_str)
                         apos.append(ps[i])
                         arad.append(current_radius)
                         acol.append([r_col, g_col, b_col, 1.0])
@@ -245,6 +246,7 @@ if __name__ == '__main__':
 
     trj = au.load_xyz_movie(args.file)
     trj = au.trj_to_ename(trj)
+    trj = au.trj_normalize_enames(trj)
     trj = au.trj_fill_radius(trj, bVdw=True, rFactor=0.001, rmin=0.05) # Adjusted rFactor for visibility
     #trj = au.trj_fill_radius(trj, bVdw=False, rFactor=1.0)
     print( "trj.enames", trj[0])

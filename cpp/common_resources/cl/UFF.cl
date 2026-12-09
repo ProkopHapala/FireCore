@@ -67,10 +67,11 @@ inline float4 mixREQ_arithmetic( float4 REQi, float4 REQj ){
     return (float4)(R0, E0, Q, H);
 }
 
-// Force clamping (Placeholder)
+// Cap |f| to sqrt(Fmax2). Non-finite / Inf → zero (Flim/√∞ would otherwise become 0 with lost direction).
 inline float3 clampForce( float3 f, float Fmax2 ){
     float f2 = dot(f,f);
-    if(f2 > Fmax2){
+    if( (!isfinite(f2)) || (f2 > Fmax2) ){
+        if( (!isfinite(f2)) || (f2 < 1e-30f) ) return (float3)(0.f,0.f,0.f);
         f *= sqrt(Fmax2/f2);
     }
     return f;
@@ -84,7 +85,7 @@ inline float2 udiv_cmplx( float2 a, float2 b ){ return (float2)( a.x*b.x + a.y*b
 // evaluate non-covalent interaction force and energy for Lennard-Jones (Q) and Coulomb interactions of charges (Q) and hydrogen bond correction (pseudo-charges H), damping R2damp is used to avoid singularity at r=0
 inline float4 getLJQH( float3 dp, float4 REQ, float R2damp ){
     // ---- Electrostatic (damped Coulomb potential)
-    float   r2    = dot(dp,dp);
+    float   r2    = max( dot(dp,dp), 1e-12f );         // floor avoids Inf LJ at r→0 (Flim then collapses to 0)
     float   ir2_  = 1.f/(  r2 +  R2damp);              // inverse distance squared and damped
     float   Ec    =  COULOMB_CONST*REQ.z*sqrt( ir2_ ); // Ec = Q1*Q2/sqrt(r^2+R2damp)
     // --- Lennard-Jones and Hydrogen bond correction
@@ -925,15 +926,17 @@ __kernel void updateAtomsMMFFf4(
 
     float4 fe      = aforce[iaa]; // force on atom or pi-orbital
 
-    // ------ Gather Forces from back-neighbors
-    // ---- Limit Forces
+    // Store RAW force before MD force-limit (honest residual readout). Clamp affects integration only.
+    aforce[iaa] = fe;
+    // ---- Limit Forces for MD step (MDpars = dt, Flim, vel_damp). Must survive Inf from LJ singularities.
     float Flimit = MDpars.y;
-    float fr2 = dot(fe.xyz,fe.xyz);
-    if( fr2 > (Flimit*Flimit) ){  fe.xyz *= (Flimit/sqrt(fr2)); }
-
-    // =============== FORCE DONE
-    aforce[iaa] = fe;             // store force before limit
-    //aforce[iav] = float4Zero;   // clean force   : This can be done in the first forcefield run (best is NBFF)
+    if( Flimit > 0.f ){
+        float fr2 = dot(fe.xyz,fe.xyz);
+        if( (!isfinite(fr2)) || (fr2 > (Flimit*Flimit)) ){
+            if( (!isfinite(fr2)) || (fr2 < 1e-30f) ){ fe.xyz = (float3)(0.f,0.f,0.f); }
+            else { fe.xyz *= (Flimit/sqrt(fr2)); }
+        }
+    }
 
     // =============== DYNAMICS
 
@@ -1261,6 +1264,8 @@ __kernel void getNonBond_ex2(
     const float4 REQKi = REQKs    [iaa];  // non-bonded parameters
     const float3 posi  = atoms    [iaa].xyz; // position of atom
     const float  R2damp = GFFParams.x*GFFParams.x; // squared damping radius
+    const float  FmaxNB = (GFFParams.z>0.f) ? GFFParams.z : 10.f; // pair/atom NB force cap (matches ForceField::FmaxNonBonded)
+    const float  Fmax2  = FmaxNB*FmaxNB;
     float4 fe          = float4Zero;  // force on atom
 
     const cl_Mat3 lvec = lvecs[iS]; // lattice vectors for this system
@@ -1329,6 +1334,7 @@ __kernel void getNonBond_ex2(
                             int jac = (ipbc<<24) | ja;
                             if(jex!=jac){
                                 float4 fij = getLJQH( dp, REQK, R2damp );  // calculate non-bonded force between atoms using LJQH potential
+                                fij.xyz = clampForce(fij.xyz, Fmax2);      // pair cap — same role as CPU bClampNonBonded
                                 fe += fij;
                             }
                             ipbc++; 
@@ -1338,7 +1344,8 @@ __kernel void getNonBond_ex2(
                     }
                 }else {
                     if(jex!=ja){                                              // ===== if PBC is not used, it is much simpler
-                        float4 fij = getLJQH( dp, REQK, R2damp ); 
+                        float4 fij = getLJQH( dp, REQK, R2damp );
+                        fij.xyz = clampForce(fij.xyz, Fmax2);
                         fe += fij;
                     }
                 }
@@ -1348,6 +1355,7 @@ __kernel void getNonBond_ex2(
     }
 
     if(iG<natoms){
+        fe.xyz = clampForce(fe.xyz, Fmax2); // atom-total NB cap
         //if(iS==0){ printf( "GPU::getNonBond(iG=%i) fe(%g,%g,%g,%g)\n", iG, fe.x,fe.y,fe.z,fe.w ); }
         forces[iaa] += fe;        // If we don't run it as first forcefield, we need to add force to existing force
         //forces[iav] += fe;        // If we don't run it as first forcefield, we need to add force to existing force

@@ -399,6 +399,8 @@ class MMFFparams{ public:
             line = fgets( buff, 1024, pFile );
             if(line==NULL)  break;
             if(line[0]=='#')continue;
+            // skip blank/whitespace-only lines (leftover atyp.name would otherwise misreport nret=-1)
+            { const char* p=line; while(*p==' '||*p=='\t'||*p=='\r'||*p=='\n') p++; if(*p==0) continue; }
             string2AtomType( line, atyp );
             atypes.push_back(atyp);
             atomTypeNames.push_back( atyp.name );

@@ -177,8 +177,8 @@ void setExclusion2( int i ){
     printf( "MMFFmulti_lib::setExclusion2() bExclusion2=%i excl=%p\n", (int)W.bExclusion2, (void*)W.ffl.excl );
 }
 
-/// Explicit control of bonded/angle nonbond subtraction flags. PN direct exclusions require both false (validatePNActiveForEval rejects otherwise).
-/// Must be called before UFF setup_kernels (GPU binds bSub by value at setup). Also syncs ffu + OCL_UFF flags.
+/// Explicit control of bonded/angle nonbond subtraction flags. PN/Exclusion2 require both false (excl already drops 1-2/1-3).
+/// GPU kernels bind bSub by value in setup_kernels — rebind if kernels already prepared.
 void setSubtractNonBond( int bond, int ang ){
     W.ffl.bSubtractBondNonBond  = (bond>0);
     W.ffl.bSubtractAngleNonBond = (ang>0);
@@ -188,6 +188,9 @@ void setSubtractNonBond( int bond, int ang ){
     if(W.uff_ocl){
         W.uff_ocl->bSubtractNB       = W.ffu.bSubtractBondNonBond  && W.ffu.bNonBonded;
         W.uff_ocl->bSubtractNB_angle = W.ffu.bSubtractAngleNonBond && W.ffu.bNonBonded;
+        if(W.uff_ocl->bKernelPrepared){
+            W.uff_ocl->setup_kernels( (float)W.ffu.Rdamp, (float)W.ffu.FmaxNonBonded, (float)W.ffu.SubNBTorsionFactor );
+        }
     }
     printf( "MMFFmulti_lib::setSubtractNonBond(bond=%i,ang=%i) ffl(%i,%i) ffu(%i,%i)\n", bond, ang,
         (int)W.ffl.bSubtractBondNonBond, (int)W.ffl.bSubtractAngleNonBond,
@@ -385,12 +388,13 @@ int run( int nstepMax, double dt, double Fconv, int ialg, double damping, double
         switch(iParalel){
             // CPU paths (use UFF::run on host)
             case -1:
-            case  0: { nitrdione = W.ffu.run    ( nstepMax, dt, Fconv, 1000.0, damping, outE, outF, outV, outVF ); break; }
-            case 1:  { nitrdione = W.ffu.run_omp( nstepMax, dt, Fconv, 1000.0, damping, outE, outF, outV, outVF ); break; }
+            case  0: { nitrdione = W.ffu.run    ( nstepMax, dt, Fconv, W.Flim_default, damping, outE, outF, outV, outVF ); break; }
+            case 1:  { nitrdione = W.ffu.run_omp( nstepMax, dt, Fconv, W.Flim_default, damping, outE, outF, outV, outVF ); break; }
             case 2:  // GPU: bonded UFF eval only (legacy)
             case 3:  { // GPU: run_uff_ocl = UFF bonded + NonBond/PN (F.5)
                 const double dt_use  = (dt>0) ? dt : 0.05;
                 const double damp_use = (damping>=0.0 && damping<1.0) ? damping : 0.1;
+                const double Flim_use = (W.Flim_default>0.0) ? W.Flim_default : W.ffu.FmaxNonBonded;
                 // Resident GPU coords: pack+upload from W.ffu ONLY when never uploaded.
                 // Explicit upload()/upload_uff() sets bUFF_gpu_coords_resident (init upload too).
                 // Re-packing here from W.ffu wiped distinct per-replica poses on the FIRST call
@@ -405,7 +409,7 @@ int run( int nstepMax, double dt, double Fconv, int ialg, double damping, double
                     double Etot = W.eval_UFF_ocl( nstepMax );
                     if(outE){ outE[0] = Etot; }
                 }else{
-                    nitrdione = W.run_uff_ocl( nstepMax, dt_use, damp_use, Fconv, 1000.0 );
+                    nitrdione = W.run_uff_ocl( nstepMax, dt_use, damp_use, Fconv, Flim_use );
                 }
                 W.download_uff( true, false );
                 W.unpack_uff_system( 0, W.ffu, true, false ); // host mirror of replica 0 only

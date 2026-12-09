@@ -12,6 +12,7 @@ CPU and GPU, with and without PBC.
 | [User guide — run UFF/MMFF ± PN ± PBC](../../../doc/Topics/HbondEpair/UserGuide_PN_MMFF_UFF.md) | **How to run** every path |
 | [Topic index](../../../doc/Topics/HbondEpair/README.md) | Links hub |
 | [Scale campaign 2026-12-04](../../../doc/Tasks/HbondEpair/done/scale_campaign_2026-12-04.md) | Systems, benches, movies, break scan |
+| [GPU FIRE campaign 2026-12-09](../../../doc/Tasks/HbondEpair/done/gpu_relax_fire_campaign_2026-12-09.md) | UFF/MMFF ± PN FIRE movies, Flim policy, test validity |
 | [Topical audit](../../../doc/topical_audit/hbond_epair_correction.md) | Implementations / parity / open issues |
 | [Design axioms](../../../doc/Tasks/HbondEpair/design_axioms_and_architecture.md) | Binding physics + architecture |
 | [Validation report](../../../doc/DevNotes/Hbond_epair_validation_report.md) | Scan acceptance postmortem |
@@ -43,7 +44,19 @@ python3 -u test_driver.py cpp_pbc
 
 # #48 timing matrix → out_bench/  (wall = full run_step_PN; force check before NB profile)
 python3 -u bench_kernels.py scale_matrix
+
+# C++ multi-replica e2e throughput (MMFFsp3 or UFF × on/off/sr0)
+python3 -u bench_md_e2e.py H2O on 8 50 10 mmff
+python3 -u bench_md_e2e.py H2O on 8 50 10 uff
+python3 -u bench_md_e2e.py xylitol off 5000 1000 20 mmff
+python3 -u bench_md_e2e.py xylitol on  5000 1000 20 uff
+
+# Single-replica FIRE movies + log10 Fmax (xylitol/AT/CG × mmff/uff × on/off)
+python3 -u relax_scale_fire_movies.py
+# View Paolo-typed traj (not JSmol): from repo root
+#   python -u -m pyBall.GUI.MolViewer -f tests/tMMFF/epair/out_relax/fire_movies/mmff_xylitol_on.xyz
 ```
+
 
 **Do not rediscover:** UFF energy/residency/per-replica offset bugs and channel ownership table are
 documented in [scale_campaign §6](../../../doc/Tasks/HbondEpair/done/scale_campaign_2026-12-04.md).
@@ -54,6 +67,7 @@ documented in [scale_campaign §6](../../../doc/Tasks/HbondEpair/done/scale_camp
 - **`relax_water_dimer_movie.py`** — production water-dimer demo
 - **`relax_pair_movie.py`** — scan-file pair → GPU relax movie (`--x0`, set `dt=0.1`)
 - **`relax_pbc_movies.py`** — #48 prepare + movies (`prepare` / `movies` / `all`); forces `dt=0.1`
+- **`relax_scale_fire_movies.py`** — C++ GPU FIRE: xylitol/AT/CG × mmff/uff × on/off → `out_relax/fire_movies/` (XYZ + log Fmax)
 - **`relax_basepair_break_scan.py`** — CG/AT adiabatic COM break scan + plot/CSV/Jmol traj
 - **`make_all_xyz_movies.py`** — batch monomer/pair movies
 
@@ -86,6 +100,7 @@ documented in [scale_campaign §6](../../../doc/Tasks/HbondEpair/done/scale_camp
 | dir | contents |
 |---|---|
 | `out_relax/movies_xyz/` | Scale trajs; `jmol/` = real atoms only; `INDEX_scale_movies.txt` |
+| `out_relax/fire_movies/` | FIRE Fmax CSV/PNG + Paolo-typed XYZ; `INDEX.txt` |
 | `out_relax/break_scan/` | CG/AT break CSV/PNG/XYZ |
 | `out_bench/` | `scale_matrix.csv`, `SCALE_MATRIX_SUMMARY.md`, plots |
 | `out_scan/` | Rigid-scan comparisons |
@@ -98,5 +113,7 @@ documented in [scale_campaign §6](../../../doc/Tasks/HbondEpair/done/scale_camp
 
 - `init_PN` / `setPNConfig` production = SR3, SRcut=4, Rdamp=0, α=1.6 — do not revert to campaign SR4 defaults for “production” claims
 - Default `mm.dt=0.01` freezes movies; scale/break scripts set `0.1`
+- **UFF PN-off** (legacy LJ) on H-bond geometries is a known fail under FIRE — not a PN regression; see [gpu_relax_fire_campaign_2026-12-09.md](../../../doc/Tasks/HbondEpair/done/gpu_relax_fire_campaign_2026-12-09.md)
+- Fire movies use Paolo types + `X` epairs — open with `python -u -m pyBall.GUI.MolViewer -f …`, not raw JSmol
 - Nucleobase scale charges are heuristic until Paolo RESP; #30 planar-N parked
 - `out_*/` regenerable — force-add only curated evidence docs when needed

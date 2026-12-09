@@ -1309,7 +1309,10 @@ class NBFF: public ForceField{ public:
     }
 
 
-    void checkREQlimits( const Quat4d vmin=Quat4d{ 0.2,0.0,-1.0,-1.0}, const Quat4d vmax=Quat4d{ 3.0,0.2,+1.0,+1.0}  ){
+    /// Sanity gate only — not a physical model constraint.
+    /// REQ = (RvdW, sqrtEvdW, Q, Hb). Hb (REQ.w) is Paolo FitREQ_PN H_real (also H2 amplitude);
+    /// fitted bundle reaches |H_real|≈1.68 (N1 in Paolos_Data/EpairTypes.dat). Old ±1 was a pre-PN legacy guess and rejected valid fitted types.
+    void checkREQlimits( const Quat4d vmin=Quat4d{ 0.2,0.0,-1.0,-3.0}, const Quat4d vmax=Quat4d{ 3.0,0.2,+1.0,+3.0}  ){
         if( REQs==0 ){ printf( "NBFF::checkREQlimits() REQs is NULL=> Exit()\n" ); exit(0); }
         if( checkLimits( natoms, 4, (double*)REQs, (double*)&vmin, (double*)&vmax, "REQs" ) ){
             printf("ERROR NBFF::checkREQlimits(): REQs are out of range (%g,%g,%g,%g) .. (%g,%g,%g,%g) => Exit() \n", vmin.x,vmin.y,vmin.z,vmin.w,  vmax.x,vmax.y,vmax.z,vmax.w ); print_nonbonded(); exit(0);

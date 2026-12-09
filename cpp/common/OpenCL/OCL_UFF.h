@@ -112,7 +112,7 @@ public:
     Quat4f grid_shift0_p0;
     Quat4f grid_step     { 0.f, 0.f, 0.f, 0.f }; // grid cell step ( assuming it is orghogonal )
     Quat4f grid_invStep  { 0.f, 0.f, 0.f, 0.f }; // inverse grid cell step (assuming it is orghogonal)
-    float4 GFFparams{1.0, 1.5, 0., 0.}; // (Rdamp, alphaMorse, 0, 0)
+    float4 GFFparams{1.0, 1.5, 10., 0.}; // (Rdamp, alphaMorse, FmaxNonBonded, 0)
     int ibuff_atoms_surf = -1;
     int ibuff_REQs_surf  = -1;
     int natom_surf=0;
@@ -224,7 +224,9 @@ public:
         // Build with debug flags enabled for pairwise interaction comparison
         // Print interactions for atom 0 with all other atoms
         char build_options[256];
-        sprintf(build_options, "-I. -cl-std=CL2.0 ");
+        // Production hot path must not printf every step: UFF.cl defaults DBG_UFF=2 (trace). Force off here.
+        // Opt-in for GPU printf: rebuild with -DDBG_UFF=1|2 (see UFF.cl debug controls).
+        sprintf(build_options, "-I. -cl-std=CL2.0 -DDBG_UFF=0 ");
         buildProgram(srcpath, build_options); // Assuming 'program' is the member from OCL base class
         // Create tasks for each kernel
         // TODO: The local work-group sizes (e.g., 32) are hardcoded for now. They should be tuned for optimal performance based on the device and kernel characteristics.

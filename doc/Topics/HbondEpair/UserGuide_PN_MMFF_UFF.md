@@ -2,7 +2,7 @@
 type: UserGuide
 title: Run MMFFsp3 / UFF with H-bond PN correction (CPU & GPU, ±PBC)
 tags: [forcefield, h-bond, epair, PN, MMFF, UFF, OpenCL, PBC]
-timestamp: 2026-12-04
+timestamp: 2026-12-09
 ---
 
 # User guide — MMFFsp3 & UFF with H-bond (PN) correction
@@ -51,7 +51,7 @@ selects NVIDIA when present.
 | **GPU pyOpenCL MMFFsp3+PN** | `pyBall.OCL.MolecularDynamics` | `getMMFFf4PN` | fused/split | **YES** (`run_step_PN`) | `relax_water_dimer_movie.py`, `relax_pbc_movies.py` | Finite E/F; visible relax with `dt=0.1` |
 | **GPU C++ OpenCL MMFFsp3+PN** | `pyBall.MMFF_multi` | **`getMMFFf4PN`** (wired when `sr_model!=0`) | `setPnGpuMode` | YES (XYZ with `lvs`) | `test_cpp_production_relax.py`, `test_cpp_getmmff4pn_parity.py` | Bonded force parity vs pyOpenCL on H2O (max\|ΔF\|~1e-6) |
 | **CPU MMFFsp3+PN** | `pyBall.MMFF` | `ffl` | `PNNonBond.h` | YES | `test_driver.py cpp_pbc` | Finite F under PBC |
-| **GPU C++ OpenCL UFF+PN** | `pyBall.MMFF_multi` `bUFF=True` | `run_uff_ocl` | same PN | YES | `test_uff_pn_gpu_smoke.py`, `test_uff_oute_parity.py`, `test_uff_first_call_distinct_poses.py` | outE ↔ CPU + FD; first-call replica poses preserved |
+| **GPU C++ OpenCL UFF+PN** | `pyBall.MMFF_multi` `bUFF=True` | `run_uff_ocl` **FIRE** (cvf) | same PN | YES | `test_uff_pn_gpu_smoke.py`, `test_uff_oute_parity.py`, `relax_scale_fire_movies.py` | outE ↔ CPU + FD; FIRE Fmax≲1e-2 on xylitol/AT/CG |
 | **CPU UFF+PN** | `pyBall.MMFF` `bUFF=True` | `run_FIRE` | same | YES | `test_pn_eval_contract.py` | PN vs LJ increment on CPU; GPU early-stop / CPU↔GPU energy parity **not** covered |
 
 Still unsupported on the bonded PN step path: **torsions**, **GridFF/surface**. Prefer **neutral**
@@ -67,6 +67,11 @@ cells for energy ranking (charged-cell PBC is not a priority).
    Gate: `test_uff_first_call_distinct_poses.py` and `… --per-replica`.
 3. **C++ MMFFsp3+PN bonded:** `getMMFFf4PN` when `sr_model!=0`. Water bonded PASS;
    combined+π parity still open (`test_cpp_getmmff4pn_parity.py`).
+4. **UFF FIRE + force limits (2026-12-09):** `run_uff_ocl` uses FIRE (`evalVF_new`/cvf). Cap
+   **NB pairs** with `FmaxNonBonded≈10`; keep **total** `Flim` large (~1000). Do **not** use
+   `damp=0.99` or total Flim≈10 (freeze / melt bonds). **UFF PN-off** still explodes on H-bond
+   contacts — known FF baseline fail, not a PN bug. Report:
+   [gpu_relax_fire_campaign_2026-12-09.md](../../Tasks/HbondEpair/done/gpu_relax_fire_campaign_2026-12-09.md).
 
 ---
 
@@ -178,6 +183,7 @@ Without PBC: `nPBC=(0,0,0)` and omit / ignore lattice.
 ```bash
 python3 -u test_uff_pn_gpu_smoke.py
 python3 -u test_uff_pbc_excl.py          # PBC excl + oracle
+python3 -u relax_scale_fire_movies.py    # FIRE movies + log Fmax (xylitol/AT/CG)
 ```
 
 ```python
@@ -188,10 +194,16 @@ mmff.setPnGpuMode(2)
 mmff.setExclusion2(1)
 mmff.init(..., bMMFF=True, bEpairs=True, bUFF=True, nPBC=(0, 0, 0), ...)
 mmff.getBuffs_UFF()
-mmff.run(1, iParalel=3, dt=0.05, damping=0.1, Fconv=1e-4)  # iParalel=3 → run_uff_ocl
+mmff.run(1, iParalel=3, dt=0.05, damping=0.1, Fconv=1e-4)  # iParalel=3 → run_uff_ocl (FIRE)
 ```
 
 PBC: same `nPBC` + lattice rules; `run_uff_ocl` never had an nPBC reject gate.
+
+View FIRE XYZ (Paolo types + `X` epairs) with MolViewer, not raw JSmol:
+
+```bash
+python -u -m pyBall.GUI.MolViewer -f out_relax/fire_movies/uff_AT_on.xyz
+```
 
 ---
 
@@ -223,11 +235,13 @@ epair movies use He=lone pair, Li=sigma hole.
 
 ## Scale systems, movies, break scan
 
-See [scale_campaign_2026-12-04.md](../../Tasks/HbondEpair/done/scale_campaign_2026-12-04.md).
+See [scale_campaign_2026-12-04.md](../../Tasks/HbondEpair/done/scale_campaign_2026-12-04.md)
+and [gpu_relax_fire_campaign_2026-12-09.md](../../Tasks/HbondEpair/done/gpu_relax_fire_campaign_2026-12-09.md).
 
 ```bash
 python3 -u relax_pbc_movies.py prepare          # write mol_xyzs_scale
 python3 -u relax_pbc_movies.py movies 250 5     # trajs → out_relax/movies_xyz/
+python3 -u relax_scale_fire_movies.py           # FIRE → out_relax/fire_movies/
 python3 -u relax_basepair_break_scan.py CG      # COM break scan
 python3 -u bench_kernels.py scale_matrix        # #48 timing → out_bench/
 ```
@@ -244,12 +258,15 @@ python3 -u bench_kernels.py scale_matrix        # #48 timing → out_bench/
 6. **Nucleobase typing** — heuristic; 4-coord C → `C_3`; ring N donor/acceptor still both `N3`. Break scan is a **restrained diagnostic**, not a free binding curve.
 7. **`bench_kernels.scale_matrix`** times full `run_step_PN` wall (clean+NB+bonded+finishForces/move) plus NB device events.
 8. **nloc must be 32** on pyOpenCL PN kernels.
+9. **UFF PN-off** FIRE/MD on H-bond contacts → ~1e8 Fmax: known legacy LJ fail; do not “fix” with damp=0.99.
+10. **Paolo-typed XYZ** — MolViewer (`pyBall.GUI.MolViewer`); JSmol needs element-only dumps.
 
 ---
 
 ## Deeper docs
 
 - Topical audit: [../../topical_audit/hbond_epair_correction.md](../../topical_audit/hbond_epair_correction.md)
+- FIRE/e2e campaign: [../../Tasks/HbondEpair/done/gpu_relax_fire_campaign_2026-12-09.md](../../Tasks/HbondEpair/done/gpu_relax_fire_campaign_2026-12-09.md)
 - Design axioms: [../../Tasks/HbondEpair/design_axioms_and_architecture.md](../../Tasks/HbondEpair/design_axioms_and_architecture.md)
 - PBC status: [../../Tasks/HbondEpair/done/scale_systems_and_pbc_status.md](../../Tasks/HbondEpair/done/scale_systems_and_pbc_status.md)
 - Validation report: [../../DevNotes/Hbond_epair_validation_report.md](../../DevNotes/Hbond_epair_validation_report.md)

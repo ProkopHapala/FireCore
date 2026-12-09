@@ -298,6 +298,7 @@ void realloc( int nSystems_ ){
         _realloc ( atoms,     uff_ocl->nAtomsTot  );
         _realloc0( aforces,   uff_ocl->nAtomsTot  , Quat4fZero );
         _realloc0( avel,      uff_ocl->nAtomsTot  , Quat4fZero );
+        _realloc0( cvfs,      uff_ocl->nAtomsTot  , Quat4fZero ); // FIRE |f|^2,|v|^2,<f|v> accumulators (same ABI as MMFF)
         _realloc( REQs,       uff_ocl->nAtomsTot );
         _realloc( pbcshifts, uff_ocl->nSystems * (npbc+1) ); // npbc is from MolWorld_sp3
         _realloc0( hneigh_ocl, uff_ocl->nAtomsTot*4, Quat4fZero );
@@ -411,7 +412,10 @@ virtual int init() override {
         bUFF_gpu_coords_resident = false; // next public run() must pack+upload
         // Legacy LJ default Rdamp=1.0; do NOT overwrite production PN Rdamp (setPNConfig → makeMMFFs synced to ffu).
         if(ffu.sr_model==0){ ffu.Rdamp = 1.0; }
-        ffu.FmaxNonBonded = 1000.0;
+        // Cap NB pair forces only (FmaxNonBonded≈10). Do NOT use a tight total-force Flim for MD:
+        // that softens stiff UFF bonds and lets them melt. Stabilize LJ singularities via NB clamp + r2 floor.
+        ffu.FmaxNonBonded = 10.0;
+        Flim_default = 1000.0; // high MD Flim — bonds keep full restoring force; NB already pair-capped
         ffu.SubNBTorsionFactor = 0.0;
         uff_ocl = new OCL_UFF();
         uff_ocl->init(i_nvidia); // Initialize the uff_ocl object
@@ -978,9 +982,13 @@ void upload_uff_sys( int isys, bool bParams, bool bForces, bool bVel, bool blvec
         err|= uff_ocl->upload( uff_ocl->ibuff_neighs,    host_neighs_UFF.data()    + i0a, uff_ocl->nAtoms, i0a, bPrint );
         err|= uff_ocl->upload( uff_ocl->ibuff_neighCell, host_neighCell_UFF.data() + i0a, uff_ocl->nAtoms, i0a, bPrint );
         err|= uff_ocl->upload( uff_ocl->ibuff_neighBs,   host_neighBs_UFF.data()   + i0a, uff_ocl->nAtoms, i0a, bPrint );
-        if(ffu.sr_model!=0){
-            if(!excl || !srParams || uff_ocl->ibuff_excl<0 || uff_ocl->ibuff_srParams<0){ printf("ERROR upload_uff_sys: missing PN buffers\n"); exit(EXIT_FAILURE); }
+        // Exclusion2 NB needs excl on device for both legacy LJ and PN; srParams only when PN active.
+        if(bExclusion2){
+            if(!excl || uff_ocl->ibuff_excl<0){ printf("ERROR upload_uff_sys: bExclusion2 but excl buffer missing => Exit()\n"); exit(EXIT_FAILURE); }
             err|= uff_ocl->upload( uff_ocl->ibuff_excl, excl + i0a*EXCL_MAX, uff_ocl->nAtoms*EXCL_MAX, i0a*EXCL_MAX, bPrint );
+        }
+        if(ffu.sr_model!=0){
+            if(!srParams || uff_ocl->ibuff_srParams<0){ printf("ERROR upload_uff_sys: PN active but srParams missing => Exit()\n"); exit(EXIT_FAILURE); }
             err|= uff_ocl->upload( uff_ocl->ibuff_srParams, srParams + i0a, uff_ocl->nAtoms, i0a, bPrint );
         }
         if(uff_ocl->nBonds>0){
@@ -1067,10 +1075,17 @@ void upload_uff( bool bParams, bool bForces, bool bVel, bool blvec, bool bPrint=
     err|= uff_ocl->upload( uff_ocl->ibuff_a2f_offsets, host_a2f_offsets.data(), nAtomsTot, 0, bPrint );
     err|= uff_ocl->upload( uff_ocl->ibuff_a2f_counts,  host_a2f_counts.data(),  nAtomsTot, 0, bPrint );
     err|= uff_ocl->upload( uff_ocl->ibuff_a2f_indices, host_a2f_indices.data(), nA2FTot,   0, bPrint );
+    // Exclusion2 NB needs excl uploaded for legacy LJ as well as PN (was PN-only → GPU excl stayed 0 → bonded pairs in NB → Flim blow-up).
+    if(bParams && bExclusion2){
+        if(!excl || uff_ocl->ibuff_excl<0){ printf("ERROR MolWorld_sp3_multi::upload_uff(): bExclusion2 but excl missing => Exit()\n"); exit(1); }
+        const int nEx = nAtomsTot*EXCL_MAX;
+        int nvalid=0; for(int i=0;i<nEx;i++){ if(excl[i]>=0) nvalid++; }
+        if(nvalid==0){ printf("ERROR MolWorld_sp3_multi::upload_uff(): excl host has zero valid entries with bExclusion2 => Exit()\n"); exit(1); }
+        err|= uff_ocl->upload( uff_ocl->ibuff_excl, excl, nEx, 0, bPrint );
+        OCL_checkError(err, "MolWorld_sp3_multi::upload_uff().excl");
+    }
     if(bParams && ffu.sr_model!=0){
-        if(!excl || !srParams){ printf("ERROR MolWorld_sp3_multi::upload_uff(): PN active but excl/srParams host null => Exit()\n"); exit(1); }
-        if(uff_ocl->ibuff_excl<0 || uff_ocl->ibuff_srParams<0){ printf("ERROR MolWorld_sp3_multi::upload_uff(): PN buffers missing on OCL_UFF => Exit()\n"); exit(1); }
-        err|= uff_ocl->upload( uff_ocl->ibuff_excl,     excl,     nAtomsTot*EXCL_MAX, 0, bPrint );
+        if(!srParams || uff_ocl->ibuff_srParams<0){ printf("ERROR MolWorld_sp3_multi::upload_uff(): PN active but srParams missing => Exit()\n"); exit(1); }
         err|= uff_ocl->upload( uff_ocl->ibuff_srParams, (float*)srParams, nAtomsTot, 0, bPrint );
         OCL_checkError(err, "MolWorld_sp3_multi::upload_uff().PN");
     }
@@ -1549,6 +1564,7 @@ void setup_UFF_ocl(){
             }
         }else{
             printf("MolWorld_sp3_multi::setup_UFF_ocl() for UFF NonBonded (legacy LJ)\n");
+            uff_ocl->GFFparams = (float4){ (float)ffu.Rdamp, (float)ffu.alphaMorse, (float)ffu.FmaxNonBonded, 0.f };
             uff_ocl->task_NBFF     = uff_ocl->setup_getNonBond    (ffu.natoms, nPBC_, uff_ocl->task_NBFF    );
             uff_ocl->task_NBFF_ex2 = uff_ocl->setup_getNonBond_ex2(ffu.natoms, nPBC_, uff_ocl->task_NBFF_ex2);
         }
@@ -2156,40 +2172,37 @@ int eval_MMFFf4_ocl( int niter, double Fconv=1e-6, bool bForce=false ){
     return niterdone;
 }
 
-// Minimal UFF GPU relaxation loop analogous to run_ocl_opt
+// UFF GPU relaxation with FIRE velocity control (same host-side FIRE as MMFF run_ocl_opt).
+// UFF.cl::updateAtomsMMFFf4 uses MDpars=(dt,Flim,cv,cf); cv comes from FIRE (kills v when vf<0).
 int run_uff_ocl( int niter, double dt, double damping, double Fconv, double Flim ){
     if(!bUFF){ printf("MolWorld_sp3_multi::run_uff_ocl(): bUFF=false\n"); return 0; }
-    if(!uff_ocl){ printf("MolWorld_sp3_multi::run_uff_ocl(): uff_ocl==nullptr\n"); return 0; } // This should not happen, uff_ocl is initialized in init()
+    if(!uff_ocl){ printf("MolWorld_sp3_multi::run_uff_ocl(): uff_ocl==nullptr\n"); return 0; }
     if(!uff_ocl->bSetUp){ setup_UFF_ocl(); }
-    if(verbosity>0) printf("MolWorld_sp3_multi::run_uff_ocl(  bBonding=%i, bGridFF=%i, bNonBonded=%i, bExclusion2=%i sr_model=%i | niter=%i, dt=%f, damping=%f, Fconv=%f, Flim=%f) \n", bBonding, bGridFF, bNonBonded, bExclusion2, ffu.sr_model, niter, dt, damping, Fconv, Flim);
+    if(!cvfs){ printf("ERROR run_uff_ocl: cvfs host buffer null (FIRE) => Exit()\n"); exit(1); }
+    if(verbosity>0) printf("MolWorld_sp3_multi::run_uff_ocl(FIRE) bBonding=%i bGridFF=%i bNonBonded=%i bExclusion2=%i sr_model=%i | niter=%i dt=%f damp=%f Fconv=%f Flim=%f\n", bBonding, bGridFF, bNonBonded, bExclusion2, ffu.sr_model, niter, dt, damping, Fconv, Flim);
     picked2GPU( ipicked, 1.0f );
-    // --- Prepare MD parameters for all systems, matching the kernel's expectation
-    // UFF.cl -> updateAtomsMMFFf4 -> const float4 MDpars  = MDparams[iS]; // (dt,damp,Flimit)
-    // The kernel uses MDpars.z as a multiplicative velocity damping factor. CPU uses (1.0-damping).
+    // FIRE setup: update dt/damp_max but do NOT reset per-system lastNeg/damping across chunked run() calls
+    const float damp0 = (float)((damping>=0.0 && damping<1.0)? damping : 0.1);
+    fire_setup.setup( (float)dt, damp0 );
     for(int i=0; i<nSystems; i++){
-        MDpars[i].x = dt;               // dt
-        MDpars[i].y = Flim;             // Flimit
-        MDpars[i].z = 1.0f - damping;   // velocity damping factor (1.0 - damping)
-        MDpars[i].w = 0.0f;             // unused
-        TDrive[i]   = (Quat4f){0.0f,0.0f,0.0f,0.0f}; // No thermal drive for relaxation
+        if(fire[i].par != &fire_setup){ fire[i].bind_params( &fire_setup ); fire[i].id = i; } // first bind only
+        fire[i].dt = (float)dt; // keep adaptive path consistent with this call's dt
+        MDpars[i].x = (float)dt;
+        MDpars[i].y = (float)Flim;           // MD force cap (high; NB pairs already capped)
+        MDpars[i].z = (fire[i].par ? (1.0f - fire[i].damping) : (1.0f - damp0)); // continue from FIRE damping state
+        MDpars[i].w = 0.0f;
+        TDrive[i]   = (Quat4f){0.0f,0.0f,0.0f,0.0f};
     }
+    for(int i=0; i<uff_ocl->nAtomsTot; i++){ cvfs[i]=Quat4fZero; }
     uff_ocl->upload( uff_ocl->ibuff_MDpars, MDpars );
     uff_ocl->upload( uff_ocl->ibuff_TDrive, TDrive );
-    // Upload constraints before relaxation loop
+    uff_ocl->upload( uff_ocl->ibuff_cvf,    cvfs );
     uff_ocl->upload( uff_ocl->ibuff_constr,  constr  );
     uff_ocl->upload( uff_ocl->ibuff_constrK, constrK );
-    // --- Setup atom update kernel once before the loop
-    // The user has corrected OCL_UFF.h, this signature is now correct.
-    uff_ocl->setup_updateAtomsMMFFf4( uff_ocl->nAtoms, 0 ); // For UFF, nNode is 0
-    // --- Run relaxation loop
-    // Force order (must match UFF.cl bond ADD + PN overwrite contract):
-    //   1) clear fapos/fint
-    //   2) nonbond/PN first (PN getNonBondReal/fused OVERWRITE; legacy NB ADDs onto zero)
-    //   3) bonded eval with clear=false (bonds ADD, assemble combines)
-    // Previous order (bonded then PN) zeroed bonded forces because getNonBondReal_ex2 overwrites.
+    uff_ocl->setup_updateAtomsMMFFf4( uff_ocl->nAtoms, 0 );
     bBonding = ffu.bDoBond;
     const double F2conv = Fconv*Fconv;
-    const int nCheck = _max(1, _min(10, niter));
+    const int nPerVF = _max(1, _min(10, niter)); // FIRE param update cadence (same as MMFF nPerVFs)
     int niterdone=0;
     for(int i=0; i<niter; i++){
         if(uff_ocl->task_clear_fapos){ uff_ocl->task_clear_fapos->enque(); }
@@ -2215,10 +2228,10 @@ int run_uff_ocl( int niter, double dt, double damping, double Fconv, double Flim
                 }
             }
         }
-        if(bBonding){ uff_ocl->eval(false); } // ADD onto NB/PN forces (cleared above)
+        if(bBonding){ uff_ocl->eval(false); }
         niterdone++;
-        // #55: honor Fconv — check forces BEFORE updateAtoms (MD step may overwrite/consume fapos)
-        if( Fconv>0.0 && ( ((i+1)%nCheck)==0 || (i+1)==niter ) ){
+        // Fconv on raw forces BEFORE update (same as before)
+        if( Fconv>0.0 && ( ((i+1)%nPerVF)==0 || (i+1)==niter ) ){
             uff_ocl->download( uff_ocl->ibuff_fapos, (float*)aforces );
             uff_ocl->finishRaw();
             double F2max=0.0;
@@ -2235,14 +2248,35 @@ int run_uff_ocl( int niter, double dt, double damping, double Fconv, double Flim
             }
         }
         uff_ocl->task_updateAtoms->enque();
+        // FIRE: download cvf accumulators, update per-system cv, upload MDpars (and zeroed cvf)
+        if( ((i+1)%nPerVF)==0 || (i+1)==niter ){
+            uff_ocl->download( uff_ocl->ibuff_cvf, (float*)cvfs );
+            uff_ocl->finishRaw();
+            for(int isys=0; isys<nSystems; isys++){
+                const int i0a = isys * uff_ocl->nAtoms;
+                // Keep Flim in .y; evalVF_new overwrites whole Quat4f — restore Flim after
+                const float Flim_keep = MDpars[isys].y;
+                evalVF_new( uff_ocl->nAtoms, cvfs+i0a, fire[isys], MDpars[isys], false );
+                MDpars[isys].y = Flim_keep; // FIRE ABI uses .y as (1-damp); UFF kernel needs Flim there
+                // UFF kernel damps with .z — evalVF_new already put fire.cv in .z
+            }
+            uff_ocl->upload( uff_ocl->ibuff_MDpars, MDpars );
+            uff_ocl->upload( uff_ocl->ibuff_cvf, cvfs ); // zeros written by evalVF_new
+        }
         if((savePerNsteps>0) && (i%savePerNsteps==0) && (trj_fname)){
-            download_uff( true, false );
+            download_uff( true, false ); // positions + forces
             for(int isys=0; isys<nSystems; ++isys){
+                const int i0a = isys * uff_ocl->nAtoms;
+                double F2m=0.0;
+                for(int ia=0; ia<uff_ocl->nAtoms; ia++){
+                    const double fx=aforces[i0a+ia].x, fy=aforces[i0a+ia].y, fz=aforces[i0a+ia].z;
+                    const double f2=fx*fx+fy*fy+fz*fz; if(f2>F2m) F2m=f2;
+                }
                 char fname[256];
                 sprintf(fname, "%s_%03i.xyz", trj_fname, isys);
                 unpack_uff_system( isys, ffu, true, false );
                 char comment[256];
-                sprintf(comment, "# step %d", i+1);
+                sprintf(comment, "# step %d |F|=%g", i+1, sqrt(F2m) );
                 saveXYZ_system(isys, fname, comment, "a");
             }
         }

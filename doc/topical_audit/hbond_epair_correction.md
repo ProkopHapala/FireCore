@@ -27,6 +27,7 @@ of the bonded model** (UFF vs MMFFsp3) — see design axiom 1 in the design docu
 | [Topics/HbondEpair/README.md](../Topics/HbondEpair/README.md) | Topic index for guides |
 | [design_axioms_and_architecture.md](../Tasks/HbondEpair/design_axioms_and_architecture.md) | **MAIN DESIGN DOCUMENT** — axioms, architecture inventory, mandatory fixes D1–D7 |
 | [scale_campaign_2026-12-04.md](../Tasks/HbondEpair/done/scale_campaign_2026-12-04.md) | #48 scale systems, benches, movies, CG/AT break scan |
+| **[gpu_relax_fire_campaign_2026-12-09.md](../Tasks/HbondEpair/done/gpu_relax_fire_campaign_2026-12-09.md)** | **GPU FIRE / Flim / e2e** — UFF+MMFF ± PN xylitol/AT/CG; test validity map |
 | [scale_systems_and_pbc_status.md](../Tasks/HbondEpair/done/scale_systems_and_pbc_status.md) | PBC full-step status (host gates lifted) |
 | [scale_systems_prep.md](../Tasks/HbondEpair/done/scale_systems_prep.md) | #48 system prep SSOT |
 | [generalization_plan.md](../Tasks/HbondEpair/generalization_plan.md) | living campaign status — scan-matrix validation, converged HCOOH results, reproduction recipes |
@@ -49,15 +50,17 @@ of the bonded model** (UFF vs MMFFsp3) — see design axiom 1 in the design docu
 | SR evaluators CPU (C++) | `cpp/common/molecular/EpairSR.h` | active | golden reference for kernels |
 | GPU kernels | `cpp/common_resources/cl/EpairSR.cl`, `relax_epair.cl`, `relax_nonbond_pn.cl` | active | SR3 production model; SR4 legacy; composed byte-exactly per A2 recipe |
 | GPU host integration | `cpp/common/OpenCL/OCL_MM.h` | active | composed programs, srParams buffer |
-| Bonded evaluation incl. epairs | `cl/relax_multi.cl::evalMMFFf4` | active | epair slots currently WITHOUT Ksp/Kpp — see open issue 1 |
+| Bonded evaluation incl. epairs | `cl/relax_multi.cl::evalMMFFf4` / `getMMFFf4PN` | active | D1 Ksp on epair slots in python PN builder; C++ builder parity still open (#4) |
 | **Topology construction (epair sites) — reference** | `pyBall/OCL/MMFF.py::toMMFFsp3_loc_PN` | active, oracle-validated | local pi-frame lone pairs, typed sigma holes, pi propagation, D1 epair Ksp, conjugation rule |
 | C++ builder + PN export | `cpp/common/molecular/MMFFBuilder.h::autoConfEPi/addEpairsByPi/addSigmaHole/toMMFFsp3_loc_PN` | active, parity unverified for typed bundle | evaluator container + PN metadata in `MMFFsp3_loc.h`; parity test `test_topology_typed.py` (D5) |
-| Python driver/orchestration | `pyBall/OCL/MolecularDynamics.py` (`init_PN`/`run_step_PN`) | active | test orchestration; production C++ driver pending (D6) |
-| Production C++ multi-driver | `cpp/libs_OCL/MMFFmulti_lib.cpp`, `MolWorld_sp3_multi.h` | partial | PN kernels integrated; full epair-aware relaxation unfinished |
+| Python driver/orchestration | `pyBall/OCL/MolecularDynamics.py` (`init_PN`/`run_step_PN`) | active | pyOpenCL research path; C++ multi FIRE+PN is production for scale relax |
+| Production C++ multi-driver | `cpp/libs_OCL/MMFFmulti_lib.cpp`, `MolWorld_sp3_multi.h` | **active** | PN + FIRE on MMFF (`run_ocl_opt`) and UFF (`run_uff_ocl`+cvf); `FmaxNonBonded` pair clamp; Exclusion2 for LJ+PN |
+| UFF OpenCL NB | `cpp/common_resources/cl/UFF.cl`, `OCL_UFF.h` | active | PN split/fused; pair FmaxNB≈10; r² floor; Exclusion2 |
 | Parameter bundle | `tests/tMMFF/epair/Paolos_Data/` | active | `EpairTypes.dat`, `AtomTypes.dat`, `mol_xyzs/` (atom-code key), `ScanTypeMap.dat` (frozen) |
-| Validation harness | `tests/tMMFF/epair/` | active | scan matrix, oracle parity, PBC smoke, scale movies, CG/AT break scan, benches |
+| Validation harness | `tests/tMMFF/epair/` | active | scan/oracle/PBC smokes, FIRE movies, e2e bench, CG/AT break scan |
+| FIRE movies (xylitol/AT/CG) | `relax_scale_fire_movies.py` → `out_relax/fire_movies/` | active | log Fmax + XYZ; view with `pyBall.GUI.MolViewer` |
 | Scale geometries | `tests/tMMFF/epair/Paolos_Data/mol_xyzs_scale/` | active | diacid n=2..16, xylitol_paolo, real CG/AT XYZ + jmol elem |
-| UFF+PN CPU/GPU | `test_pn_eval_contract.py`, `test_uff_pn_gpu_smoke.py`, `test_uff_pbc_excl.py` | active | axiom 1: same PN nonbond; D7 smokes PASS |
+| UFF+PN CPU/GPU | `test_pn_eval_contract.py`, `test_uff_pn_gpu_smoke.py`, `test_uff_pbc_excl.py`, `test_uff_oute_parity.py` | active | axiom 1: same PN nonbond; energy/replica gates PASS |
 
 ## Parity status (verified)
 
@@ -79,6 +82,14 @@ of the bonded model** (UFF vs MMFFsp3) — see design axiom 1 in the design docu
 - CG/AT restrained break scan: ΔE(R0→R0+4Å) ≈ +0.85 eV (CG), +0.45 eV (AT); diagnostic only.
 - Details: [scale_campaign_2026-12-04.md](../Tasks/HbondEpair/done/scale_campaign_2026-12-04.md).
 
+## GPU FIRE / e2e status (2026-12-09)
+
+- **MMFF ± PN** and **UFF+PN** single-replica FIRE: Fmax → ~1e-3…1e-2 on xylitol/AT/CG; XYZ + log-Fmax under `out_relax/fire_movies/`.
+- **UFF PN-off (legacy LJ):** still explodes (~1e8) with FIRE + `dt=0.01` + NB pair clamp — **FF issue**, not integrator. Do not gate PN on this baseline.
+- Integrator: UFF `run_uff_ocl` now uses cvf / `evalVF_new` FIRE (same ABI as MMFF); persist FIRE across chunks; `Flim` restored after evalVF.
+- Stability policy: **pair** `FmaxNonBonded≈10`; **total** `Flim_default=1000` (tight total Flim melts bonds). Exclusion2 uploaded for LJ and PN.
+- Full report + test validity map: [gpu_relax_fire_campaign_2026-12-09.md](../Tasks/HbondEpair/done/gpu_relax_fire_campaign_2026-12-09.md).
+
 ## Open issues (priority order — details in the design document)
 
 0. ~~**C++ OpenCL UFF energy / residency**~~ — **FIXED 2026-12-04** (see scale_campaign §6 discovery trail):
@@ -87,6 +98,9 @@ of the bonded model** (UFF vs MMFFsp3) — see design axiom 1 in the design docu
    `test_uff_first_call_distinct_poses.py` [ `--per-replica` ].
 0b. **C++ OpenCL MMFFsp3** — `getMMFFf4PN` wired (`setup_getMMFFf4PN`); water bonded parity PASS.
    **Still open:** combined objective + nontrivial π force parity vs pyOpenCL.
+0c. ~~**UFF GPU FIRE / MMFF±PN / UFF+PN scale relax**~~ — **DONE 2026-12-09** (fire movies YES).
+0d. **UFF PN-off (legacy LJ) blow-up** on H-bond geometries — open if an off-baseline is required;
+   soft-core / alternate NB; FIRE/dt/Flim alone insufficient (confirmed CPU+GPU).
 
 1. ~~Ksp never assigned to epair slots~~ — FIXED in python PN builder (D1, 2026-12-03).
 2. ~~Baseline HCOOH planar twist~~ — FIXED (2026-12-03): cause was Kpp aligning the hydroxyl O
@@ -101,6 +115,7 @@ of the bonded model** (UFF vs MMFFsp3) — see design axiom 1 in the design docu
 6. **Nucleobase RESP / ScanTypeMap** — CG/AT use connectivity types + heuristic charges; not
    science gates until Paolo tables land.
 7. Full 198-pair scan matrix run, per-channel/force parity; re-bench real CG/AT DOF.
+8. Optional: `fire_movies/jmol/*_elem.xyz` for JSmol (MolViewer already understands Paolo+`X`).
 
 ## Questions batched for Paolo (in generalization_plan.md)
 

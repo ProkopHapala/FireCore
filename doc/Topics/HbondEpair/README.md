@@ -11,6 +11,7 @@ classical bonded models (MMFFsp3 or UFF). Independent of bonded choice — same 
 | [../../topical_audit/hbond_epair_correction.md](../../topical_audit/hbond_epair_correction.md) | Topical audit — implementations, parity, open issues |
 | [../../Tasks/HbondEpair/design_axioms_and_architecture.md](../../Tasks/HbondEpair/design_axioms_and_architecture.md) | Binding design axioms |
 | [../../Tasks/HbondEpair/done/scale_campaign_2026-12-04.md](../../Tasks/HbondEpair/done/scale_campaign_2026-12-04.md) | #48 scale systems, benches, movies, CG/AT break scan |
+| [../../Tasks/HbondEpair/done/gpu_relax_fire_campaign_2026-12-09.md](../../Tasks/HbondEpair/done/gpu_relax_fire_campaign_2026-12-09.md) | GPU FIRE / Flim / e2e — test validity for UFF+MMFF ± PN |
 | [../../../tests/tMMFF/epair/README.md](../../../tests/tMMFF/epair/README.md) | Harness index — scripts to run from `tests/tMMFF/epair/` |
 
 ## Related
