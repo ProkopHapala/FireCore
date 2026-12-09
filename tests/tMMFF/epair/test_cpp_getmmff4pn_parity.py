@@ -48,6 +48,7 @@ def _cpp_forces():
     )
     mmff.setSubtractNonBond(0, 0)
     mmff.getBuffs()
+    mmff.setSwitches2(NonBonded=-1)  # This fixture compares bonded forces only.
     E = mmff.eval_force_MMFF(iParalel=2)  # bonded + recoil assemble, dt=0; binds getMMFFf4PN
     fa = np.array(mmff.gpu_aforces[0], dtype=np.float64)
     apos = np.array(mmff.gpu_atoms[0], dtype=np.float64)

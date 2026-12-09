@@ -1112,6 +1112,9 @@ class Builder : public BuilderBase {  public:
         //params->assignRE( ityp, REQ );
         AtomConf& conf = confs[ic];
         int ne = params->atypes[ityp].nepair;
+        // Planar conjugated nitrogen (amide/pyrrole-like: 3 sigma bonds + pi orbital) has its lone pair delocalized
+        // in the pi system. Do not represent it by a localized epair dummy; pyridine-like N (nb=2) keeps its in-plane epair.
+        if( (ne>0) && (conf.nbond==3) && (params->atypes[ityp].npi>0) && (params->atypes[ityp].iZ==7) ){ ne=0; }
         if(conf.npi>2){ printf( "ERROR int autoConfEPi(ia=%i).1 np(%i)>2 => Exit() \n", ia, conf.npi, N_NEIGH_MAX ); exit(0); }
         if  ( (conf.nbond+conf.nH+ne)>N_NEIGH_MAX  ){ printf( "ERROR int autoConfEPi(ia=%i) ne(%i)+nb(%i)+nH(%i)>N_NEIGH_MAX(%i) => Exit() \n", ia, ne, conf.nbond, conf.nH, N_NEIGH_MAX ); exit(0);}
         else{ conf.ne=ne; }
@@ -1194,15 +1197,17 @@ class Builder : public BuilderBase {  public:
         //printf( "addEpairsByPi[%i] ne=%i nb=%i npi=%i epos=%p\n", ia, ne, conf.nbond, conf.npi, epos );
         conf.n-=ne;
         int nb = conf.nbond;
-        Vec3d hs[4];
+        Vec3d hs[4] = { Vec3dZero, Vec3dZero, Vec3dZero, Vec3dZero };
         loadNeighbors ( ia, nb,       conf.neighs, hs );
-        // Prefer pi-based geometry only if a pi system exists and pi_dir is defined
+        // Prefer pi-based geometry only if a pi system exists and pi_dir is defined; makeConfGeomPi handles only terminal nb==1 hosts, otherwise fall back to the standard sigma-frame completion.
         bool usePi = byPi && (conf.npi>0) && (conf.pi_dir.norm2()>=0.1);
         //printf( "DEBUG: addEpairsByPi[%i] BEFORE makeConfGeom/Pi: usePi=%i  nb=%i npi=%i\n", ia, usePi, nb, conf.npi ); for(int k=0; k<4; ++k) { printf("  hs[%i]=(%g,%g,%g)\n", k, hs[k].x, hs[k].y, hs[k].z); }
+        bool bGeomPi = false;
         if(usePi){
             //printf( "DEBUG: addEpairsByPi[%i] CALLING makeConfGeomPi(nb=%i, npi=%i, pi_dir=(%g,%g,%g))\n", ia, nb, conf.npi, conf.pi_dir.x, conf.pi_dir.y, conf.pi_dir.z );
-            makeConfGeomPi( nb, conf.npi, conf.pi_dir, hs );
-        } else {
+            bGeomPi = makeConfGeomPi( nb, conf.npi, conf.pi_dir, hs );
+        }
+        if(!bGeomPi){
             //printf( "DEBUG: addEpairsByPi[%i] CALLING makeConfGeom(nb=%i, npi=%i)\n", ia, nb, conf.npi );
             makeConfGeom( nb, conf.npi, hs );
         }
@@ -1232,13 +1237,14 @@ class Builder : public BuilderBase {  public:
         // }
 
         bool bIns = (epos==nullptr);
+        if( nb+ne > 4 ){ printf("ERROR addEpairsByPi(): physical neighbor overflow ia=%i nb=%i ne=%i (pi orbitals are separate PN DOFs, not neighbor slots) => Exit()\n", ia, nb, ne ); exit(1); }
 
         for( int i=0; i<ne; i++ ){
             int ib=nb+i;
+            if(ib>=4 || hs[ib].norm2()<0.25){ printf("ERROR addEpairsByPi(): invalid epair direction ia=%i ib=%i nb=%i npi=%i ne=%i |h|=%g => Exit()\n", ia, ib, nb, (int)conf.npi, ne, (ib<4)?hs[ib].norm():-1.0 ); exit(1); }
             //printf( "addEpairsToAtoms[%i] i=%i ib=%i |h|=%g |hb|=%g |hpi|=%g  l=%g \n", ia, i, ib, hs[ib].norm(), hs[0].norm(), conf.pi_dir.norm(), l );
             if(bIns){ conf.ne=0; }
             Vec3d pe = addEpair(ia,hs[ib], l, bIns, bIns );
-            if(hs[ib].norm()<1e-8){ printf("WARNING addEpairsByPi(): zero hs for ia=%d ib=%d -> epair on host\n", ia, ib); }
             //printf( "MMFFBuilder::addEpairsByPi() [%i] i=%i ib=%i |h|=%g |hb|=%g |hpi|=%g  l=%g pe(%g,%g,%g)\n", ia, i, ib, hs[ib].norm(), hs[0].norm(), conf.pi_dir.norm(), l, pe.x,pe.y,pe.z );
             if (!bIns){ epos[i] = pe; }
         }
@@ -1302,6 +1308,8 @@ class Builder : public BuilderBase {  public:
         //printf( "addSigmaHole[%i] l=%g t: %i %-8s \n", ia, l, ityp, params->atypes[ityp].name  );
         AtomConf& conf = confs[ic];
         if(conf.nbond!=1) return false;  // check if there is jsut 1 neighbor
+        if(conf.ne!=0) return false;      // hosts with lone-pair dummies are not sigma-hole donors even if called before epair insertion
+        if(params->atypes[ityp].iZ!=1) return false;  // G.1.1/G.1.2 scope: sigma holes are donor hydrogens, not arbitrary one-bond heavy atoms
         int ib  = conf.neighs[0];
         int iab = bonds[ib].getNeighborAtom(ia);
         Vec3d h = atoms[ia].pos - atoms[iab].pos;
@@ -3331,7 +3339,8 @@ void assignTorsions( bool bNonPi=false, bool bNO=true ){
         //  this is a bit stupid - we allocate and deallocate mol just because we need some temporary storage for calling params->loadXYZ()
         Atoms   mol;
         Quat4d* REQs=0;
-        int iret =  params->loadXYZ( fname, mol.natoms, &mol.apos, &REQs, &mol.atypes, 0, &lvec );
+        bool* typeFixed=0;
+        int iret =  params->loadXYZ( fname, mol.natoms, &mol.apos, &REQs, &mol.atypes, 0, &lvec, 0, &typeFixed );
         //printAtomConfs(false, true );
         int ifrag=-1;
         if( iret>=0  ){ 
@@ -3358,10 +3367,12 @@ void assignTorsions( bool bNonPi=false, bool bNO=true ){
                 //atoms.push_back( (Atom){mol.atypes[i], -1, -1, p, REQi } );
                 int ia = insertAtom( ityp, p, &REQ, npi, ne );
                 atoms[ia].frag = ifrag;
+                atoms[ia].bTypeFixed = typeFixed[i];
             }
         }
         //printAtomConfs(false, true );
         delete [] REQs;
+        delete [] typeFixed;
         //printf( "MM::Builder::loadXYZ_Atoms(%s) ifrag=%i DONE \n", fname, ifrag );
         return ifrag;
     }
@@ -3753,6 +3764,74 @@ static inline void fillNeighCellGaps( int natoms, Quat4i* neighs, Quat4i* neighC
     }
 }
 
+/// Pack 1–2 and 1–3 exclusions using the lattice traversal used by the GPU.
+void packSecondNeighs( int natoms, const Quat4i* neighs, const Quat4i* neighCell, int* excl, Vec3i nPBC, bool strictImageRange ){
+    const int npbc = (2*nPBC.x+1)*(2*nPBC.y+1)*(2*nPBC.z+1);
+    const bool bImg = npbc>1;
+    if(npbc>127 || (bImg && !neighCell)){ printf("ERROR packSecondNeighs: invalid PBC exclusion inputs npbc=%i neighCell=%p\n", npbc, (const void*)neighCell); exit(1); }
+    for(int ia=0; ia<natoms; ia++){
+        int* row = excl + ia*EXCL_MAX;
+        for(int k=0;k<EXCL_MAX;k++) row[k]=-1;
+        int tmp[EXCL_MAX];
+        int n=0;
+        auto add_key=[&](int key){
+            for(int m=0;m<n;m++) if(tmp[m]==key) return;
+            if(n>=EXCL_MAX){ printf("ERROR makeSecondNeighsPN() ia=%i n>=EXCL_MAX(%i) => Exit()\n", ia, EXCL_MAX); exit(1); }
+            tmp[n++]=key;
+        };
+        auto add_plain=[&](int jb){
+            if(jb<0 || jb==ia || jb>=natoms) return;
+            add_key(jb);
+        };
+        auto add_img=[&](int jb, int ipbc){
+            if(jb<0 || jb==ia || jb>=natoms) return;
+            add_key(pn_encode_excl(jb, ipbc));
+        };
+        if(!bImg){
+            for(int an=0;an<4;an++) add_plain(neighs[ia].array[an]);
+            for(int an=0;an<4;an++){
+                int ja=neighs[ia].array[an];
+                if(ja<0 || ja>=natoms) continue;
+                for(int bn=0;bn<4;bn++) add_plain(neighs[ja].array[bn]);
+            }
+            std::sort(tmp,tmp+n);
+        }else{
+            // 1–2: exclude neighbor at its neighCell image
+            for(int an=0;an<4;an++){
+                const int ja = neighs[ia].array[an];
+                if(ja<0 || ja>=natoms) continue;
+                const int Tipbc = neighCell[ia].array[an];
+                if(Tipbc<0 || Tipbc>=npbc){ printf("ERROR makeSecondNeighsPN: ia=%i neigh[%i]=%i has unset neighCell => Exit()\n", ia, an, ja); exit(1); }
+                add_img(ja, Tipbc);
+            }
+            // 1–3: compose lattice offsets along ia→ja→jb
+            for(int an=0;an<4;an++){
+                const int ja = neighs[ia].array[an];
+                if(ja<0 || ja>=natoms) continue;
+                const int Tipbc = neighCell[ia].array[an];
+                if(Tipbc<0) continue;
+                int tix,tiy,tiz; pn_ipbc_to_ijk(Tipbc, nPBC, tix,tiy,tiz);
+                for(int bn=0;bn<4;bn++){
+                    const int jb = neighs[ja].array[bn];
+                    if(jb<0 || jb==ia || jb>=natoms) continue;
+                    const int Uipbc = neighCell[ja].array[bn];
+                    if(Uipbc<0 || Uipbc>=npbc){ printf("ERROR makeSecondNeighsPN: ja=%i neigh[%i]=%i unset neighCell (1-3 from ia=%i) => Exit()\n", ja, bn, jb, ia); exit(1); }
+                    int uix,uiy,uiz; pn_ipbc_to_ijk(Uipbc, nPBC, uix,uiy,uiz);
+                    const int cix=tix+uix, ciy=tiy+uiy, ciz=tiz+uiz;
+                    if(cix<-nPBC.x||cix>nPBC.x||ciy<-nPBC.y||ciy>nPBC.y||ciz<-nPBC.z||ciz>nPBC.z){
+                        if(!strictImageRange) continue;  // image is outside the nonbonded sum
+                        printf("ERROR makeSecondNeighsPN: composed 1-3 image (%i,%i,%i) outside nPBC(%i,%i,%i) ia=%i ja=%i jb=%i => Exit()\n",
+                               cix,ciy,ciz, nPBC.x,nPBC.y,nPBC.z, ia,ja,jb); exit(1);
+                    }
+                    add_img(jb, pn_ijk_to_ipbc(cix,ciy,ciz, nPBC));
+                }
+            }
+            std::sort(tmp, tmp+n, pn_excl_less);
+        }
+        for(int k=0;k<n;k++) row[k]=tmp[k];
+    }
+}
+
 /// PN exclusion rebuild. nPBC=(0,0,0): plain atom ids (host pack upgrades to self-image).
 /// Nonzero nPBC: image-aware 1–2 / composed 1–3 keys from neighCell lattice indices; OOB composition / EXCL_MAX overflow → Exit(1).
 void makeSecondNeighsPN( MMFFsp3_loc& ff, Vec3i nPBC=Vec3i{0,0,0} ){
@@ -3764,66 +3843,7 @@ void makeSecondNeighsPN( MMFFsp3_loc& ff, Vec3i nPBC=Vec3i{0,0,0} ){
         fillNeighCellGaps(ff.natoms, ff.neighs, ff.neighCell, nPBC);
     }
     _realloc(ff.excl, ff.natoms*EXCL_MAX);
-    for(int ia=0; ia<ff.natoms; ia++){
-        int* row = ff.excl + ia*EXCL_MAX;
-        for(int k=0;k<EXCL_MAX;k++) row[k]=-1;
-        int tmp[EXCL_MAX];
-        int n=0;
-        auto add_key=[&](int key){
-            for(int m=0;m<n;m++) if(tmp[m]==key) return;
-            if(n>=EXCL_MAX){ printf("ERROR makeSecondNeighsPN() ia=%i n>=EXCL_MAX(%i) => Exit()\n", ia, EXCL_MAX); exit(1); }
-            tmp[n++]=key;
-        };
-        auto add_plain=[&](int jb){
-            if(jb<0 || jb==ia || jb>=ff.natoms) return;
-            add_key(jb);
-        };
-        auto add_img=[&](int jb, int ipbc){
-            if(jb<0 || jb==ia || jb>=ff.natoms) return;
-            add_key(pn_encode_excl(jb, ipbc));
-        };
-        if(!bImg){
-            for(int an=0;an<4;an++) add_plain(ff.neighs[ia].array[an]);
-            for(int an=0;an<4;an++){
-                int ja=ff.neighs[ia].array[an];
-                if(ja<0 || ja>=ff.natoms) continue;
-                for(int bn=0;bn<4;bn++) add_plain(ff.neighs[ja].array[bn]);
-            }
-            std::sort(tmp,tmp+n);
-        }else{
-            // 1–2: exclude neighbor at its neighCell image
-            for(int an=0;an<4;an++){
-                const int ja = ff.neighs[ia].array[an];
-                if(ja<0 || ja>=ff.natoms) continue;
-                const int Tipbc = ff.neighCell[ia].array[an];
-                if(Tipbc<0){ printf("ERROR makeSecondNeighsPN: ia=%i neigh[%i]=%i has unset neighCell => Exit()\n", ia, an, ja); exit(1); }
-                add_img(ja, Tipbc);
-            }
-            // 1–3: compose lattice offsets along ia→ja→jb
-            for(int an=0;an<4;an++){
-                const int ja = ff.neighs[ia].array[an];
-                if(ja<0 || ja>=ff.natoms) continue;
-                const int Tipbc = ff.neighCell[ia].array[an];
-                if(Tipbc<0) continue;
-                int tix,tiy,tiz; pn_ipbc_to_ijk(Tipbc, nPBC, tix,tiy,tiz);
-                for(int bn=0;bn<4;bn++){
-                    const int jb = ff.neighs[ja].array[bn];
-                    if(jb<0 || jb==ia || jb>=ff.natoms) continue;
-                    const int Uipbc = ff.neighCell[ja].array[bn];
-                    if(Uipbc<0){ printf("ERROR makeSecondNeighsPN: ja=%i neigh[%i]=%i unset neighCell (1-3 from ia=%i) => Exit()\n", ja, bn, jb, ia); exit(1); }
-                    int uix,uiy,uiz; pn_ipbc_to_ijk(Uipbc, nPBC, uix,uiy,uiz);
-                    const int cix=tix+uix, ciy=tiy+uiy, ciz=tiz+uiz;
-                    if(cix<-nPBC.x||cix>nPBC.x||ciy<-nPBC.y||ciy>nPBC.y||ciz<-nPBC.z||ciz>nPBC.z){
-                        printf("ERROR makeSecondNeighsPN: composed 1-3 image (%i,%i,%i) outside nPBC(%i,%i,%i) ia=%i ja=%i jb=%i => Exit()\n",
-                               cix,ciy,ciz, nPBC.x,nPBC.y,nPBC.z, ia,ja,jb); exit(1);
-                    }
-                    add_img(jb, pn_ijk_to_ipbc(cix,ciy,ciz, nPBC));
-                }
-            }
-            std::sort(tmp, tmp+n, pn_excl_less);
-        }
-        for(int k=0;k<n;k++) row[k]=tmp[k];
-    }
+    packSecondNeighs(ff.natoms, ff.neighs, ff.neighCell, ff.excl, nPBC, true);
     if(bImg) printf("MM::Builder::makeSecondNeighsPN() image-aware excl nPBC(%i,%i,%i) natoms=%i\n", nPBC.x,nPBC.y,nPBC.z, ff.natoms);
 }
 

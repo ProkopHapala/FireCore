@@ -3,6 +3,7 @@
 #define MolWorld_sp3_ocl_h
 
 #include <string>
+#include <vector>
 #include "MMFFf4.h"
 //#include "Molecule.h"
 //#include "MMFFBuilder.h"
@@ -46,14 +47,14 @@ struct FIRE{
     constexpr static float ff_safety = 1.e-32f;
     FIRE_setup* par=0;
 
-    int   lastNeg;
-    float ff,vv,vf;
-    float cos_vf;
-    float renorm_vf;
-    float cf,cv;
-    float dt;
-    float damping;
-    int id;
+    int   lastNeg = 0;
+    float ff=0.0f,vv=0.0f,vf=0.0f;
+    float cos_vf  = 0.0f;
+    float renorm_vf = 0.0f;
+    float cf=0.0f,cv=1.0f;
+    float dt=0.0f;
+    float damping=0.0f;
+    int id=-1;
 
     float damp_func_FIRE( float c, float& cv ){ // Original FIRE damping
         double cf;
@@ -77,12 +78,12 @@ struct FIRE{
         renorm_vf   = v_len / ( f_len       + v_len );
         cf  = renorm_vf * damp_func_FIRE( cos_vf, cv );
         if( cos_vf < 0.0 ){
-            //dt       = fmax( dt * par->fdec, par->dt_min );
+            //dt       = fmax( dt * par->fdec, par->dt_min );  // chunked damped MD intentionally keeps dt fixed
             lastNeg  = 0;
             damping  = par->damp_max;
         }else{
             if( lastNeg > par->minLastNeg ){
-                //dt        = fmin( dt * par->finc, par->dt_max );
+                //dt        = fmin( dt * par->finc, par->dt_max );  // chunked damped MD intentionally keeps dt fixed
                 damping   = damping  * par->falpha;
             }
             lastNeg++;
@@ -91,7 +92,7 @@ struct FIRE{
     }
 
     void print(){ printf( "dt %g damping %g cos_vf %g cv %g cf %g \n", dt, damping, cos_vf, cv, cf ); }
-    void bind_params( FIRE_setup* par_ ){ par=par_; dt=par->dt_max; damping=par->damp_max; lastNeg=0; };
+    void bind_params( FIRE_setup* par_ ){ par=par_; dt=par->dt_max; damping=par->damp_max; cv=1.0f-damping; cf=0.0f; lastNeg=0; };
 
     FIRE()=default;
     FIRE( FIRE_setup* par_ ){ bind_params(par_); }
@@ -275,7 +276,7 @@ void realloc( int nSystems_ ){
         int nInversions = ffu.ninversions;
         // The size of the atom-to-force mapping array is the total number of force components
         int nA2F        = ffu.nf;
-        uff_ocl->realloc( nSystems, ffu.natoms, ffu.nbonds, ffu.nangles, ffu.ndihedrals, ffu.ninversions, 0, nA2F );
+        uff_ocl->realloc( nSystems, ffu.natoms, ffu.nbonds, ffu.nangles, ffu.ndihedrals, ffu.ninversions, npbc, nA2F );
         // Allocate host-side arrays
         host_bon_atoms    .resize(nSystems * ffu.nbonds);
         host_bon_params   .resize(nSystems * ffu.nbonds);
@@ -300,7 +301,7 @@ void realloc( int nSystems_ ){
         _realloc0( avel,      uff_ocl->nAtomsTot  , Quat4fZero );
         _realloc0( cvfs,      uff_ocl->nAtomsTot  , Quat4fZero ); // FIRE |f|^2,|v|^2,<f|v> accumulators (same ABI as MMFF)
         _realloc( REQs,       uff_ocl->nAtomsTot );
-        _realloc( pbcshifts, uff_ocl->nSystems * (npbc+1) ); // npbc is from MolWorld_sp3
+        _realloc0( pbcshifts, uff_ocl->nSystems * uff_ocl->npbc, Quat4fZero );
         _realloc0( hneigh_ocl, uff_ocl->nAtomsTot*4, Quat4fZero );
         // Allocate constraint buffers for UFF (shared with MMFF)
         _realloc0( constr,    uff_ocl->nAtomsTot , Quat4fOnes*-1. );
@@ -456,6 +457,18 @@ virtual int init() override {
         if(bUFF) pack_uff_system( i, ffu, true, false, true, true ); else pack_system( i, ffl, true, false, true, true, random_init );
         fire[i].bind_params( &fire_setup );
         fire[i].id=i;
+        if(bUFF){ MDpars[i] = (Quat4f){ (float)fire[i].dt, (float)Flim_default,  (float)fire[i].cv, (float)fire[i].cf }; } // UFF kernel ABI: dt,Flim,velocity damping,cf
+        else    { MDpars[i] = (Quat4f){ (float)fire[i].dt, (float)(1.0-fire[i].damping), (float)fire[i].cv, (float)fire[i].cf }; } // relax_multi ABI: dt,1-damping,cv,cf
+        TDrive[i] = (Quat4f){0.0f,0.0f,0.0f,0.0f};
+    }
+    if(bUFF){
+        uff_ocl->upload( uff_ocl->ibuff_MDpars, MDpars );
+        uff_ocl->upload( uff_ocl->ibuff_TDrive, TDrive );
+        uff_ocl->upload( uff_ocl->ibuff_cvf,    cvfs   );
+    }else{
+        ocl.upload( ocl.ibuff_MDpars, MDpars );
+        ocl.upload( ocl.ibuff_TDrive, TDrive );
+        ocl.upload( ocl.ibuff_cvf,    cvfs   );
     }
     initMultiCPU(nSystems);
     //for(int i=0;i<nSystems; i++){ printMSystem(i); }
@@ -673,7 +686,9 @@ void pack_system( int isys, MMFFsp3_loc& ff, bool bParams=0, bool bForces=false,
 
         copy    ( ff.natoms, ff.neighCell, neighCell+i0a );
         copy    ( ff.natoms, ff.neighs,    neighs   +i0a );
-        if(bExclusion2 && ff.excl){
+        if(bExclusion2 && !bPNLayout && bPBC){
+            builder.packSecondNeighs(ff.natoms, ff.neighs, ff.neighCell, excl + i0a*EXCL_MAX, nPBC, false);
+        }else if(bExclusion2 && ff.excl){
             copy( ff.natoms*EXCL_MAX, ff.excl, excl + i0a*EXCL_MAX );
             // PBC image-aware exclusion keys: PN kernels compare jac=((ipbc+1)<<24)|ja per image (the +1
             // offset avoids collision between the corner image index 0 and bare atom ids). Plain atom-id
@@ -912,7 +927,9 @@ void pack_uff_system( int isys, const UFF& ff, bool bParams=false, bool bForces=
             host_a2f_indices[i0F + i] = ff.a2f.cell2obj[i];
         }
         // PN excl + srParams (mirror pack_system)
-        if(excl && bExclusion2 && ff.excl){
+        if(excl && bExclusion2 && !bPNLayout && bPBC){
+            builder.packSecondNeighs(ff.natoms, ff.neighs, ff.neighCell, excl + i0a*EXCL_MAX, nPBC, false);
+        }else if(excl && bExclusion2 && ff.excl){
             copy( ff.natoms*EXCL_MAX, ff.excl, excl + i0a*EXCL_MAX );
             if( nPBC.x || nPBC.y || nPBC.z ){
                 const int nxim  = 2*nPBC.x+1;
@@ -942,7 +959,7 @@ void pack_uff_system( int isys, const UFF& ff, bool bParams=false, bool bForces=
         // Pack PBC
         Mat3_to_cl( ff.lvec,    lvecs[isys] );
         Mat3_to_cl( ff.invLvec, ilvecs[isys] );
-        int i0pbc = isys * (npbc+1);
+        int i0pbc = isys * uff_ocl->npbc;
         pack( npbc, ff.shifts, pbcshifts + i0pbc );
     }
 }
@@ -966,10 +983,8 @@ void upload_uff_sys( int isys, bool bParams, bool bForces, bool bVel, bool blvec
     if(bVel   ){ err|= uff_ocl->upload( uff_ocl->ibuff_avel,  avel   +i0a, uff_ocl->nAtoms, i0a ); }
     if(blvec){
         err|= uff_ocl->upload( uff_ocl->ibuff_lvecs,  lvecs+isys, 1, isys );
-        // Upload at least one PBC shift record even if npbc==0 (buffer was allocated with safe size 1)
-        int nPBC_safe = (npbc>0)? npbc : 1;
-        int i0pbc = isys * nPBC_safe;
-        err|= uff_ocl->upload( uff_ocl->ibuff_pbcshifts, pbcshifts + i0pbc, nPBC_safe, i0pbc );
+        int i0pbc = isys * uff_ocl->npbc;
+        err|= uff_ocl->upload( uff_ocl->ibuff_pbcshifts, pbcshifts + i0pbc, uff_ocl->npbc, i0pbc );
     }
     if(bParams){
         int i0b = isys * uff_ocl->nBonds;
@@ -1036,9 +1051,7 @@ void upload_uff( bool bParams, bool bForces, bool bVel, bool blvec, bool bPrint=
     if(bForces) err|= uff_ocl->upload( uff_ocl->ibuff_fapos, (float*)aforces );
     if(blvec){
         err|= uff_ocl->upload( uff_ocl->ibuff_lvecs,     lvecs );
-        // Upload at least one PBC shift record even if npbc==0 (buffer allocated with safe size 1)
-        int nPBC_safe = (npbc>0)? npbc : 1;
-        err|= uff_ocl->upload( uff_ocl->ibuff_pbcshifts, (float*)pbcshifts, nSystems * nPBC_safe );
+        err|= uff_ocl->upload( uff_ocl->ibuff_pbcshifts, (float*)pbcshifts, nSystems * uff_ocl->npbc );
     }
     OCL_checkError(err, "MolWorld_sp3_multi::upload_uff().1");
     if(bParams){
@@ -1161,33 +1174,34 @@ void evalVF( int n, Quat4f* fs, Quat4f* vs, FIRE& fire, Quat4f& MDpar ){
     MDpar.x = fire.dt;
     //MDpar.x = fire.dt * 0.5;
     //MDpar.x = 0.01;
-    MDpar.y = 1 - fire.damping;
+    MDpar.y = 1.0f - fire.damping;
     MDpar.z = fire.cv;
     MDpar.w = fire.cf;
 }
 
-void evalVF_new( int n, Quat4f* cvfs, FIRE& fire, Quat4f& MDpar, bool bExploring ){
+bool evalVF_new( int n, Quat4f* cvfs, FIRE& fire, Quat4f& MDpar, bool bExploring, int nacc ){
     //printf("evalVF() fire[%i]\n", fire.id );
     Vec3f cvf=Vec3fZero;
     for(int i=0; i<n; i++){
         cvf.add( cvfs[i].f );
         cvfs[i] = Quat4fZero;
     }
-    fire.vv=cvf.x;
-    fire.ff=cvf.y;
-    fire.vf=cvf.z;
+    const float invn = 1.0f / _max(1,nacc);  // cvf is accumulated over nacc MD steps; use chunk means
+    fire.ff=cvf.x*invn;  // kernels write x=|f|^2
+    fire.vv=cvf.y*invn;  // kernels write y=|v|^2
+    fire.vf=cvf.z*invn;  // kernels write z=<f|v>
     fire.update_params();
-    // if(bExploring){
-    //     MDpar.x = fire.par->dt_max;
-    //     MDpar.y = 1.0;
-    //     MDpar.z = 1.0;
-    //     MDpar.w = 0.0;
-    // }else{
-        MDpar.x = fire.dt;
-        MDpar.y = 1 - fire.damping;
-        MDpar.z = fire.cv;
-        MDpar.w = fire.cf;
-    //}
+    // Chunked damped MD may brake only at the host synchronization boundary. If <f|v><0 the caller
+    // zeroes the current velocity once; the next chunk must use normal damping, not cv=0 for every step.
+    const bool bBrake = (fire.cos_vf < 0.0f);
+    if(bBrake){ fire.cv = 1.0f - fire.damping; }
+    // Legacy kernel ABI shared by relax_multi and by the UFF caller after it restores Flimit:
+    // x=dt, y=1-damping (or UFF Flimit), z=velocity damping cv, w=cf.
+    MDpar.x = fire.dt;
+    MDpar.y = 1.0f - fire.damping;
+    MDpar.z = fire.cv;
+    MDpar.w = fire.cf;
+    return bBrake;
 }
 
 
@@ -1258,7 +1272,7 @@ bool updateMultiExploring( double Fconv=1e-6, float fsc = 0.02, float tsc = 0.3 
 
 
 
-double evalVFs( double Fconv=1e-6 ){
+double evalVFs( double Fconv, int nacc ){
     double F2conv = Fconv*Fconv;
     //printf("MolWorld_sp3_multi::evalVFs()\n");
     int err=0;
@@ -1270,11 +1284,14 @@ double evalVFs( double Fconv=1e-6 ){
     double F2max = 0;
     iSysFMax=-1;
     bool bGroupUpdate=false;
+    bool bAnyBrake=false;
+    std::vector<char> bBrakes( nSystems, 0 );
     for(int isys=0; isys<nSystems; isys++){
         nbEvaluation++;
         int i0v = isys * ocl.nvecs;
         //evalVF( ocl.nvecs, aforces+i0v, avel   +i0v, fire[isys], MDpars[isys] );
-        evalVF_new( ocl.nvecs, cvfs+i0v, fire[isys], MDpars[isys], gopts[isys].bExploring );
+        bBrakes[isys] = evalVF_new( ocl.nvecs, cvfs+i0v, fire[isys], MDpars[isys], gopts[isys].bExploring, nacc ) ? 1 : 0;
+        bAnyBrake    |= (bBrakes[isys]!=0);
         double f2 = fire[isys].ff;
         if(f2>F2max){ F2max=f2; iSysFMax=isys; }
         // -------- Global Optimization
@@ -1323,6 +1340,16 @@ double evalVFs( double Fconv=1e-6 ){
         //printf( "evalVFs()[iSys=%i]  bExploring=%i (%i/%i)  |F|=%g \n", isys, gopts[isys].bExploring,   gopts[isys].istep, gopts[isys].nExplore,  sqrt(f2) );
         //printf( "evalF2[sys=%i] |f|=%g MDpars(dt=%g,damp=%g,cv=%g,cf=%g)\n", isys, sqrt(f2), MDpars[isys].x, MDpars[isys].y, MDpars[isys].z, MDpars[isys].w );
         //F2max = fmax( F2max, fire[isys].ff );
+    }
+    if(bAnyBrake){
+        err |= ocl.download( ocl.ibuff_avel, avel );
+        err |= ocl.finishRaw();
+        for(int isys=0; isys<nSystems; isys++){
+            if(!bBrakes[isys]) continue;
+            const int i0v = isys * ocl.nvecs;
+            for(int i=0; i<ocl.nvecs; i++){ avel[i0v+i] = Quat4fZero; }  // one brake at the chunk boundary, not sustained cv=0
+        }
+        err |= ocl.upload( ocl.ibuff_avel, avel );
     }
     //printf( "MDpars{%g,%g,%g,%g}\n", MDpars[0].x,MDpars[0].y,MDpars[0].z,MDpars[0].w );
     err |= ocl.upload( ocl.ibuff_MDpars, MDpars );
@@ -2076,7 +2103,7 @@ int eval_MMFFf4_ocl( int niter, double Fconv=1e-6, bool bForce=false ){
     //niter=10;
 
     int nPerVFs = _min(10,niter);
-    int nVFs    = niter/nPerVFs;
+    int nVFs    = (niter+nPerVFs-1)/nPerVFs;
 
     long T0 = getCPUticks();
     int niterdone=0;
@@ -2101,7 +2128,8 @@ int eval_MMFFf4_ocl( int niter, double Fconv=1e-6, bool bForce=false ){
         //exit(0);
     }else{ for(int i=0; i<nVFs; i++){
         //long T0 = getCPUticks();
-        for(int j=0; j<nPerVFs; j++){
+        const int nj = _min( nPerVFs, niter-niterdone );
+        for(int j=0; j<nj; j++){
             err |= task_cleanF->enque_raw();      // this should be solved inside  task_move->enque_raw();   if we do not need to output force
             if(bGridFF){ err |= task_NBFF_Grid ->enque_raw(); }
             else       { err |= task_NBFF      ->enque_raw(); }
@@ -2138,7 +2166,7 @@ int eval_MMFFf4_ocl( int niter, double Fconv=1e-6, bool bForce=false ){
             */
 
         }
-        double F2 = evalVFs();
+        double F2 = evalVFs( Fconv, nj );
         //saveDebugXYZreplicas( niterdone, sqrt(F2) );
         // if( F2<F2conv  ){
         //     printf( "eval_MMFFf4_ocl() all %i replicas relaxed in %i steps, |F|(%g)<%g \n", nSystems, niterdone, sqrt(F2), Fconv );
@@ -2172,8 +2200,8 @@ int eval_MMFFf4_ocl( int niter, double Fconv=1e-6, bool bForce=false ){
     return niterdone;
 }
 
-// UFF GPU relaxation with FIRE velocity control (same host-side FIRE as MMFF run_ocl_opt).
-// UFF.cl::updateAtomsMMFFf4 uses MDpars=(dt,Flim,cv,cf); cv comes from FIRE (kills v when vf<0).
+// UFF GPU relaxation with chunked damped-MD velocity control (host checks <f|v> only every few steps).
+// UFF.cl::updateAtomsMMFFf4 uses its original ABI MDpars=(dt,Flimit,velocity damping,cf).
 int run_uff_ocl( int niter, double dt, double damping, double Fconv, double Flim ){
     if(!bUFF){ printf("MolWorld_sp3_multi::run_uff_ocl(): bUFF=false\n"); return 0; }
     if(!uff_ocl){ printf("MolWorld_sp3_multi::run_uff_ocl(): uff_ocl==nullptr\n"); return 0; }
@@ -2188,9 +2216,9 @@ int run_uff_ocl( int niter, double dt, double damping, double Fconv, double Flim
         if(fire[i].par != &fire_setup){ fire[i].bind_params( &fire_setup ); fire[i].id = i; } // first bind only
         fire[i].dt = (float)dt; // keep adaptive path consistent with this call's dt
         MDpars[i].x = (float)dt;
-        MDpars[i].y = (float)Flim;           // MD force cap (high; NB pairs already capped)
-        MDpars[i].z = (fire[i].par ? (1.0f - fire[i].damping) : (1.0f - damp0)); // continue from FIRE damping state
-        MDpars[i].w = 0.0f;
+        MDpars[i].y = (float)Flim;           // UFF kernel ABI: force cap in .y
+        MDpars[i].z = (fire[i].par ? (float)fire[i].cv : (1.0f - damp0)); // velocity damping in .z
+        MDpars[i].w = (fire[i].par ? (float)fire[i].cf : 0.0f);
         TDrive[i]   = (Quat4f){0.0f,0.0f,0.0f,0.0f};
     }
     for(int i=0; i<uff_ocl->nAtomsTot; i++){ cvfs[i]=Quat4fZero; }
@@ -2252,13 +2280,25 @@ int run_uff_ocl( int niter, double dt, double damping, double Fconv, double Flim
         if( ((i+1)%nPerVF)==0 || (i+1)==niter ){
             uff_ocl->download( uff_ocl->ibuff_cvf, (float*)cvfs );
             uff_ocl->finishRaw();
+            const int nacc = ((i+1)%nPerVF==0) ? nPerVF : (i+1)%nPerVF;
+            bool bAnyBrake=false;
+            std::vector<char> bBrakes( nSystems, 0 );
             for(int isys=0; isys<nSystems; isys++){
                 const int i0a = isys * uff_ocl->nAtoms;
-                // Keep Flim in .y; evalVF_new overwrites whole Quat4f — restore Flim after
-                const float Flim_keep = MDpars[isys].y;
-                evalVF_new( uff_ocl->nAtoms, cvfs+i0a, fire[isys], MDpars[isys], false );
-                MDpars[isys].y = Flim_keep; // FIRE ABI uses .y as (1-damp); UFF kernel needs Flim there
-                // UFF kernel damps with .z — evalVF_new already put fire.cv in .z
+                const float Flim_keep = MDpars[isys].y; // UFF kernel ABI keeps force cap in .y; evalVF_new writes relax_multi-style coefficients
+                bBrakes[isys] = evalVF_new( uff_ocl->nAtoms, cvfs+i0a, fire[isys], MDpars[isys], false, nacc ) ? 1 : 0;
+                MDpars[isys].y = Flim_keep;
+                bAnyBrake    |= (bBrakes[isys]!=0);
+            }
+            if(bAnyBrake){
+                uff_ocl->download( uff_ocl->ibuff_avel, (float*)avel );
+                uff_ocl->finishRaw();
+                for(int isys=0; isys<nSystems; isys++){
+                    if(!bBrakes[isys]) continue;
+                    const int i0a = isys * uff_ocl->nAtoms;
+                    for(int ia=0; ia<uff_ocl->nAtoms; ia++){ avel[i0a+ia] = Quat4fZero; }  // one brake at the chunk boundary, not sustained cv=0
+                }
+                uff_ocl->upload( uff_ocl->ibuff_avel, (float*)avel );
             }
             uff_ocl->upload( uff_ocl->ibuff_MDpars, MDpars );
             uff_ocl->upload( uff_ocl->ibuff_cvf, cvfs ); // zeros written by evalVF_new
@@ -2293,7 +2333,7 @@ int run_ocl_loc( int niter, double Fconv=1e-6 , int iVersion=1 ){
     int err=0;
     if( task_MMFF==0)setup_MMFFf4_ocl();
     int nPerVFs = _min(10,niter);
-    int nVFs    = niter/nPerVFs;
+    int nVFs    = (niter+nPerVFs-1)/nPerVFs;
     int niterdone=0;
     double F2=0;
     if( task_MMFFloc1==0 ){ task_MMFFloc1=ocl.setup_evalMMFFf4_local1( niter ); }
@@ -2302,12 +2342,13 @@ int run_ocl_loc( int niter, double Fconv=1e-6 , int iVersion=1 ){
     else if( iVersion==2 ){ task_MMFFloc=task_MMFFloc2; }
     long T0 = getCPUticks();
     for(int i=0; i<nVFs; i++){
-        for(int j=0; j<nPerVFs; j++){
+        const int nj = _min( nPerVFs, niter-niterdone );
+        for(int j=0; j<nj; j++){
             task_MMFFloc->enque_raw();
             niterdone++;
         }
         ocl.download( ocl.ibuff_atoms,  atoms  );
-        F2 = evalVFs();
+        F2 = evalVFs( Fconv, nj );
         if( F2<F2conv  ){
             double t=(getCPUticks()-T0)*tick2second;
             printf( "run_ocl_loc(nsys=%i|iPara=%i) CONVERGED in <%i steps, |F|(%g)<%g time %g[ms] %g[us/step] bGridFF=%i \n", nSystems,iParalel, niterdone, sqrt(F2), Fconv, t*1000, t*1e+6/niterdone, bGridFF );
@@ -2344,6 +2385,25 @@ int debug_eval(){
     exit(0);
 }
 
+int enqueueMMFFNonbonded(){
+    if(!bNonBonded) return task_cleanF->enque_raw();
+    if(bSurfAtoms){
+        if(!bGridFF){
+            int err = (bExclusion2 ? task_NBFF_ex2 : task_NBFF)->enque_raw();
+            return err | task_SurfAtoms->enque_raw();
+        }
+        const bool bBspline = (gridFF.mode==GridFFmod::BsplineFloat) || (gridFF.mode==GridFFmod::BsplineDouble);
+        if(!bBspline) return task_NBFF_Grid->enque_raw();
+        if(ocl.bUseTexture) return task_NBFF_Grid_Bspline_tex->enque_raw();
+        return task_NBFF_Grid_Bspline->enque_raw();
+    }
+    if(!bExclusion2) return task_NBFF->enque_raw();
+    if(ffl.sr_model==0) return task_NBFF_ex2->enque_raw();
+    if(iPnGpuMode!=2) return task_NBFF_pn->enque_raw();
+    int err = task_NBFF_real->enque_raw();
+    return err | task_epair_sr->enque_raw(); // in-order queue: SR adds to the real-only pass
+}
+
 int run_ocl_opt( int niter, double Fconv=1e-6 ){
     //printf("MolWorld_sp3_multi::run_ocl_opt() niter=%i bGroups=%i ocl.nGroupTot=%i \n", niter, bGroups, ocl.nGroupTot );
     //for(int i=0;i<npbc;i++){ printf( "CPU ipbc %i shift(%7.3g,%7.3g,%7.3g)\n", i, pbc_shifts[i].x,pbc_shifts[i].y,pbc_shifts[i].z ); }
@@ -2358,14 +2418,12 @@ int run_ocl_opt( int niter, double Fconv=1e-6 ){
     //int nPerVFs = 1;
     nPerVFs = _min(10,niter);
     //int nPerVFs = _min(50,niter);
-    int nVFs    = niter/nPerVFs;
+    int nVFs    = (niter+nPerVFs-1)/nPerVFs;
     long T0     = getCPUticks();
     int niterdone=0;
     double F2=0;
 
-    bool dovdW=true;
-    //bool dovdW=false;
-    ocl.bSubtractVdW = (!bExclusion2);
+    ocl.bSubtractVdW = bNonBonded && !bExclusion2;
     // getMMFFf4PN has no bSubtractVdW arg (hardcoded 0); only legacy getMMFFf4 takes arg index 16
     if(task_MMFF && ffl.sr_model==0){
         //printf("run_ocl_opt() clSetKernelArg bSubtractVdW=%i\n", ocl.bSubtractVdW);
@@ -2376,7 +2434,6 @@ int run_ocl_opt( int niter, double Fconv=1e-6 ){
     if(ocl.nGroupTot<=0){ bGroups = false; };
     bool bExplore = false;
     //for(int isys=0; isys<nSystems; isys++){ if(gopts[isys].bExploring) bExplore = true; }
-    bool bBspline = (gridFF.mode==GridFFmod::BsplineFloat) || (gridFF.mode==GridFFmod::BsplineDouble);
     for(int i=0; i<nVFs; i++){
 
         if(bGroups){
@@ -2408,46 +2465,13 @@ int run_ocl_opt( int niter, double Fconv=1e-6 ){
         //     //for(int ig=0; ig<ocl.nGroupTot; ig++){ printf( "CPU:gtorqs[%i](%g,%g,%g,%g)\n", ig, gtorqs[ig].x,gtorqs[ig].y,gtorqs[ig].z,gtorqs[ig].w );     }
         // }
 
-        for(int j=0; j<nPerVFs; j++){
+        const int nj = _min( nPerVFs, niter-niterdone );
+        for(int j=0; j<nj; j++){
             //printf("run_ocl_opt[i=%i,j=%i]\n",  i, j );
             //if(bGroupDrive)printf( "bGroupDrive==true\n" );
             {
                 if( bGroupDrive )err |= task_GroupUpdate->enque_raw();
-                if(dovdW)[[likely]]{
-                    if(bSurfAtoms)[[likely]]{
-                        if  (bGridFF)[[likely]]{
-                            if(bBspline)[[likely]]{
-                                //printf( " task_NBFF_Grid_Bspline ->enque_raw(); \n" );
-                                if( ocl.bUseTexture ){
-                                    err |= task_NBFF_Grid_Bspline_tex ->enque_raw(); //OCL_checkError(err, "task_NBFF_Grid->enque_raw(); ");
-                                }else{
-                                    err |= task_NBFF_Grid_Bspline ->enque_raw(); //OCL_checkError(err, "task_NBFF_Grid->enque_raw(); ");
-                                }
-                            }else{
-                                err |= task_NBFF_Grid ->enque_raw();   //OCL_checkError(err, "task_NBFF_Grid->enque_raw(); ");
-                            }
-                        }else {
-                            //printf( "task_NBFF(), task_SurfAtoms() \n" );
-                            err |= task_NBFF     ->enque_raw();  //OCL_checkError(err, "MolWorld_sp3_multi::run_ocl_opt().task_NBFF()" );
-                            err |= task_SurfAtoms->enque_raw();  //OCL_checkError(err, "MolWorld_sp3_multi::run_ocl_opt().task_SurfAtoms()" );
-                        }
-                    }else{
-                        if(bExclusion2){
-                            if( ffl.sr_model!=0 ){  // PN active: fused kernel replaces ex2; split = real-only pass then additive SR gather (in-order queue guarantees ordering)
-                                if( iPnGpuMode==2 ){
-                                    err |= task_NBFF_real->enque_raw();
-                                    err |= task_epair_sr ->enque_raw();
-                                }else{
-                                    err |= task_NBFF_pn  ->enque_raw();
-                                }
-                            }else{
-                                err |= task_NBFF_ex2->enque_raw();
-                            }
-                        }else{
-                            err |= task_NBFF      ->enque_raw();     //OCL_checkError(err, "task_NBFF->enque_raw();");
-                        }
-                    }
-                }
+                err |= enqueueMMFFNonbonded();
                 err |= task_MMFF->enque_raw();    //OCL_checkError(err, "task_MMFF->enque_raw()");
 
                 if( bGroupDrive ) err |= task_GroupForce->enque_raw();
@@ -2458,7 +2482,7 @@ int run_ocl_opt( int niter, double Fconv=1e-6 ){
         }
         //ocl.download( ocl.ibuff_atoms,    atoms   );
         //ocl.download( ocl.ibuff_aforces,  aforces );
-        F2 = evalVFs( Fconv );
+        F2 = evalVFs( Fconv, nj );
         // if(bGroups){ // Check Groups
         //     printf("MolWorld_sp3_multi::eval_MMFFf4_ocl()[niterdone=%i/%i]\n", niterdone, niter );
         //     ocl.download( ocl.ibuff_gcenters, gcenters );
@@ -2510,7 +2534,7 @@ int run_ocl_opt( int niter, double Fconv=1e-6 ){
 
     if(bMILAN){ checkBordersOfBbox(); }
     double t=(getCPUticks()-T0)*tick2second;
-    if(verbosity>0)printf( "run_ocl_opt(nSys=%i|iPara=%i,bSurfAtoms=%i,bGridFF=%i,bExplore=%i) NOT CONVERGED in %i steps, |F|(%g)>%g time %g [ms]( %g [us/step]) bGridFF=%i iSysFMax=%i dovdW=%i \n", nSystems, iParalel, bSurfAtoms, bGridFF, bExplore,  niter, sqrt(F2), Fconv, t*1000, t*1e+6/niterdone, bGridFF, iSysFMax, dovdW );
+    if(verbosity>0)printf( "run_ocl_opt(nSys=%i|iPara=%i,bSurfAtoms=%i,bGridFF=%i,bExplore=%i) NOT CONVERGED in %i steps, |F|(%g)>%g time %g [ms]( %g [us/step]) bGridFF=%i iSysFMax=%i bNonBonded=%i \n", nSystems, iParalel, bSurfAtoms, bGridFF, bExplore,  niter, sqrt(F2), Fconv, t*1000, t*1e+6/niterdone, bGridFF, iSysFMax, bNonBonded );
     //if(database->getNMembers()>0)    printf("%i  converged: %s\n", database->getNMembers(), database->convergedStructure.back() ? "true" : "false");
     //err |= ocl.finishRaw();
     //printf("eval_MMFFf4_ocl() time=%7.3f[ms] niter=%i \n", ( getCPUticks()-T0 )*tick2second*1000 , niterdone );

@@ -174,6 +174,21 @@ def compare_one(name, xyz_path, atom_types, report):
                 print(f'  WARN {name} iorig={iorig} type={types[iorig]} pipos cos={cos} cpp={pc} py={pp}', flush=True)
                 assert cos >= 0.999, f'{name}: pipos mismatch iorig={iorig} cos={cos}'
 
+    # Delocalized planar-conjugated nitrogen (amide/pyrrole-like: element N, npi>0, 3 real sigma bonds)
+    # must not carry a localized epair dummy. Pyridine-like N (2 real bonds) and sp3 amine N remain eligible.
+    planar_piN = set()
+    for iorig in range(n_real_in):
+        at = atom_types[types[iorig]]
+        if int(getattr(at, 'iZ', 0)) != 7 or int(getattr(at, 'npi', 0)) <= 0: continue
+        ip = py_by_orig[iorig]
+        nreal = sum(1 for x in py.neighs[ip] if 0 <= int(x) < idum0_p)
+        if nreal == 3: planar_piN.add(iorig)
+    if planar_piN:
+        bad_c = sorted(int(cpp['atom2orig'][int(cpp['epairHost'][ic])]) for ic in range(int(cpp['ndum'])) if int(cpp['atom2orig'][int(cpp['epairHost'][ic])]) in planar_piN)
+        bad_p = sorted(int(py.atom2orig[int(py.epairHost[ip])]) for ip in range(int(py.ndum)) if int(py.atom2orig[int(py.epairHost[ip])]) in planar_piN)
+        assert not bad_c and not bad_p, f'{name}: planar conjugated N must not have epair dummies hosts={sorted(planar_piN)} cpp={bad_c} py={bad_p}'
+        print(f'  planar conjugated N hosts={sorted(planar_piN)} epair_dummies=0', flush=True)
+
     # Dummy geometry
     pairs = match_dummies(cpp, py, idum0_c, idum0_p)
     max_dpos = 0.0

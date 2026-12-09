@@ -290,7 +290,7 @@ def getBuffs_UFF( NEIGH_MAX=4 ):
         natoms=ndims[0]; nbonds=ndims[1]; nangles=ndims[2]; ndihedrals=ndims[3]; ninversions=ndims[4]; nf=ndims[5]; i0dih=ndims[6]; i0inv=ndims[7]; i0ang=ndims[8]; i0bon=ndims[9]
         print( "getBuffs(): natoms=%i nbonds=%i nangles=%i ndihedrals=%i ninversions=%i nf=%i i0dih=%i i0inv=%i i0ang=%i i0bon=%i " %(natoms,nbonds,nangles,ndihedrals,ninversions,nf,i0dih,i0inv,i0ang,i0bon) )
         Es    = getBuff ( "Es",    (5,) )  # [ Etot,Eb,Ea,Ed,Ei ]
-        global apos,fapos,REQs,hneigh,gpu_hneigh,fint,bonAtoms,angAtoms,dihAtoms,invAtoms,neighs,neighBs,bonParams,angParams,dihParams,invParams,angNgs,dihNgs,invNgs
+        global apos,fapos,REQs,hneigh,gpu_hneigh,fint,bonAtoms,angAtoms,dihAtoms,invAtoms,neighs,neighBs,bonParams,bonOrders,angParams,dihParams,invParams,angNgs,dihNgs,invNgs
         global a2f_offsets,a2f_counts,a2f_indices
         #Ebuf     = getEnergyTerms( )
         apos      = getBuff ( "apos",     (natoms,3) )
@@ -311,6 +311,7 @@ def getBuffs_UFF( NEIGH_MAX=4 ):
         a2f_indices = getIBuff( "a2f_indices", (nf,)     )
 
         bonParams = getBuff ( "bonParams", (nbonds,2)      )
+        bonOrders = getBuff ( "bonOrders", (nbonds,)       )
         angParams = getBuff ( "angParams", (nangles,5)     )
         dihParams = getBuff ( "dihParams", (ndihedrals,3)  )
         invParams = getBuff ( "invParams", (ninversions,4) )

@@ -85,6 +85,7 @@ Paths used in tests:
 #include "constants.h"
 #include "molecular_utils.h"
 #include <string>
+#include <cstring>
 #include <unordered_map>
 
 #include "Atoms.h"
@@ -909,7 +910,7 @@ class MMFFparams{ public:
     }
 
     // read an xyz file
-    int loadXYZ(const char* fname, int& natoms, Vec3d** apos_, Quat4d** REQs_=0, int** atype_=0, int** npis_=0, Mat3d* lvec=0, int verbosity=0 )const{
+    int loadXYZ(const char* fname, int& natoms, Vec3d** apos_, Quat4d** REQs_=0, int** atype_=0, int** npis_=0, Mat3d* lvec=0, int verbosity=0, bool** typeFixed_=0 )const{
         //printf( "MMFFparams::loadXYZ(%s) @apos_=%li @REQs_=%li @atype_=%li @npis_=%li \n", fname, (long)apos_, (long)REQs_, (long)atype_, (long)npis_ );
         FILE * pFile = fopen(fname,"r");
         if( pFile == NULL ){
@@ -926,6 +927,7 @@ class MMFFparams{ public:
         Quat4d* REQs =_reallocPointer( REQs_,  natoms );
         int*   atype =_reallocPointer( atype_, natoms );
         int*   npis  =_reallocPointer( npis_,  natoms );
+        bool*  typeFixed =_reallocPointer( typeFixed_, natoms );
         // read cell vectors (if present)
         line = fgets( buff, nbuf, pFile );
         int ret=0;
@@ -951,9 +953,13 @@ class MMFFparams{ public:
             if( it != atomTypeDict.end() ){
                 int ityp=it->second;
                 if(atype_)atype[i] = ityp;
+                // XYZ first-column labels are authoritative only when they are more specific than the bare element symbol.
+                // Bare `C/N/O/H` inputs must still allow topology-based hybridization inference; labels like C_R/C_2/N3/H5 do not.
+                if(typeFixed_){ typeFixed[i] = strcmp( at_name, elementOfAtomType(ityp)->name ) != 0; }
                 if(REQs_){ assignRE( ityp, REQs[i], true ); REQs[i].z=Q; REQs[i].w=H; }
             }else{
                 if(atype_)atype[i] = -1;
+                if(typeFixed_)typeFixed[i] = false;
                 if(REQs_)REQs[i]  = default_REQ;
             }
             //printf( "MMFFparams::loadXYZ() atom[%3i] atyp(%3i) xyz(%12.6f,%12.6f,%12.6f) REQs(%12.6f,%12.6f,%12.6f,%12.6f) \n", i, atype[i], apos[i].x, apos[i].y, apos[i].z, REQs[i].x,REQs[i].y,REQs[i].z, REQs[i].w  );

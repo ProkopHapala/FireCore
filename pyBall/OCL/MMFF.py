@@ -461,12 +461,18 @@ class MMFF:
                 continue
             nbond = int(nngs[ia])
             conf_ne = int(getattr(at_type, 'nepair', 0))
-            val_total = int(getattr(at_type, 'valence', 4)) + conf_ne
-            npi_calc = val_total - nbond - conf_ne
-            if npi_calc < 0:
-                npi_calc = 0
-            if npi_calc > 2:
-                npi_calc = 2
+            # Amide/pyrrole-like planar conjugated N has its lone pair delocalized in the pi system;
+            # omit the localized epair before any npi/valence bookkeeping, mirroring MMFFBuilder::autoConfEPi.
+            if conf_ne > 0 and nbond == 3 and int(getattr(at_type, 'iZ', 0)) == 7 and int(getattr(at_type, 'npi', 0)) > 0: conf_ne = 0
+            if at_mmff is not None:
+                npi_calc = int(getattr(at_type, 'npi', 0))   # typed input: AtomTypes.dat npi is authoritative
+            else:
+                val_total = int(getattr(at_type, 'valence', 4)) + conf_ne
+                npi_calc = val_total - nbond - conf_ne
+                if npi_calc < 0:
+                    npi_calc = 0
+                if npi_calc > 2:
+                    npi_calc = 2
             npi_list[ia] = int(npi_calc)
             nep_list[ia] = conf_ne
 
@@ -833,6 +839,9 @@ class MMFF:
             if ia not in hs_by_host: continue
             hs, nb, at, npi, ng = hs_by_host[ia]
             ne = int(self.nep_list[ia]) if hasattr(self, 'nep_list') else int(getattr(at,'nepair',0))
+            # Amide/pyrrole-like planar conjugated N (3 sigma bonds, npi>0) has no localized lone pair;
+            # its electron pair is part of the delocalized pi system and must not become an epair dummy.
+            if ne > 0 and nb == 3 and int(getattr(at, 'iZ', 0)) == 7 and int(getattr(at, 'npi', 0)) > 0: ne = 0
             if ne > 0 and nb == 1 and npi == 1:
                 if ia not in pi_dirs: raise ValueError(f"PN epair geometry: host {ia} (nb=1,npi=1) has no propagated pi_dir — cannot build local-frame lone pairs")
                 u  = hs[0]

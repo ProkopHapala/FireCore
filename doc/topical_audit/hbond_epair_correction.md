@@ -50,12 +50,12 @@ of the bonded model** (UFF vs MMFFsp3) — see design axiom 1 in the design docu
 | SR evaluators CPU (C++) | `cpp/common/molecular/EpairSR.h` | active | golden reference for kernels |
 | GPU kernels | `cpp/common_resources/cl/EpairSR.cl`, `relax_epair.cl`, `relax_nonbond_pn.cl` | active | SR3 production model; SR4 legacy; composed byte-exactly per A2 recipe |
 | GPU host integration | `cpp/common/OpenCL/OCL_MM.h` | active | composed programs, srParams buffer |
-| Bonded evaluation incl. epairs | `cl/relax_multi.cl::evalMMFFf4` / `getMMFFf4PN` | active | D1 Ksp on epair slots in python PN builder; C++ builder parity still open (#4) |
-| **Topology construction (epair sites) — reference** | `pyBall/OCL/MMFF.py::toMMFFsp3_loc_PN` | active, oracle-validated | local pi-frame lone pairs, typed sigma holes, pi propagation, D1 epair Ksp, conjugation rule |
-| C++ builder + PN export | `cpp/common/molecular/MMFFBuilder.h::autoConfEPi/addEpairsByPi/addSigmaHole/toMMFFsp3_loc_PN` | active, parity unverified for typed bundle | evaluator container + PN metadata in `MMFFsp3_loc.h`; parity test `test_topology_typed.py` (D5) |
-| Python driver/orchestration | `pyBall/OCL/MolecularDynamics.py` (`init_PN`/`run_step_PN`) | active | pyOpenCL research path; C++ multi FIRE+PN is production for scale relax |
-| Production C++ multi-driver | `cpp/libs_OCL/MMFFmulti_lib.cpp`, `MolWorld_sp3_multi.h` | **active** | PN + FIRE on MMFF (`run_ocl_opt`) and UFF (`run_uff_ocl`+cvf); `FmaxNonBonded` pair clamp; Exclusion2 for LJ+PN |
-| UFF OpenCL NB | `cpp/common_resources/cl/UFF.cl`, `OCL_UFF.h` | active | PN split/fused; pair FmaxNB≈10; r² floor; Exclusion2 |
+| Bonded evaluation incl. epairs | `cl/relax_multi.cl::evalMMFFf4` / `getMMFFf4PN` | active | D1 Ksp on epair slots; typed C++/python topology parity PASS (`test_topology_typed.py`) |
+| **Topology construction (epair sites) — reference** | `pyBall/OCL/MMFF.py::toMMFFsp3_loc_PN` | active, oracle-validated | local pi-frame lone pairs, typed sigma holes, pi propagation, D1 epair Ksp, conjugation rule; planar conjugated N has **no localized epair** |
+| C++ builder + PN export | `cpp/common/molecular/MMFFBuilder.h::autoConfEPi/addEpairsByPi/addSigmaHole/toMMFFsp3_loc_PN` | active, typed parity PASS | evaluator container + PN metadata in `MMFFsp3_loc.h`; typed XYZ `npi` authoritative; invalid epair geometry fails loudly |
+| Python driver/orchestration | `pyBall/OCL/MolecularDynamics.py` (`init_PN`/`run_step_PN`) | active | pyOpenCL research path; C++ multi chunked damped-MD+PN is production for scale relax |
+| Production C++ multi-driver | `cpp/libs_OCL/MMFFmulti_lib.cpp`, `MolWorld_sp3_multi.h` | **active** | PN + chunked damped MD on MMFF (`run_ocl_opt`) and UFF (`run_uff_ocl`+cvf); `FmaxNonBonded` pair clamp; Exclusion2 for LJ+PN; force-only MMFF evaluation preserves resident pose and `cvf` |
+| UFF OpenCL NB | `cpp/common_resources/cl/UFF.cl`, `OCL_UFF.h` | active | PN split/fused; pair FmaxNB≈10; r² floor; image-aware Exclusion2; padded-lane guards; exact PBC image-count shift buffers |
 | Parameter bundle | `tests/tMMFF/epair/Paolos_Data/` | active | `EpairTypes.dat`, `AtomTypes.dat`, `mol_xyzs/` (atom-code key), `ScanTypeMap.dat` (frozen) |
 | Validation harness | `tests/tMMFF/epair/` | active | scan/oracle/PBC smokes, FIRE movies, e2e bench, CG/AT break scan |
 | FIRE movies (xylitol/AT/CG) | `relax_scale_fire_movies.py` → `out_relax/fire_movies/` | active | log Fmax + XYZ; view with `pyBall.GUI.MolViewer` |
@@ -90,6 +90,28 @@ of the bonded model** (UFF vs MMFFsp3) — see design axiom 1 in the design docu
 - Stability policy: **pair** `FmaxNonBonded≈10`; **total** `Flim_default=1000` (tight total Flim melts bonds). Exclusion2 uploaded for LJ and PN.
 - Full report + test validity map: [gpu_relax_fire_campaign_2026-12-09.md](../Tasks/HbondEpair/done/gpu_relax_fire_campaign_2026-12-09.md).
 
+## GPU correctness checkpoint (2026-02-21)
+
+Codex GPT 6.2 applied a follow-up correctness patch to the canonical GPU nonbonded kernels and host packing. The patch is **uncommitted** and should be treated as a correctness checkpoint, not as a performance-validated final kernel rewrite.
+
+**What changed:**
+
+- `UFF.cl` and `relax_multi.cl` legacy nonbonded kernels now guard padded lanes before reading per-atom data, restore the second local-memory barrier needed before tile reuse, skip only the central self-image under PBC (nonzero self-images remain physical), use actual `nPBC` image extents instead of a fixed 3×3 loop, and use image-aware exclusion keys.
+- `MMFFBuilder.h`/`UFFbuilder.h` pack image-aware 1–2 and composed 1–3 exclusion keys in atom-major/image-minor order; composed out-of-range images fail loudly in the strict production path.
+- `OCL_UFF.h` now sizes `pbcshifts` from the actual image count (`npbc`) rather than deriving a stale/inconsistent count from `nPBC.x`.
+- `eval_force_MMFF(iParalel=2)` now enqueues the configured nonbonded/PN task, evaluates at the resident GPU pose, uses `dt=0` without changing positions/velocities, and preserves/restores `cvf` so force-only assembly does not contaminate chunked dynamics.
+- Planar conjugated nitrogen (amide/peptide/pyrrole-like `nb_real=3`, `npi>0`) no longer receives a localized epair dummy; that lone pair is treated as delocalized in the pi system. Pyridine-like `nb=2` acceptors and ordinary sp3 N/O epairs remain supported.
+- UFF bond orders are inferred on a temporary real-atom graph (epair dummies removed) and copied back as diagnostics/parameters, avoiding the invalid uniform `1+min(npi)` promotion.
+
+**Validation represented in the harness:** typed topology parity 10/10; UFF bond-order regression; UFF+PN GPU torsion; MMFF/UFF chunk remainder/brake; multireplica scan parity; CPU/GPU UFF parity; PBC exclusion regressions; `test_legacy_gpu_exclusions.py` compares padded legacy UFF/MMFF kernels (including B-spline variants) against explicit periodic sums. Codex-reported PN water-dimer GPU relaxations reached Fmax ≈0.007 eV/Å (MMFF) and ≈0.004 eV/Å (UFF) over 800 steps.
+
+**Critical caveats:**
+
+- `relax_multi.cl` is a canonical optimized kernel file. These edits are correctness-motivated but are **not yet performance-benchmarked**; do not claim zero performance cost.
+- Production end-to-end periodic **PN relaxation through C++** remains a coverage gap even though periodic PN kernels passed oracle-style exclusion tests.
+- PN with surface/GridFF remains unsupported on the production relaxation path. Validated paths are MMFFsp3 `iParalel=2` and UFF `iParalel=3`; alternate local GPU modes use legacy kernels.
+- “FIRE” in older docs/scripts often means chunked damped MD with host-side `<f|v>` checks at synchronization boundaries, not a true GPU-resident FIRE implementation.
+
 ## Open issues (priority order — details in the design document)
 
 0. ~~**C++ OpenCL UFF energy / residency**~~ — **FIXED 2026-12-04** (see scale_campaign §6 discovery trail):
@@ -99,8 +121,10 @@ of the bonded model** (UFF vs MMFFsp3) — see design axiom 1 in the design docu
 0b. **C++ OpenCL MMFFsp3** — `getMMFFf4PN` wired (`setup_getMMFFf4PN`); water bonded parity PASS.
    **Still open:** combined objective + nontrivial π force parity vs pyOpenCL.
 0c. ~~**UFF GPU FIRE / MMFF±PN / UFF+PN scale relax**~~ — **DONE 2026-12-09** (fire movies YES).
-0d. **UFF PN-off (legacy LJ) blow-up** on H-bond geometries — open if an off-baseline is required;
-   soft-core / alternate NB; FIRE/dt/Flim alone insufficient (confirmed CPU+GPU).
+0d. ~~**UFF PN-off (legacy LJ) blow-up**~~ — corrected in the 2026-02-21 GPU checkpoint for the
+   xylitol regression by fixing launch coverage, padded lanes, exclusion/image logic, and force accumulation;
+   the legacy off-baseline now completes the small GPU regression with finite forces. Continue to treat it as a
+   legacy diagnostic baseline, not the production PN model.
 
 1. ~~Ksp never assigned to epair slots~~ — FIXED in python PN builder (D1, 2026-12-03).
 2. ~~Baseline HCOOH planar twist~~ — FIXED (2026-12-03): cause was Kpp aligning the hydroxyl O
@@ -108,10 +132,10 @@ of the bonded model** (UFF vs MMFFsp3) — see design axiom 1 in the design docu
    atoms next to a pi-system. HCOOH stays planar. C++ parity pending.
 3. **Intramolecular epair forces small but nonzero** — HCOOH hydroxyl H moves 0.036 Å / dihedral
    2.2°; within budget → D3 exclusions unchanged; other monomers unqualified.
-4. **C++↔python builder parity** — C++ `MMFFBuilder.h` DOES construct epairs and has a PN export;
-   it must match the oracle-validated python PN topology (typed sigma holes, conjugation rule,
-   Ksp_Scale=3 divergence). Test `test_topology_typed.py` in progress.
-5. **Planar-N epair (#30)** — perpendicular epair on amide/pyrrole N; parked until Paolo talk.
+4. ~~**C++↔python builder parity**~~ — PASS for the typed regression set (`test_topology_typed.py`, 10/10).
+   Typed XYZ table `npi` is authoritative; untyped input still uses topology inference.
+5. ~~**Planar-N epair (#30)**~~ — resolved by design decision: planar conjugated amide/peptide/pyrrole-like N
+   (`nb_real=3`, `npi>0`) has **no localized epair** because the lone pair is delocalized in the pi system.
 6. **Nucleobase RESP / ScanTypeMap** — CG/AT use connectivity types + heuristic charges; not
    science gates until Paolo tables land.
 7. Full 198-pair scan matrix run, per-channel/force parity; re-bench real CG/AT DOF.

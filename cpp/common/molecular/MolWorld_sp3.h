@@ -1361,8 +1361,8 @@ void printPBCshifts(){
         if( builder.checkNeighsRepeat( true ) ){ printf( "ERROR: some atoms has repating neighbors => exit() \n"); exit(0); };
         builder.autoAllConfEPi  ( ia0 );
         builder.setPiLoop       ( ic0, -1, 10 );
-        if(bEpairs)builder.addAllEpairsByPi( ia0=0 );
-        if(bEpairs)builder.addSigmaHoles( );   // G.1.1/G.1.2: donor-H sigma holes
+        if(bEpairs)builder.addAllEpairsByPi( ia0 );
+        if(bEpairs)builder.addSigmaHoles( ia0 );   // G.1.1/G.1.2: donor-H sigma holes; process only the newly inserted fragment
 
         builder.checkConfsValid( );
         //builder.printAtomConfs(false, false );

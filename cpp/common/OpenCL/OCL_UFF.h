@@ -16,6 +16,8 @@ avoid race conditions, and then assembled in a final step.
 
 class OCL_UFF : public OCLsystem {
 public:
+    static inline int roundUpLocal( int n, int nloc ){ return ((n + nloc - 1) / nloc) * nloc; }
+
     // --- Dimensions
     int nSystems    = 0;
     int nAtoms      = 0;
@@ -195,7 +197,7 @@ public:
         if(task==0) task = getTask("getSurfMorse");
         int nloc  = 32;
         task->local.x = nloc;
-        task->global.x = nAtoms + nloc-(nAtoms%nloc);
+        task->global.x = roundUpLocal(nAtoms, nloc);
         task->local.y = 1;
         task->global.y = nSystems;
         useKernel( task->ikernel );
@@ -231,8 +233,8 @@ public:
         // Create tasks for each kernel
         // TODO: The local work-group sizes (e.g., 32) are hardcoded for now. They should be tuned for optimal performance based on the device and kernel characteristics.
         //                                name                  program  nL nG
-        newTask("clear_fapos_UFF",        program, 2, (size_t4){0,0,0,0}, (size_t4){32,1,1,1} );
-        newTask("clear_fint_UFF",         program, 2, (size_t4){0,0,0,0}, (size_t4){32,1,1,1} );
+        newTask("clear_fapos_UFF",        program, 1, (size_t4){0,0,0,0}, (size_t4){32,1,1,1} );
+        newTask("clear_fint_UFF",         program, 1, (size_t4){0,0,0,0}, (size_t4){32,1,1,1} );
         newTask("evalBondsAndHNeigh_UFF", program, 2, (size_t4){0,0,0,0}, (size_t4){32,1,1,1} );
         newTask("evalAngles_UFF",         program, 2, (size_t4){0,0,0,0}, (size_t4){32,1,1,1} );
         newTask("evalDihedrals_UFF",      program, 2, (size_t4){0,0,0,0}, (size_t4){32,1,1,1} );
@@ -247,7 +249,7 @@ public:
         bKernelPrepared = false;
     }
 
-    void realloc(int nSystems_, int nAtoms_, int nBonds_, int nAngles_, int nDihedrals_, int nInversions_, int nPBC_, int nA2F_) {
+    void realloc(int nSystems_, int nAtoms_, int nBonds_, int nAngles_, int nDihedrals_, int nInversions_, int npbc_, int nA2F_) {
         printf("DEBUG: OCL_UFF::realloc() START\n");
         nSystems    = nSystems_;
         nAtoms      = nAtoms_;
@@ -255,8 +257,7 @@ public:
         nAngles     = nAngles_;
         nDihedrals  = nDihedrals_;
         nInversions = nInversions_;
-        nPBC.x      = nPBC_;
-        npbc = (nPBC.x*2+1)*(nPBC.y*2+1)*(nPBC.z*2+1);
+        npbc = (npbc_ > 0) ? npbc_ : 1;
         nA2F        = nA2F_;
         nAtomsTot   = nSystems * nAtoms;
 
@@ -304,8 +305,7 @@ public:
         ibuff_a2f_indices = newBuffer("a2f_indices", safeN(nA2FTot),              sizeof(cl_int),    0, CL_MEM_READ_ONLY);
 
         // Use minimum size of 1 for buffers that could be 0-sized
-        int nPBC_safe = (npbc > 0) ? npbc : 1;
-        ibuff_pbcshifts   = newBuffer("pbcshifts",   nSystems * nPBC_safe,        sizeof(cl_float4), 0, CL_MEM_READ_ONLY);
+        ibuff_pbcshifts   = newBuffer("pbcshifts",   nSystems * npbc,        sizeof(cl_float4), 0, CL_MEM_READ_ONLY);
         ibuff_lvecs       = newBuffer("lvecs",       nSystems,                    sizeof(cl_Mat3),   0, CL_MEM_READ_ONLY);
         ibuff_ilvecs      = newBuffer("ilvecs",      nSystems,                    sizeof(cl_Mat3),   0, CL_MEM_READ_ONLY);
         ibuff_energies    = newBuffer("energies",    nSystems * 5,                sizeof(cl_float),  0, CL_MEM_WRITE_ONLY); // E_b, E_a, E_d, E_i, E_tot
@@ -371,7 +371,7 @@ public:
             printf("OCL_UFF::setup_kernels().task_evalBonds \n");
             int nloc = 32;
             task_evalBonds->local.x  = nloc;
-            task_evalBonds->global.x = nAtoms + nloc - (nAtoms % nloc);
+            task_evalBonds->global.x = roundUpLocal(nAtoms, nloc);
             task_evalBonds->global.y = nSystems;
             useKernel( task_evalBonds->ikernel );
             int err=0;
@@ -402,7 +402,7 @@ public:
             printf("OCL_UFF::setup_kernels().task_evalAngles \n");
             int nloc = 32;
             task_evalAngles->local.x  = nloc;
-            task_evalAngles->global.x = (nAngles>0)? (nAngles + nloc - (nAngles % nloc)) : 0;
+            task_evalAngles->global.x = (nAngles>0)? roundUpLocal(nAngles, nloc) : 0;
             task_evalAngles->global.y = nSystems;
             useKernel( task_evalAngles->ikernel );
             int err=0;
@@ -427,6 +427,7 @@ public:
             err |= useArgBuff( ibuff_fint );               OCL_checkError(err, "evalAngles.arg17 fint");
             if(ibuff_Ea>=0){ err |= useArgBuff( ibuff_Ea ); OCL_checkError(err, "evalAngles.arg18 Ea_contrib"); }
             err |= useArg   ( nf_per_system );             OCL_checkError(err, "evalAngles.arg19 nf_per_system");
+            err |= useArg   ( nAtoms );                    OCL_checkError(err, "evalAngles.arg20 nAtoms");
         }
 
         // --- evalDihedrals_UFF ---
@@ -434,7 +435,7 @@ public:
             printf("OCL_UFF::setup_kernels().task_evalDihedrals \n");
             int nloc = 32;
             task_evalDihedrals->local.x  = nloc;
-            task_evalDihedrals->global.x = (nDihedrals>0)? (nDihedrals + nloc - (nDihedrals % nloc)) : 0;
+            task_evalDihedrals->global.x = (nDihedrals>0)? roundUpLocal(nDihedrals, nloc) : 0;
             task_evalDihedrals->global.y = nSystems;
             useKernel( task_evalDihedrals->ikernel );
             int err=0;
@@ -457,6 +458,7 @@ public:
             err |= useArgBuff( ibuff_fint );               OCL_checkError(err, "evalDihedrals.arg16 fint");
             if(ibuff_Ed>=0){ err |= useArgBuff( ibuff_Ed ); OCL_checkError(err, "evalDihedrals.arg17 Ed_contrib"); }
             err |= useArg   ( nf_per_system );             OCL_checkError(err, "evalDihedrals.arg18 nf_per_system");
+            err |= useArg   ( nAtoms );                    OCL_checkError(err, "evalDihedrals.arg19 nAtoms");
         }
 
         // --- evalInversions_UFF ---
@@ -464,7 +466,7 @@ public:
             printf("OCL_UFF::setup_kernels().task_evalInversions \n");
             int nloc = 32;
             task_evalInversions->local.x  = nloc;
-            task_evalInversions->global.x = (nInversions>0)? (nInversions + nloc - (nInversions % nloc)) : 0;
+            task_evalInversions->global.x = (nInversions>0)? roundUpLocal(nInversions, nloc) : 0;
             task_evalInversions->global.y = nSystems;
             useKernel( task_evalInversions->ikernel );
             int err=0;
@@ -485,7 +487,7 @@ public:
             printf("OCL_UFF::setup_kernels().task_assemble \n");
             int nloc = 32;
             task_assemble->local.x  = nloc;
-            task_assemble->global.x = nAtoms + nloc - (nAtoms % nloc);
+            task_assemble->global.x = roundUpLocal(nAtoms, nloc);
             task_assemble->global.y = nSystems;
             useKernel( task_assemble->ikernel );
             int err=0;
@@ -504,7 +506,7 @@ public:
         if(task_clear_fapos){
             int nloc=32;
             task_clear_fapos->local.x  = nloc;
-            task_clear_fapos->global.x = nAtomsTot + nloc - (nAtomsTot % nloc);
+            task_clear_fapos->global.x = roundUpLocal(nAtomsTot, nloc);
             useKernel( task_clear_fapos->ikernel );
             int err=0;
             err |= useArg   ( nAtomsTot ); OCL_checkError(err, "clear_fapos.arg1 nAtomsTot");
@@ -515,7 +517,7 @@ public:
         if(task_clear_fint){
             int nloc=32;
             task_clear_fint->local.x  = nloc;
-            task_clear_fint->global.x = nSystems*nf_per_system + nloc - ((nSystems*nf_per_system) % nloc);
+            task_clear_fint->global.x = roundUpLocal(nSystems*nf_per_system, nloc);
             useKernel( task_clear_fint->ikernel );
             int err=0;
             int nTot = nSystems*nf_per_system;
@@ -543,7 +545,7 @@ public:
         int nloc = 32;
         task->local.x = nloc;
         task->local.y = 1;  // CRITICAL FIX: Set local size for systems dimension to 1
-        task->global.x = na + nloc - (na % nloc);
+        task->global.x = roundUpLocal(na, nloc);
         task->global.y = nSystems;
         useKernel(task->ikernel);
         nDOFs = (int4){na,0,0,0};
@@ -571,7 +573,7 @@ public:
         int nloc = 32;
         task->local.x = nloc;
         task->local.y = 1;  // CRITICAL FIX: Set local size for systems dimension to 1
-        task->global.x = na + nloc - (na % nloc);
+        task->global.x = roundUpLocal(na, nloc);
         task->global.y = nSystems;
         useKernel(task->ikernel);
         nDOFs = (int4){na,0,0,0};
@@ -597,7 +599,7 @@ public:
         if (!task) task = getTask("getNonBond_GridFF_Bspline");
         int nloc = 32;
         task->local.x = nloc;
-        task->global.x = na + nloc - (na % nloc);
+        task->global.x = roundUpLocal(na, nloc);
         task->local.y = 1;  
         task->global.y = nSystems;
         grid_shift0_p0 = grid_p0;
@@ -644,7 +646,7 @@ public:
         if (!task) task = getTask("getNonBond_GridFF_Bspline_ex2");
         int nloc = 32;
         task->local.x = nloc;
-        task->global.x = na + nloc - (na % nloc);
+        task->global.x = roundUpLocal(na, nloc);
         task->local.y = 1;  
         task->global.y = nSystems;
         grid_shift0_p0 = grid_p0;
@@ -692,7 +694,7 @@ public:
         int nloc = 32;
         int nvec = natoms + nNode; // for UFF, nNode==0 typically
         task_updateAtoms->local.x  = nloc;
-        task_updateAtoms->global.x = nvec + nloc - (nvec % nloc);
+        task_updateAtoms->global.x = roundUpLocal(nvec, nloc);
         task_updateAtoms->global.y = nSystems;
         useKernel( task_updateAtoms->ikernel );
         // Pack dimensions (natoms, nnode, 0, nMaxSysNeighs)

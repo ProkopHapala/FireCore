@@ -33,6 +33,7 @@ void init_buffers_UFF(){
         buffers["hneigh"]    = (double*)W.ffu.hneigh;
         buffers["fint"]      = (double*)W.ffu.fint;
         buffers["bonParams"] = (double*)W.ffu.bonParams;
+        buffers["bonOrders"] = (double*)W.ffu.bonOrders;
         buffers["angParams"] = (double*)W.ffu.angParams;
         buffers["dihParams"] = (double*)W.ffu.dihParams;
         buffers["invParams"] = (double*)W.ffu.invParams;

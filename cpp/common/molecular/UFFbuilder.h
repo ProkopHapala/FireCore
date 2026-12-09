@@ -67,6 +67,7 @@ class UFFBuilder : public BuilderBase {public:
             const Bond& B = bonds[i];
             ff.bonAtoms[i]  = Vec2i{B.atoms.x, B.atoms.y};
             ff.bonParams[i] = Vec2d{B.k, B.l0};
+            ff.bonOrders[i] = B.order;
         }
         for(int i=0; i<nangles; i++ ){
             const Angle& A = angles[i];
@@ -1133,30 +1134,43 @@ class UFFBuilder : public BuilderBase {public:
 
     }
 
+    /// UFF hybridization digit used by torsion rules. UFF names (C_3,C_R) carry it at name[2];
+    /// Paolo PN names (O3,N7,...) do not, but npi encodes the same sp/sp2/sp3 chemistry.
+    inline char hybridCharUFF( const AtomType& T )const{
+        const char c = T.name[2];
+        if( c=='1' || c=='2' || c=='3' || c=='R' ) return c;
+        if( T.npi>=2 ) return '1';
+        if( T.npi==1 ) return '2';
+        return '3';
+    }
+
     void assignUFFparams_dihedrals( int* neighs ){
 
         dihedrals.clear();
         for( int i1=0; i1<atoms.size(); i1++){
             Atom& A1 = atoms[i1];
-            int n1;
-            if ( params->atypes[A1.type].name[0] == 'H' ){ n1 = 1; } 
-            else { AtomConf& C1 = confs[A1.iconf]; n1 = C1.nbond; }
+            if( isEpairAtom(i1) ) continue; // epair dummies are not physical UFF torsion endpoints
+            int n1 = 1;
+            if( A1.iconf>=0 ){ AtomConf& C1 = confs[A1.iconf]; n1 = C1.nbond; }  // PN donor-H nodes carry a sigma-hole dummy in one slot; epair slots are skipped below rather than hard-coding n1=1
             for(int in1=i1*4; in1<i1*4+n1; in1++){
                 int i2 = neighs[in1];
+                if( i2<0 || isEpairAtom(i2) ) continue;
                 Atom& A2 = atoms[i2];
                 if ( params->atypes[A2.type].name[0] == 'H' ) continue;
-                if ( params->atypes[A2.type].name[2] == '1' ) continue; // Torsional potentials for central bonds involving sp-hybridized centers X-1 were assigned a value of zero
+                if ( hybridCharUFF(params->atypes[A2.type]) == '1' ) continue; // Torsional potentials for central bonds involving sp-hybridized centers X-1 were assigned a value of zero
                 AtomConf& C2 = confs[A2.iconf];
                 for(int in2=i2*4; in2<i2*4+C2.nbond; in2++){
                     int i3 = neighs[in2];
                     if ( i3 != i1 ) {
+                        if( i3<0 || isEpairAtom(i3) ) continue;
                         Atom& A3 = atoms[i3];
                         if ( params->atypes[A3.type].name[0] == 'H' ) continue;
-                        if ( params->atypes[A3.type].name[2] == '1' ) continue; // Torsional potentials for central bonds involving sp-hybridized centers X-1 were assigned a value of zero
+                        if ( hybridCharUFF(params->atypes[A3.type]) == '1' ) continue; // Torsional potentials for central bonds involving sp-hybridized centers X-1 were assigned a value of zero
                         AtomConf& C3 = confs[A3.iconf];
                         for(int in3=i3*4; in3<i3*4+C3.nbond; in3++){
                             int i4 = neighs[in3];
                             if ( i4 != i2 && i4 > i1 ) { // avoid 3-membered rings and double-counting
+                                if( i4<0 || isEpairAtom(i4) ) continue;
                                 Atom& A4 = atoms[i4];
                                 Dihedral d;
                                 d.atoms.x = i1;
@@ -1168,8 +1182,10 @@ class UFFBuilder : public BuilderBase {public:
                                 d.bonds.z = getBondByAtoms( i3, i4 );
                                 const ElementType& E2 = *params->elementOfAtomType(atoms[i2].type);
                                 const ElementType& E3 = *params->elementOfAtomType(atoms[i3].type);
-                                const bool bSp3_2 = (params->atypes[A2.type].name[2] == '3');
-                                const bool bSp3_3 = (params->atypes[A3.type].name[2] == '3');
+                                const char h2 = hybridCharUFF(params->atypes[A2.type]);
+                                const char h3 = hybridCharUFF(params->atypes[A3.type]);
+                                const bool bSp3_2 = (h2 == '3');
+                                const bool bSp3_3 = (h3 == '3');
                                 // specific general case (a): * - sp3 - sp3 - *
                                 if ( bSp3_2 && bSp3_3 ){
                                     d.k = sqrt( E2.Vuff * E3.Vuff );
@@ -1188,26 +1204,28 @@ class UFFBuilder : public BuilderBase {public:
                                     }
                                 } 
                                 // specific general case (b): * - sp3 - sp2 - *
-                                else if ( (params->atypes[A2.type].name[2]=='3'&&(params->atypes[A3.type].name[2]=='2'||params->atypes[A3.type].name[2]=='R')) ||
-                                ((params->atypes[A2.type].name[2]=='2'||params->atypes[A2.type].name[2]=='R')&&params->atypes[A3.type].name[2]=='3') ){
+                                else if ( (h2=='3'&&(h3=='2'||h3=='R')) || ((h2=='2'||h2=='R')&&h3=='3') ){
                                     d.k = 4.1840/60.2214076/1.602176634; // 1 kcal/mol to eV
                                     d.d = -1;
                                     d.n = 6;
                                     // special case of * - group 16 sp3 - sp2 - *
-                                    if ( (params->atypes[A2.type].name[2]=='3'&&(params->atypes[A2.type].name[0]=='O'||params->atypes[A2.type].name[0]=='S')) ||
-                                        (params->atypes[A3.type].name[2]=='3'&&(params->atypes[A3.type].name[0]=='O'||params->atypes[A3.type].name[0]=='S')) ){
+                                    if ( (h2=='3'&&(params->atypes[A2.type].name[0]=='O'||params->atypes[A2.type].name[0]=='S')) ||
+                                        (h3=='3'&&(params->atypes[A3.type].name[0]=='O'||params->atypes[A3.type].name[0]=='S')) ){
                                         int ib = getBondByAtoms( i2, i3 );
                                         Bond& B = bonds[ib];
                                         d.k = 5.0 * sqrt( E2.Uuff * E3.Uuff ) * ( 1.0 + 4.18 * log( B.order ) );
                                         d.d = 1;
                                         d.n = 2;
                                     }
-                                    // special case of * - sp3 - sp2 bounded to another sp2 atom
-                                    if ( params->atypes[A2.type].name[2]=='3' ){
+                                    // special case of * - sp3 - sp2 bounded to another sp2 atom; must not override the more specific group-16 sp3-sp2 torsion above
+                                    else if ( h2=='3' ){
                                         bool found = false;
                                         for(int in=i3*4; in<i3*4+C3.nbond; in++){
-                                            Atom& A = atoms[neighs[in]];
-                                            if ( params->atypes[A.type].name[2]=='2' || params->atypes[A.type].name[2]=='R' ) {
+                                            const int ja = neighs[in];
+                                            if( ja<0 || isEpairAtom(ja) ) continue;
+                                            Atom& A = atoms[ja];
+                                            const char ha = hybridCharUFF(params->atypes[A.type]);
+                                            if ( ha=='2' || ha=='R' ) {
                                                 found = true;
                                                 break;
                                             }
@@ -1217,11 +1235,14 @@ class UFFBuilder : public BuilderBase {public:
                                             d.d = 1;
                                             d.n = 3;
                                         }
-                                    } else if ( params->atypes[A3.type].name[2]=='3' ){
+                                    } else if ( h3=='3' ){
                                         bool found = false;
                                         for(int in=i2*4; in<i2*4+C2.nbond; in++){
-                                            Atom& A = atoms[neighs[in]];
-                                            if ( params->atypes[A.type].name[2]=='2' || params->atypes[A.type].name[2]=='R' ) {
+                                            const int ja = neighs[in];
+                                            if( ja<0 || isEpairAtom(ja) ) continue;
+                                            Atom& A = atoms[ja];
+                                            const char ha = hybridCharUFF(params->atypes[A.type]);
+                                            if ( ha=='2' || ha=='R' ) {
                                                 found = true;
                                                 break;
                                             }
@@ -1234,8 +1255,7 @@ class UFFBuilder : public BuilderBase {public:
                                     }
                                 }
                                 // specific general case (c): * - sp2 - sp2 - *
-                                else if ( (params->atypes[A2.type].name[2]=='2'||params->atypes[A2.type].name[2]=='R') &&
-                                        (params->atypes[A3.type].name[2]=='2'||params->atypes[A3.type].name[2]=='R') ){
+                                else if ( (h2=='2'||h2=='R') && (h3=='2'||h3=='R') ){
                                     int ib = getBondByAtoms( i2, i3 );
                                     Bond& B = bonds[ib];
                                     d.k = 5.0 * sqrt( E2.Uuff * E3.Uuff ) * ( 1.0 + 4.18 * log( B.order ) );
@@ -1246,7 +1266,12 @@ class UFFBuilder : public BuilderBase {public:
                                     printf("STOP\n");
                                     exit(1);
                                 }
-                                d.k = 0.5 * d.k / ( (double)(C2.nbond-1) * (double)(C3.nbond-1) );
+                                int nreal2=0, nreal3=0; // epair dummies must not dilute real-space torsion barriers
+                                for(int in=i2*4; in<i2*4+C2.nbond; in++){ const int ja=neighs[in]; if( ja>=0 && !isEpairAtom(ja) ) nreal2++; }
+                                for(int in=i3*4; in<i3*4+C3.nbond; in++){ const int ja=neighs[in]; if( ja>=0 && !isEpairAtom(ja) ) nreal3++; }
+                                const double den = (double)(nreal2-1) * (double)(nreal3-1);
+                                if(!(den>0.0)){ printf("ERROR assignUFFparams_dihedrals: nonpositive torsion normalization den=%g atoms(%i,%i,%i,%i) nreal(%i,%i) => Exit()\n", den, i1,i2,i3,i4, nreal2,nreal3); exit(1); }
+                                d.k = 0.5 * d.k / den;
                                 dihedrals.push_back(d);
                             }
                         }
@@ -1439,8 +1464,13 @@ class UFFBuilder : public BuilderBase {public:
             const AtomType& T1 = params->atypes[A1.type];
             if(T1.npi<=0) continue; // only pi-bearing planar centers
             AtomConf& C1 = confs[A1.iconf];
-            if(C1.nbond != 3) continue;
-            int i2 = neighs[i1*4], i3 = neighs[i1*4+1], i4 = neighs[i1*4+2];
+            int irl[4]; int nreal=0;
+            for(int s=0; s<C1.nbond; s++){
+                int ja = neighs[i1*4+s];
+                if(ja>=0 && !isEpairAtom(ja) && nreal<4) irl[nreal++] = ja;
+            }
+            if(nreal != 3) continue;  // count only real legs: epair dummies must not turn a carbonyl-O or planar-N host into a false 3-coordinate inversion center
+            int i2 = irl[0], i3 = irl[1], i4 = irl[2];
             // UFF planar improper: C0=1,C1=-1,C2=0; k from Ksp*Ksp_Scale (axioms: MMFFsp3 Ksp ↔ UFF inversion)
             const double Ksp_Scale = 3.0;
             double k_base = T1.Ksp * Ksp_Scale;
@@ -1477,7 +1507,7 @@ class UFFBuilder : public BuilderBase {public:
     /// Dihedral E–host–R–W with n=2,d=-1 (minima at 0°/180° = planar). k = host.Ksp*Ksp_Scale.
     /// npi=0 hosts (water/hydroxyl) get none — matches MMFF epair-slot Ksp=0 rule.
     void assignUFFparams_azimuth_PN( int* neighs ){
-        dihedrals.clear();
+        // dihedrals.clear(); // PN must append epair azimuth terms after ordinary real-atom UFF torsions
         const double Ksp_Scale = 3.0;
         for(int ih=0; ih<(int)atoms.size(); ih++){
             if(isEpairAtom(ih)) continue;
@@ -1528,6 +1558,38 @@ class UFFBuilder : public BuilderBase {public:
         printf("UFFBuilder::assignUFFparams_azimuth_PN() ndihedrals=%zu (Ksp*Ksp_Scale planar n=2 d=-1)\n", dihedrals.size());
     }
 
+    /// Infer UFF bond orders on a temporary real-atom graph. PN epair dummies are removed before
+    /// running the existing UFF resonance/perception machinery; the production atoms/types are not mutated.
+    void inferBondOrdersRealUFF( std::vector<double>& orders )const{
+        orders.assign( bonds.size(), -1.0 );
+        UFFBuilder tmp;
+        tmp.params = params;
+        std::vector<int> old2new( atoms.size(), -1 );
+        for(int ia=0; ia<(int)atoms.size(); ia++){
+            if(isEpairAtom(ia)) continue;
+            old2new[ia] = tmp.insertAtom( atoms[ia].type, atoms[ia].pos, &atoms[ia].REQ, 0, 0 );
+        }
+        std::vector<int> ib2tmp( bonds.size(), -1 );
+        for(int ib=0; ib<(int)bonds.size(); ib++){
+            const Bond& B = bonds[ib];
+            if(isEpairAtom(B.atoms.i) || isEpairAtom(B.atoms.j)) continue;
+            int i = old2new[B.atoms.i];
+            int j = old2new[B.atoms.j];
+            if(i<0 || j<0){ printf("ERROR inferBondOrdersRealUFF: real bond[%i] touches unmapped atom (%i,%i) => Exit()\n", ib, B.atoms.i, B.atoms.j); exit(1); }
+            Bond bt = B;
+            bt.atoms = Vec2i{i,j};
+            ib2tmp[ib] = tmp.insertBond( bt );
+        }
+        tmp.assignUFFtypes( 0, false, true, true, true, true );
+        for(int ib=0; ib<(int)bonds.size(); ib++){
+            int jt = ib2tmp[ib];
+            if(jt<0) continue;
+            double bo = tmp.bonds[jt].order;
+            if(!(bo>0.0) || !isfinite(bo)){ printf("ERROR inferBondOrdersRealUFF: invalid inferred order bond[%i]=%g => Exit()\n", ib, bo); exit(1); }
+            orders[ib] = bo;
+        }
+    }
+
     /// G.2 F.5 PN path: vdW + bonds (epair springs) + Ass angles + Ksp→UFF inversions/azimuth dihedrals.
     void assignUFFparams_PN( double Lepair=1.2, double Kepair=10.0, int* neighs=0, bool bDeallocNeighs=true ){
         printf("UFFBuilder::assignUFFparams_PN(Lepair=%g Kepair=%g)\n", Lepair, Kepair);
@@ -1535,7 +1597,10 @@ class UFFBuilder : public BuilderBase {public:
         makeNeighs( neighs, 4 );
         assignUFFparams_vdws();
         // Do NOT call assignUFFparams_bonds() for epair pairs — Element E has Eaff=0 → rEN denominator blows up.
-        // PN skips assignUFFtypes_* so Bond.order stays default 0 → log(0)=-inf in calcrij. Force single-bond order.
+        // Infer missing real-bond orders with the existing UFF resonance machinery on a temporary graph
+        // without epair dummies. Never use 1+min(npi): that makes every conjugated single/resonant bond double.
+        std::vector<double> inferred_orders;
+        inferBondOrdersRealUFF( inferred_orders );
         int n_epair_bonds=0, n_real_bonds=0;
         for(int ib=0; ib<(int)bonds.size(); ib++){
             Bond& B = bonds[ib];
@@ -1543,9 +1608,12 @@ class UFFBuilder : public BuilderBase {public:
                 B.l0 = Lepair; B.k = Kepair; B.order = 1.0; n_epair_bonds++;
             }else{
                 if(!(B.order > 0.0)){
-                    // Prefer file-explicit Bond.type when present; else single bond (npi inference already in assignBondParams for l0/k MMFF path).
-                    B.order = (B.type > 0) ? (double)B.type : 1.0;
-                    printf("DEBUG assignUFFparams_PN: bond[%i] order was 0 → set to %g (type=%i)\n", ib, B.order, B.type);
+                    B.order = inferred_orders[ib];
+                    printf("DEBUG assignUFFparams_PN: bond[%i] order inferred %g by real-graph UFF resonance perception\n", ib, B.order);
+                }
+                if(!(B.order>0.0) || !isfinite(B.order)){
+                    printf("ERROR assignUFFparams_PN: bond[%i] atoms(%i,%i) invalid order=%g => Exit()\n", ib, B.atoms.i, B.atoms.j, B.order);
+                    exit(1);
                 }
                 const ElementType& Ei = *params->elementOfAtomType(atoms[B.atoms.i].type);
                 const ElementType& Ej = *params->elementOfAtomType(atoms[B.atoms.j].type);
@@ -1561,7 +1629,10 @@ class UFFBuilder : public BuilderBase {public:
         printf("UFFBuilder::assignUFFparams_PN() bonds: real=%i epair=%i\n", n_real_bonds, n_epair_bonds);
         assignUFFparams_angles_PN( neighs, Kepair );
         assignUFFparams_inversions_PN( neighs );
-        assignUFFparams_azimuth_PN( neighs );
+        assignUFFparams_dihedrals( neighs );      // ordinary real-atom UFF torsions (epair dummies skipped)
+        const int ndih_real = dihedrals.size();
+        assignUFFparams_azimuth_PN( neighs );      // append epair azimuth torsions
+        printf("UFFBuilder::assignUFFparams_PN() dihedrals: real=%i azimuth+total=%zu\n", ndih_real, dihedrals.size());
         if(bDeallocNeighs) delete [] neighs;
     }
   

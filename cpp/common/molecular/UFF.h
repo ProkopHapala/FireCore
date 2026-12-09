@@ -111,6 +111,7 @@ class UFF : public NBFF { public:
     Quat4i *  neighBs   __attribute__((aligned(64))) = 0; // [natoms]      bond indices for each neighbor
     Vec2i  *  bonAtoms  __attribute__((aligned(64))) = 0; // [nbonds]      bonds atoms
     Vec2d  *  bonParams __attribute__((aligned(64))) = 0; // [nbonds]      bonds parameters
+    double *  bonOrders __attribute__((aligned(64))) = 0; // [nbonds]      inferred/input bond orders used to derive bonParams (diagnostic)
     Vec3i  *  angAtoms  __attribute__((aligned(64))) = 0; // [nangles]     angles atoms
     double5*  angParams __attribute__((aligned(64))) = 0; // [nangles]     angles parameters
     Quat4i *  dihAtoms  __attribute__((aligned(64))) = 0; // [ndihedrals]  dihedrals atoms
@@ -184,6 +185,7 @@ class UFF : public NBFF { public:
         // ----- Params
         _realloc0( bonAtoms  , nbonds,    Vec2iZero );
         _realloc0( bonParams , nbonds,    Vec2dNAN  );
+        _realloc0( bonOrders , nbonds,    (double)NAN );
         _realloc0( angAtoms  , nangles,   Vec3iZero );
         //_realloc0( angParams , nangles,   (double5){(double)NAN,(double)NAN,(double)NAN,(double)NAN,(double)NAN}  );
         _realloc0( angParams , nangles,   double5NAN  );
@@ -225,6 +227,7 @@ class UFF : public NBFF { public:
         fbon=0; fang=0; fdih=0; finv=0;
         _dealloc(bonAtoms);
         _dealloc(bonParams);
+        _dealloc(bonOrders);
         _dealloc(angAtoms);
         _dealloc(angParams);
         _dealloc(dihAtoms);
@@ -1831,7 +1834,7 @@ class UFF : public NBFF { public:
             #pragma omp single
             {
                 Etot = Eb + Ea + Ed + Ei + Enb;
-                cvf.x=ff; cvf.y=vv; cvf.z=vf;
+                cvf.x=vf; cvf.y=vv; cvf.z=ff;  // move_atom_MD returns x=<f|v>, y=|v|^2, z=|f|^2
                 if(cvf.x<0){ cleanVelocity(); };
                 {
                     double VF = cvf.x,V2 = cvf.y, F2 = cvf.z;

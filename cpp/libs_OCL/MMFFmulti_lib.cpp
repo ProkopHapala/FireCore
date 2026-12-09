@@ -84,6 +84,7 @@ void init_buffers_UFF(){
         if(W.hneigh_ocl) fbuffers.insert( { "gpu_hneigh", (float*)W.hneigh_ocl } );
         buffers.insert(  { "fint",      (double*)W.ffu.fint   } );
         buffers.insert(  { "bonParams", (double*)W.ffu.bonParams } );
+        buffers.insert(  { "bonOrders", (double*)W.ffu.bonOrders } );
         buffers.insert(  { "angParams", (double*)W.ffu.angParams } );
         buffers.insert(  { "dihParams", (double*)W.ffu.dihParams } );
         buffers.insert(  { "invParams", (double*)W.ffu.invParams } );
@@ -265,12 +266,13 @@ double eval_force_MMFF( int iParalel ){
     const int isys = 0;
     if(iParalel==2){
         int err=0;
-        W.bOcl=true;
         if( W.task_MMFF==0 ){ W.setup_MMFFf4_ocl(); }
-        // Keep GPU host-side flat buffers in sync with current CPU state
-        // blvec=false: lvec already uploaded during init; avoids 0-size pbcshifts upload when npbc=0
-        W.pack_system  ( isys, W.ffls[isys], true, false, false, false );
-        W.upload_sys   ( isys, true, false, false, false );
+        if(!W.bOcl){
+            // Preserve a resident GPU pose across force-only calls following GPU dynamics.
+            W.pack_system(isys, W.ffls[isys], true, false, false, false);
+            W.upload_sys(isys, true, false, false, false);
+        }
+        W.bOcl=true;
         // Set bSubtractVdW consistent with NonBonded switch (same as run_ocl_opt).
         // getMMFFf4PN has no bSubtractVdW arg — only legacy getMMFFf4 (sr_model==0).
         W.ocl.bSubtractVdW = W.bNonBonded ? (!W.bExclusion2) : 0;
@@ -280,15 +282,23 @@ double eval_force_MMFF( int iParalel ){
         }
         // Force evaluation: getMMFFf4/getMMFFf4PN stores recoil in fneigh;
         // updateAtomsMMFFf4 assembles recoil via bkNeighs. With dt=0 it skips dynamics.
-        Quat4f MDpars_save = W.MDpars[isys];
-        W.MDpars[isys] = Quat4f{0.0f, 0.0f, 0.0f, 0.0f};  // dt=0 → assembly only, no move
+        // relax_multi.cl keeps its reference ABI (z=velocity damping), so z must be 1 here to avoid wiping velocities.
+        const std::vector<Quat4f> MDpars_save(W.MDpars, W.MDpars+W.nSystems);
+        err |= W.ocl.download( W.ocl.ibuff_cvf, W.cvfs );  // preserve chunked reduction state; updateAtoms accumulates even when dt=0
+        err |= W.ocl.finishRaw();
+        OCL_checkError(err, "eval_force_MMFF(GPU).save_cvf");
+        std::fill_n(W.MDpars, W.nSystems, Quat4f{0.0f, 0.0f, 1.0f, 0.0f});
         err |= W.ocl.upload( W.ocl.ibuff_MDpars, W.MDpars );
         err |= W.task_cleanF->enque_raw();
+        if(W.bNonBonded) err |= W.enqueueMMFFNonbonded();
         err |= W.task_MMFF  ->enque_raw();
         err |= W.task_move  ->enque_raw();  // assembles recoil forces, skips dynamics (dt=0)
         err |= W.ocl.finishRaw();
         OCL_checkError(err, "eval_force_MMFF(GPU).finishRaw");
-        W.MDpars[isys] = MDpars_save;  // restore original MDpars
+        std::copy(MDpars_save.begin(), MDpars_save.end(), W.MDpars);
+        err |= W.ocl.upload( W.ocl.ibuff_MDpars, W.MDpars ); // keep device ABI consistent for subsequent dynamics
+        err |= W.ocl.upload( W.ocl.ibuff_cvf,    W.cvfs   ); // force-only assembly must not pollute chunked damped-MD reduction
+        OCL_checkError(err, "eval_force_MMFF(GPU).restore_MDpars");
         // Download assembled forces (aforces now includes recoil)
         W.download_mmff_sys( isys, true, false );
         W.unpack_system( isys, W.ffls[isys], true, false );

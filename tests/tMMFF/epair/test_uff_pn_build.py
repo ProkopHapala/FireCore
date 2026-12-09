@@ -76,9 +76,13 @@ def main():
         print(f'FAIL: non-finite angParams after UFF+PN construct:\n{angParams}'); return 1
 
     # UFF MD run(dt=-1,damping=-1) is pre-existing-unstable (cdamp=2); use FIRE like other UFF paths.
-    mmff.run_FIRE(nstepMax=40, dt=0.05, Fconv=1e-3)
+    outE = np.full(40, np.nan); outF = np.full(40, np.nan)
+    nfire = mmff.run_FIRE(nstepMax=40, dt=0.05, Fconv=1e-3, outE=outE, outF=outF)
     fapos = np.array(mmff.fDOFs, dtype=np.float64)
     apos2 = np.array(mmff.DOFs, dtype=np.float64)
+    print(f'FIRE trace: n={nfire} E0={outE[0]:.8f} Eend={outE[nfire-1]:.8f} F0={outF[0]:.8f} Fend={outF[nfire-1]:.8f}')
+    if not np.isfinite(outE[:nfire]).all() or not np.isfinite(outF[:nfire]).all():
+        print('FAIL: non-finite FIRE energy/force trace'); return 1
     if not np.isfinite(apos2).all() or not np.isfinite(fapos).all():
         print('FAIL: non-finite positions/forces after UFF FIRE'); return 1
     hosts = np.asarray(pn['epairHost'], dtype=np.int32)

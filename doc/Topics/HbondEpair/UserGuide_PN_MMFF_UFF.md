@@ -54,8 +54,12 @@ selects NVIDIA when present.
 | **GPU C++ OpenCL UFF+PN** | `pyBall.MMFF_multi` `bUFF=True` | `run_uff_ocl` **FIRE** (cvf) | same PN | YES | `test_uff_pn_gpu_smoke.py`, `test_uff_oute_parity.py`, `relax_scale_fire_movies.py` | outE ↔ CPU + FD; FIRE Fmax≲1e-2 on xylitol/AT/CG |
 | **CPU UFF+PN** | `pyBall.MMFF` `bUFF=True` | `run_FIRE` | same | YES | `test_pn_eval_contract.py` | PN vs LJ increment on CPU; GPU early-stop / CPU↔GPU energy parity **not** covered |
 
-Still unsupported on the bonded PN step path: **torsions**, **GridFF/surface**. Prefer **neutral**
+Still unsupported on the production bonded PN step path: **GridFF/surface**. Prefer **neutral**
 cells for energy ranking (charged-cell PBC is not a priority).
+
+Topology policy: planar conjugated nitrogen (amide/peptide/pyrrole-like, three real sigma bonds and `npi>0`)
+does **not** receive a localized epair dummy; that lone pair is represented as delocalized in the pi system.
+Pyridine-like `nb=2` acceptors and ordinary non-conjugated epair hosts still use dummy sites.
 
 ### Known High issues (corrected 2026-12-04 — full trail in scale_campaign §6)
 
@@ -65,12 +69,13 @@ cells for energy ranking (charged-cell PBC is not a priority).
 2. **UFF replica independence:** `upload()` / `upload_uff_sys()` set residency; per-replica I/O must
    use packed `host_*_UFF` + device offsets (`i0a`…), never `ffu.neigh*+i0a`.
    Gate: `test_uff_first_call_distinct_poses.py` and `… --per-replica`.
-3. **C++ MMFFsp3+PN bonded:** `getMMFFf4PN` when `sr_model!=0`. Water bonded PASS;
-   combined+π parity still open (`test_cpp_getmmff4pn_parity.py`).
-4. **UFF FIRE + force limits (2026-12-09):** `run_uff_ocl` uses FIRE (`evalVF_new`/cvf). Cap
-   **NB pairs** with `FmaxNonBonded≈10`; keep **total** `Flim` large (~1000). Do **not** use
-   `damp=0.99` or total Flim≈10 (freeze / melt bonds). **UFF PN-off** still explodes on H-bond
-   contacts — known FF baseline fail, not a PN bug. Report:
+3. **C++ MMFFsp3+PN bonded:** `getMMFFf4PN` when `sr_model!=0`. Typed C++/python topology parity now passes
+   (`test_topology_typed.py`, 10/10). `eval_force_MMFF(iParalel=2)` includes nonbonded/PN forces at the resident
+   GPU pose and preserves the chunked `cvf` state.
+4. **UFF damped MD + force limits:** the production GPU path is chunked damped MD with host-side `<f|v>` checks,
+   not true GPU-resident FIRE. Cap **NB pairs** with `FmaxNonBonded≈10`; keep **total** `Flim` large (~1000).
+   Do **not** use `damp=0.99` or total Flim≈10 (freeze / melt bonds). The 2026-02-21 checkpoint fixed the legacy
+   xylitol UFF PN-off GPU regression (finite forces), but PN-off remains only a diagnostic LJ baseline. Report:
    [gpu_relax_fire_campaign_2026-12-09.md](../../Tasks/HbondEpair/done/gpu_relax_fire_campaign_2026-12-09.md).
 
 ---
@@ -254,11 +259,11 @@ python3 -u bench_kernels.py scale_matrix        # #48 timing → out_bench/
 2. **Forget `loadEpairTypes` before `sr_model=3`** — empty / wrong SR (#54).
 3. **PBC without `lvs` / image-aware excl** — NaNs or wrong exclusions.
 4. **UFF GPU `outE`** — channel-correct after bond half-write + assemble `.w` add; gate `test_uff_oute_parity.py`.
-5. **C++ MMFF GPU bonded** uses `getMMFFf4PN` under PN; gate `test_cpp_getmmff4pn_parity.py` (bonded water; combined/pi open).
+5. **C++ MMFF GPU bonded** uses `getMMFFf4PN` under PN; gates `test_cpp_getmmff4pn_parity.py` and `test_topology_typed.py`.
 6. **Nucleobase typing** — heuristic; 4-coord C → `C_3`; ring N donor/acceptor still both `N3`. Break scan is a **restrained diagnostic**, not a free binding curve.
 7. **`bench_kernels.scale_matrix`** times full `run_step_PN` wall (clean+NB+bonded+finishForces/move) plus NB device events.
 8. **nloc must be 32** on pyOpenCL PN kernels.
-9. **UFF PN-off** FIRE/MD on H-bond contacts → ~1e8 Fmax: known legacy LJ fail; do not “fix” with damp=0.99.
+9. **UFF PN-off** is only a legacy diagnostic LJ baseline. The old xylitol GPU blow-up was corrected in the 2026-02-21 checkpoint; do not “fix” residual instability with damp=0.99.
 10. **Paolo-typed XYZ** — MolViewer (`pyBall.GUI.MolViewer`); JSmol needs element-only dumps.
 
 ---

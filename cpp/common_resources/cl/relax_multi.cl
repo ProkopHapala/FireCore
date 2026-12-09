@@ -2120,10 +2120,11 @@ __kernel void getNonBond(
     const bool   bPBC  = (nPBC.x+nPBC.y+nPBC.z)>0;  // PBC is used if any of the PBC dimensions is >0
     //const bool bPBC=false;
 
-    const int4   ng    = neighs   [iaa];  // neighbors indices
-    const int4   ngC   = neighCell[iaa];  // neighbors cell indices
-    const float4 REQKi = REQKs    [iaa];  // non-bonded parameters
-    const float3 posi  = atoms    [iav].xyz; // position of atom
+    const bool bValid = iG < natoms;
+    const int4   ng    = bValid ? neighs   [iaa] : (int4)(-1);  // neighbors indices
+    const int4   ngC   = bValid ? neighCell[iaa] : (int4)(-1);  // neighbors cell indices
+    const float4 REQKi = bValid ? REQKs    [iaa] : float4Zero;  // non-bonded parameters
+    const float3 posi  = bValid ? atoms    [iav].xyz : float3Zero; // position of atom
     const float  R2damp = GFFParams.x*GFFParams.x; // squared damping radius
     float4 fe          = float4Zero;  // force on atom
 
@@ -2136,6 +2137,7 @@ __kernel void getNonBond(
     const float3 shift0  = lvec.a.xyz*-nPBC.x + lvec.b.xyz*-nPBC.y + lvec.c.xyz*-nPBC.z;   // shift of PBC image 0
     const float3 shift_a = lvec.b.xyz + lvec.a.xyz*(nPBC.x*-2.f-1.f);                      // shift of PBC image in the inner loop
     const float3 shift_b = lvec.c.xyz + lvec.b.xyz*(nPBC.y*-2.f-1.f);                      // shift of PBC image in the outer loop
+    const int ipbc0 = nPBC.x + (2*nPBC.x+1)*(nPBC.y + (2*nPBC.y+1)*nPBC.z);
     //}
 
     /*
@@ -2164,7 +2166,7 @@ __kernel void getNonBond(
         barrier(CLK_LOCAL_MEM_FENCE);   // wait until all atoms are read to local memory
         for (int jl=0; jl<nL; jl++){    // loop over all atoms in local memory (like 32 atoms)
             const int ja=j0+jl;         // index of atom in global memory
-            if( (ja!=iG) && (ja<natoms) ){   // if atom is not the same as current atom and it is not out of range,  // ToDo: Should atom interact with himself in PBC ?
+            if(bValid && (ja<natoms)){
                 const float4 aj = LATOMS[jl];    // read atom position   from local memory
                 float4 REQK     = LCLJS [jl];    // read atom parameters from local memory
                 float3 dp       = aj.xyz - posi; // vector between atoms
@@ -2178,12 +2180,12 @@ __kernel void getNonBond(
                 if(bPBC){         // ===== if PBC is used, we need to loop over all PBC images of the atom
                     int ipbc=0;   // index of PBC image
                     dp += shift0; // shift to PBC image 0
-                    // Fixed PBC size
-                    for(int iy=0; iy<3; iy++){
-                        for(int ix=0; ix<3; ix++){
+                    for(int iz=-nPBC.z; iz<=nPBC.z; iz++){
+                        for(int iy=-nPBC.y; iy<=nPBC.y; iy++){
+                            for(int ix=-nPBC.x; ix<=nPBC.x; ix++){
                             //if( (ji==1)&&(iG==0)&&(iS==0) )printf( "GPU ipbc %i(%i,%i) shift(%7.3g,%7.3g,%7.3g)\n", ipbc,ix,iy, shift.x,shift.y,shift.z );
                             // Without these IF conditions if(bBonded) time of evaluation reduced from 61 [ms] to 51[ms]
-                            if( !( bBonded &&(                     // if atoms are bonded, we do not want to calculate non-covalent interaction between them
+                            if(!((ja==iG)&&(ipbc==ipbc0)) && !( bBonded &&(                     // if atoms are bonded, we do not want to calculate non-covalent interaction between them
                                     ((ja==ng.x)&&(ipbc==ngC.x))    // check if this PBC image is not the same as one of the bonded atoms
                                     ||((ja==ng.y)&&(ipbc==ngC.y))  // i.e. if ja is neighbor of iG, and ipbc is its neighbor cell index then we skip this interaction
                                     ||((ja==ng.z)&&(ipbc==ngC.z))
@@ -2198,13 +2200,15 @@ __kernel void getNonBond(
                             ipbc++;
                             dp    += lvec.a.xyz;
                         }
-                        dp    += shift_a;
+                            dp    += shift_a;
                     }
+                            dp += shift_b;
+                        }
                 }else                                                  // ===== if PBC is not used, it is much simpler
-                if( !bBonded ){  fe += getLJQH( dp, REQK, R2damp ); }  // if atoms are not bonded, we calculate non-bonded interaction between them
+                if(!bBonded && ja!=iG){  fe += getLJQH( dp, REQK, R2damp ); }  // if atoms are not bonded, we calculate non-bonded interaction between them
             }
         }
-        //barrier(CLK_LOCAL_MEM_FENCE);
+        barrier(CLK_LOCAL_MEM_FENCE);
     }
 
     if(iG<natoms){
@@ -2256,8 +2260,9 @@ __kernel void getNonBond_ex2(
     const bool   bPBC  = (nPBC.x+nPBC.y+nPBC.z)>0;  // PBC is used if any of the PBC dimensions is >0
     //const bool bPBC=false;
 
-    const float4 REQKi  = REQs     [iaa];  // non-bonded parameters
-    const float3 posi   = apos     [iav].xyz; // position of atom
+    const bool bValid = iG < natoms;
+    const float4 REQKi  = bValid ? REQs     [iaa] : float4Zero;  // non-bonded parameters
+    const float3 posi   = bValid ? apos     [iav].xyz : float3Zero; // position of atom
     const float  R2damp = GFFParams.x*GFFParams.x; // squared damping radius
     float4 fe           = float4Zero;  // force on atom
 
@@ -2267,9 +2272,9 @@ __kernel void getNonBond_ex2(
     const float3 shift_b = lvec.c.xyz + lvec.b.xyz*(nPBC.y*-2.f-1.f);                      // shift of PBC image in the outer loop
 
     //const int excl_base = iaa*EXCL_MAX;
-    int iex             = iaa*EXCL_MAX;
+    int iex = bValid ? iaa*EXCL_MAX : 0;
     const int iex_end   = iex + EXCL_MAX-1;
-    int jex             = excl[iex];
+    int jex = bValid ? excl[iex] : -1;
 
     #ifndef DBG_NB
     #define DBG_NB 0
@@ -2301,7 +2306,7 @@ __kernel void getNonBond_ex2(
         barrier(CLK_LOCAL_MEM_FENCE);   // wait until all atoms are read to local memory
         for (int jl=0; jl<nL; jl++){    // loop over all atoms in local memory (like 32 atoms)
             const int ja=j0+jl;         // index of atom in global memory
-            if( (ja!=iG) && (ja<natoms) ){   // if atom is not the same as current atom and it is not out of range,  // ToDo: Should atom interact with himself in PBC ?
+            if(bValid && (ja<natoms)){
                 const float4 aj = LATOMS[jl];    // read atom position   from local memory
                 float4 REQK     = LCLJS [jl];    // read atom parameters from local memory
                 float3 dp       = aj.xyz - posi; // vector between atoms
@@ -2309,37 +2314,42 @@ __kernel void getNonBond_ex2(
                 REQK.x  +=REQKi.x;   // mixing rules for vdW Radius
                 REQK.yz *=REQKi.yz;  // mixing rules for vdW Energy
 
-                if(jex!=-1){
-                   if( (iex<iex_end) && ((jex&0xFFFFFF)<ja) ){ iex++; }
-                   jex = excl[iex]; 
+                while(jex!=-1 && (jex&0xFFFFFF)<ja){
+                    jex = (iex<iex_end) ? excl[++iex] : -1;
                 }
 
                 if(bPBC){         // ===== if PBC is used, we need to loop over all PBC images of the atom
                     int ipbc=0;   // index of PBC image
                     dp += shift0; // shift to PBC image 0
-                    // Fixed PBC size
-                    for(int iy=0; iy<3; iy++){
-                        for(int ix=0; ix<3; ix++){
-                            int jac = (ipbc<<24) | ja;
-                            if(jex!=jac){
-                                #if DBG_NB
-                                if( (iS==DBG_NB_IS) && (iG==DBG_NB_IG) ){
-                                    float r2 = dot(dp,dp);
-                                    if(r2 < (DBG_NB_R*DBG_NB_R)){
-                                        printf("DBG_NB iS=%i iG=%i ja=%i ipbc=%i r=%g dp=(%g,%g,%g) jex=%i jac=%i\n", iS,iG,ja,ipbc,sqrt(r2),dp.x,dp.y,dp.z,jex,jac);
-                                    }
+                    const int ipbc0 = nPBC.x + (2*nPBC.x+1)*(nPBC.y + (2*nPBC.y+1)*nPBC.z);
+                    for(int iz=-nPBC.z; iz<=nPBC.z; iz++){
+                        for(int iy=-nPBC.y; iy<=nPBC.y; iy++){
+                            for(int ix=-nPBC.x; ix<=nPBC.x; ix++){
+                                const int jac = ((ipbc+1)<<24) | ja;
+                                while(jex!=-1 && (jex&0xFFFFFF)==ja && jex<jac){
+                                    jex = (iex<iex_end) ? excl[++iex] : -1;
                                 }
+                                if(jex!=jac && !((ja==iG)&&(ipbc==ipbc0))){
+                                #if DBG_NB
+                                    if( (iS==DBG_NB_IS) && (iG==DBG_NB_IG) ){
+                                        float r2 = dot(dp,dp);
+                                        if(r2 < (DBG_NB_R*DBG_NB_R)){
+                                            printf("DBG_NB iS=%i iG=%i ja=%i ipbc=%i r=%g dp=(%g,%g,%g) jex=%i jac=%i\n", iS,iG,ja,ipbc,sqrt(r2),dp.x,dp.y,dp.z,jex,jac);
+                                        }
+                                    }
                                 #endif
-                                float4 fij = getLJQH( dp, REQK, R2damp );  // calculate non-bonded force between atoms using LJQH potential
-                                fe += fij;
+                                    float4 fij = getLJQH( dp, REQK, R2damp );  // calculate non-bonded force between atoms using LJQH potential
+                                    fe += fij;
+                                }
+                                ipbc++;
+                                dp    += lvec.a.xyz;
                             }
-                            ipbc++; 
-                            dp    += lvec.a.xyz; 
+                            dp    += shift_a;
                         }
-                        dp    += shift_a;
+                        dp += shift_b;
                     }
                 }else {
-                    if(jex!=ja){                                              // ===== if PBC is not used, it is much simpler
+                    if(jex!=ja && ja!=iG){                                              // ===== if PBC is not used, it is much simpler
                         #if DBG_NB
                         if( (iS==DBG_NB_IS) && (iG==DBG_NB_IG) ){
                             float r2 = dot(dp,dp);
@@ -2354,7 +2364,7 @@ __kernel void getNonBond_ex2(
                 }
             }
         }
-        //barrier(CLK_LOCAL_MEM_FENCE);
+        barrier(CLK_LOCAL_MEM_FENCE);
     }
     
     if(iG<natoms){
@@ -2601,10 +2611,11 @@ __kernel void getNonBond_GridFF(
 
     //const bool   bNode = iG<nnode;   // All atoms need to have neighbors !!!!
     const bool   bPBC  = (nPBC.x+nPBC.y+nPBC.z)>0; // Periodic boundary conditions if any of nPBC.x,nPBC.y,nPBC.z is non-zero
-    const int4   ng    = neighs   [iaa];           // indexes of neighbors of the atom
-    const int4   ngC   = neighCell[iaa];           // indexes of cells of neighbors of the atom
-    const float4 REQKi = REQKs    [iaa];           // parameters of Lenard-Jones potential, Coulomb and Hydrogen Bond (RvdW,EvdW,Q,H) of the atom
-    const float3 posi  = atoms    [iav].xyz;       // position of the atom
+    const bool bValid = iG < natoms;
+    const int4   ng    = bValid ? neighs   [iaa] : (int4)(-1);           // indexes of neighbors of the atom
+    const int4   ngC   = bValid ? neighCell[iaa] : (int4)(-1);           // indexes of cells of neighbors of the atom
+    const float4 REQKi = bValid ? REQKs    [iaa] : float4Zero;           // parameters of Lenard-Jones potential, Coulomb and Hydrogen Bond (RvdW,EvdW,Q,H) of the atom
+    const float3 posi  = bValid ? atoms    [iav].xyz : float3Zero;       // position of the atom
     const float  R2damp = GFFParams.x*GFFParams.x; // damping radius for Lenard-Jones potential
     const float  alphaMorse = GFFParams.y;         // alpha parameter for Morse potential used in Grid-Force-Field (GFF)
     float4 fe           = float4Zero;              // forces on the atom
@@ -2614,16 +2625,19 @@ __kernel void getNonBond_GridFF(
     const float3 shift0  = lvec.a.xyz*nPBC.x + lvec.b.xyz*nPBC.y + lvec.c.xyz*nPBC.z;  // shift of the first PBC image
     const float3 shift_a = lvec.b.xyz + lvec.a.xyz*(nPBC.x*-2.f-1.f);                  // shift of lattice vector in the inner loop
     const float3 shift_b = lvec.c.xyz + lvec.b.xyz*(nPBC.y*-2.f-1.f);                  // shift of lattice vector in the outer loop
+    const int ipbc0 = nPBC.x + (2*nPBC.x+1)*(nPBC.y + (2*nPBC.y+1)*nPBC.z);
 
     // ========= Atom-to-Atom interaction ( N-body problem )     - we do it by chunks of nL atoms in order to reuse data and reduce number of global memory reads
     for (int j0=0; j0<natoms; j0+= nL ){ // loop over atoms in the system by chunks of nL atoms which fit into local memory
         const int i = j0 + iL;           // global index of atom in the system
-        LATOMS[iL] = atoms [i+i0v];      // load positions  of atoms into local memory
-        LCLJS [iL] = REQKs [i+i0a];      // load parameters of atoms into local memory
+        if(i<natoms){
+            LATOMS[iL] = atoms [i+i0v];      // load positions  of atoms into local memory
+            LCLJS [iL] = REQKs [i+i0a];      // load parameters of atoms into local memory
+        }
         barrier(CLK_LOCAL_MEM_FENCE);    // wait until all atoms are loaded into local memory
         for (int jl=0; jl<nL; jl++){     // loop over atoms in the local memory chunk
             const int ja=jl+j0;          // global index of atom in the system
-            if( (ja!=iG) && (ja<natoms) ){ // atom should not interact with himself, and should be in the system ( j0*nL+iL may be out of range of natoms )
+            if(bValid && (ja<natoms)){
                 const float4 aj   = LATOMS[jl]; // position of the atom
                 float4       REQK = LCLJS [jl]; // parameters of the atom
                 float3 dp   = aj.xyz - posi;    // vector between atoms
@@ -2637,7 +2651,7 @@ __kernel void getNonBond_GridFF(
                     for(int iz=-nPBC.z; iz<=nPBC.z; iz++){
                         for(int iy=-nPBC.y; iy<=nPBC.y; iy++){
                             for(int ix=-nPBC.x; ix<=nPBC.x; ix++){
-                                if( !( bBonded &&(  // if bonded in any of PBC images, then we have to check both index of atom and index of PBC image to decide if we should skip this interaction
+                                if(!((ja==iG)&&(ipbc==ipbc0)) && !( bBonded &&(  // if bonded in any of PBC images, then we have to check both index of atom and index of PBC image to decide if we should skip this interaction
                                           ((ja==ng.x)&&(ipbc==ngC.x)) // check 1. neighbor and its PBC cell
                                         ||((ja==ng.y)&&(ipbc==ngC.y)) // check 2. neighbor and its PBC cell
                                         ||((ja==ng.z)&&(ipbc==ngC.z)) // ...
@@ -2656,7 +2670,7 @@ __kernel void getNonBond_GridFF(
                         dp+=shift_b;            // shift to the next PBC image
                     }
                 }else{ //  ==== without periodic boundary it is much simpler, not need to care about PBC images
-                    if(bBonded) continue;  // Bonded ?
+                    if(bBonded || ja==iG) continue;  // Bonded ?
                     float4 fij = getLJQH( dp, REQK, R2damp ); // calculate Lenard-Jones, Coulomb and Hydrogen-bond forces between atoms
                     fe += fij;
                     //if((iG==iG_DBG)&&(iS==iS_DBG)){  printf( "GPU_LJQ[%i,%i] fj(%g,%g,%g) R2damp %g REQ(%g,%g,%g) r %g \n", iG,ji, fij.x,fij.y,fij.z, R2damp, REQK.x,REQK.y,REQK.z, length(dp)  ); }
@@ -3228,8 +3242,9 @@ __kernel void getNonBond_GridFF_Bspline(
     const int iaa = iG + i0a;      // index of the atom in the system
     const int iav = iG + i0v;      // index of the vector (atom or pi-orbital) in the system
 
-    const float4 REQKi = REQKs    [iaa];           // parameters of Lenard-Jones potential, Coulomb and Hydrogen Bond (RvdW,EvdW,Q,H) of the atom
-    const float3 posi  = atoms    [iav].xyz;       // position of the atom
+    const bool bValid = iG < natoms;
+    const float4 REQKi = bValid ? REQKs    [iaa] : float4Zero;           // parameters of Lenard-Jones potential, Coulomb and Hydrogen Bond (RvdW,EvdW,Q,H) of the atom
+    const float3 posi  = bValid ? atoms    [iav].xyz : float3Zero;       // position of the atom
     float4 fe          = float4Zero;              // forces on the atom
 
     #ifndef DBG_UFF
@@ -3264,8 +3279,8 @@ __kernel void getNonBond_GridFF_Bspline(
 
     //const bool   bNode = iG<nnode;   // All atoms need to have neighbors !!!!
     const bool   bPBC  = (nPBC.x+nPBC.y+nPBC.z)>0; // Periodic boundary conditions if any of nPBC.x,nPBC.y,nPBC.z is non-zero
-    const int4   ng    = neighs   [iaa];           // indexes of neighbors of the atom
-    const int4   ngC   = neighCell[iaa];           // indexes of cells of neighbors of the atom
+    const int4   ng    = bValid ? neighs   [iaa] : (int4)(-1);           // indexes of neighbors of the atom
+    const int4   ngC   = bValid ? neighCell[iaa] : (int4)(-1);           // indexes of cells of neighbors of the atom
 
     const float  R2damp = GFFParams.x*GFFParams.x; // damping radius for Lenard-Jones potential
 
@@ -3274,16 +3289,19 @@ __kernel void getNonBond_GridFF_Bspline(
     const float3 shift0  = lvec.a.xyz*nPBC.x + lvec.b.xyz*nPBC.y + lvec.c.xyz*nPBC.z;  // shift of the first PBC image
     const float3 shift_a = lvec.b.xyz + lvec.a.xyz*(nPBC.x*-2.f-1.f);                  // shift of lattice vector in the inner loop
     const float3 shift_b = lvec.c.xyz + lvec.b.xyz*(nPBC.y*-2.f-1.f);                  // shift of lattice vector in the outer loop
+    const int ipbc0 = nPBC.x + (2*nPBC.x+1)*(nPBC.y + (2*nPBC.y+1)*nPBC.z);
 
     // ========= Atom-to-Atom interaction ( N-body problem )     - we do it by chunks of nL atoms in order to reuse data and reduce number of global memory reads
     for (int j0=0; j0<natoms; j0+= nL ){ // loop over atoms in the system by chunks of nL atoms which fit into local memory
         const int i = j0 + iL;           // global index of atom in the system
-        LATOMS[iL] = atoms [i+i0v];      // load positions  of atoms into local memory
-        LCLJS [iL] = REQKs [i+i0a];      // load parameters of atoms into local memory
+        if(i<natoms){
+            LATOMS[iL] = atoms [i+i0v];      // load positions  of atoms into local memory
+            LCLJS [iL] = REQKs [i+i0a];      // load parameters of atoms into local memory
+        }
         barrier(CLK_LOCAL_MEM_FENCE);    // wait until all atoms are loaded into local memory
         for (int jl=0; jl<nL; jl++){     // loop over atoms in the local memory chunk
             const int ja=jl+j0;          // global index of atom in the system
-            if( (ja!=iG) && (ja<natoms) ){ // atom should not interact with himself, and should be in the system ( j0*nL+iL may be out of range of natoms )
+            if(bValid && (ja<natoms)){
                 const float4 aj   = LATOMS[jl]; // position of the atom
                 float4       REQK = LCLJS [jl]; // parameters of the atom
                 float3 dp   = aj.xyz - posi;    // vector between atoms
@@ -3297,7 +3315,7 @@ __kernel void getNonBond_GridFF_Bspline(
                     for(int iz=-nPBC.z; iz<=nPBC.z; iz++){
                         for(int iy=-nPBC.y; iy<=nPBC.y; iy++){
                             for(int ix=-nPBC.x; ix<=nPBC.x; ix++){
-                                if( !( bBonded &&(  // if bonded in any of PBC images, then we have to check both index of atom and index of PBC image to decide if we should skip this interaction
+                                if(!((ja==iG)&&(ipbc==ipbc0)) && !( bBonded &&(  // if bonded in any of PBC images, then we have to check both index of atom and index of PBC image to decide if we should skip this interaction
                                           ((ja==ng.x)&&(ipbc==ngC.x)) // check 1. neighbor and its PBC cell
                                         ||((ja==ng.y)&&(ipbc==ngC.y)) // check 2. neighbor and its PBC cell
                                         ||((ja==ng.z)&&(ipbc==ngC.z)) // ...
@@ -3316,7 +3334,7 @@ __kernel void getNonBond_GridFF_Bspline(
                         dp+=shift_b;            // shift to the next PBC image
                     }
                 }else{ //  ==== without periodic boundary it is much simpler, not need to care about PBC images
-                    if(bBonded) continue;  // Bonded ?
+                    if(bBonded || ja==iG) continue;  // Bonded ?
                     float4 fij = getLJQH( dp, REQK, R2damp ); // calculate Lenard-Jones, Coulomb and Hydrogen-bond forces between atoms
                     fe += fij;
                     //if((iG==iG_DBG)&&(iS==iS_DBG)){  printf( "GPU_LJQ[%i,%i] fj(%g,%g,%g) R2damp %g REQ(%g,%g,%g) r %g \n", iG,ji, fij.x,fij.y,fij.z, R2damp, REQK.x,REQK.y,REQK.z, length(dp)  ); }
@@ -3328,7 +3346,6 @@ __kernel void getNonBond_GridFF_Bspline(
 
     } // insulate nbff
 
-    if(iG>=natoms) return; // natoms <= nG, because nG must be multiple of nL (loccal kernel size). We cannot put this check at the beginning of the kernel, because it will break reading of atoms to local memory
 
     // ========== Molecule-Grid interaction with GridFF using tricubic Bspline ================== (see. kernel sample3D_comb() in GridFF.cl
 
@@ -3339,6 +3356,7 @@ __kernel void getNonBond_GridFF_Bspline(
         else if (iL<8){ int i=iL-4; yqs[i ]=make_inds_pbc(grid_ns.y,i ); };
         //const float3 inv_dg = 1.0f / grid_d.xyz;
         barrier(CLK_LOCAL_MEM_FENCE);
+        if(!bValid) return;
 
         const float ej = exp( GFFParams.y * REQKi.x ); // exp(-alphaMorse*RvdW) pre-factor for factorized Morse potential
         const float4 PLQH = (float4){
@@ -3415,8 +3433,9 @@ __kernel void getNonBond_GridFF_Bspline_ex2(
     const int iaa = iG + i0a;      // index of the atom in the system
     const int iav = iG + i0v;      // index of the vector (atom or pi-orbital) in the system
 
-    const float4 REQKi = REQKs    [iaa];           // parameters of Lenard-Jones potential, Coulomb and Hydrogen Bond (RvdW,EvdW,Q,H) of the atom
-    const float3 posi  = atoms    [iav].xyz;       // position of the atom
+    const bool bValid = iG < natoms;
+    const float4 REQKi = bValid ? REQKs    [iaa] : float4Zero;           // parameters of Lenard-Jones potential, Coulomb and Hydrogen Bond (RvdW,EvdW,Q,H) of the atom
+    const float3 posi  = bValid ? atoms    [iav].xyz : float3Zero;       // position of the atom
     float4 fe          = float4Zero;              // forces on the atom
 
     const int iS_DBG = 0;
@@ -3453,9 +3472,9 @@ __kernel void getNonBond_GridFF_Bspline_ex2(
     const float3 shift_b = lvec.c.xyz + lvec.b.xyz*(nPBC.y*-2.f-1.f);                  // shift of lattice vector in the outer loop
 
       //const int excl_base = iaa*EXCL_MAX;
-    int iex             = iaa*EXCL_MAX;
+    int iex = bValid ? iaa*EXCL_MAX : 0;
     const int iex_end   = iex + EXCL_MAX-1;
-    int jex             = excl[iex];
+    int jex = bValid ? excl[iex] : -1;
 
     // if((iG==0)&&(iS==0)){
     //     printf( "getNonBond_GridFF_Bspline_ex2() iG %i, iS %i, iaa %i, iex %i, iex_end %i, jex %i\n", iG, iS, iaa, iex, iex_end, jex );
@@ -3472,7 +3491,7 @@ __kernel void getNonBond_GridFF_Bspline_ex2(
         barrier(CLK_LOCAL_MEM_FENCE);   // wait until all atoms are read to local memory
         for (int jl=0; jl<nL; jl++){    // loop over all atoms in local memory (like 32 atoms)
             const int ja=j0+jl;         // index of atom in global memory
-            if( (ja!=iG) && (ja<natoms) ){   // if atom is not the same as current atom and it is not out of range,  // ToDo: Should atom interact with himself in PBC ?
+            if(bValid && (ja<natoms)){
                 const float4 aj = LATOMS[jl];    // read atom position   from local memory
                 float4 REQK     = LCLJS [jl];    // read atom parameters from local memory
                 float3 dp       = aj.xyz - posi; // vector between atoms
@@ -3480,41 +3499,45 @@ __kernel void getNonBond_GridFF_Bspline_ex2(
                 REQK.x  +=REQKi.x;   // mixing rules for vdW Radius
                 REQK.yz *=REQKi.yz;  // mixing rules for vdW Energy
 
-                if(jex!=-1){
-                   if( (iex<iex_end) && ((jex&0xFFFFFF)<ja) ){ iex++; }
-                   jex = excl[iex]; 
+                while(jex!=-1 && (jex&0xFFFFFF)<ja){
+                    jex = (iex<iex_end) ? excl[++iex] : -1;
                 }
 
                 if(bPBC){         // ===== if PBC is used, we need to loop over all PBC images of the atom
                     int ipbc=0;   // index of PBC image
-                    dp += shift0; // shift to PBC image 0
-                    // Fixed PBC size
-                    for(int iy=0; iy<3; iy++){
-                        for(int ix=0; ix<3; ix++){
-                            int jac = (ipbc<<24) | ja;
-                            if(jex!=jac){
-                                float4 fij = getLJQH( dp, REQK, R2damp );  // calculate non-bonded force between atoms using LJQH potential
-                                fe += fij;
+                    dp -= shift0; // shift to PBC image 0
+                    const int ipbc0 = nPBC.x + (2*nPBC.x+1)*(nPBC.y + (2*nPBC.y+1)*nPBC.z);
+                    for(int iz=-nPBC.z; iz<=nPBC.z; iz++){
+                        for(int iy=-nPBC.y; iy<=nPBC.y; iy++){
+                            for(int ix=-nPBC.x; ix<=nPBC.x; ix++){
+                                const int jac = ((ipbc+1)<<24) | ja;
+                                while(jex!=-1 && (jex&0xFFFFFF)==ja && jex<jac){
+                                    jex = (iex<iex_end) ? excl[++iex] : -1;
+                                }
+                                if(jex!=jac && !((ja==iG)&&(ipbc==ipbc0))){
+                                    float4 fij = getLJQH( dp, REQK, R2damp );  // calculate non-bonded force between atoms using LJQH potential
+                                    fe += fij;
+                                }
+                                ipbc++;
+                                dp    += lvec.a.xyz;
                             }
-                            ipbc++; 
-                            dp    += lvec.a.xyz; 
+                            dp    += shift_a;
                         }
-                        dp    += shift_a;
+                        dp += shift_b;
                     }
                 }else {
-                    if(jex!=ja){                                              // ===== if PBC is not used, it is much simpler
+                    if(jex!=ja && ja!=iG){                                              // ===== if PBC is not used, it is much simpler
                         float4 fij = getLJQH( dp, REQK, R2damp ); 
                         fe += fij;
                     }
                 }
             }
         }
-        //barrier(CLK_LOCAL_MEM_FENCE);
+        barrier(CLK_LOCAL_MEM_FENCE);
     }
 
     } // insulate nbff
 
-    if(iG>=natoms) return; // natoms <= nG, because nG must be multiple of nL (loccal kernel size). We cannot put this check at the beginning of the kernel, because it will break reading of atoms to local memory
 
     // ========== Molecule-Grid interaction with GridFF using tricubic Bspline ================== (see. kernel sample3D_comb() in GridFF.cl
 
@@ -3525,6 +3548,7 @@ __kernel void getNonBond_GridFF_Bspline_ex2(
         else if (iL<8){ int i=iL-4; yqs[i ]=make_inds_pbc(grid_ns.y,i ); };
         //const float3 inv_dg = 1.0f / grid_d.xyz;
         barrier(CLK_LOCAL_MEM_FENCE);
+        if(!bValid) return;
 
         const float ej = exp( GFFParams.y * REQKi.x ); // exp(-alphaMorse*RvdW) pre-factor for factorized Morse potential
         const float4 PLQH = (float4){
@@ -3738,8 +3762,9 @@ __kernel void getNonBond_GridFF_Bspline_tex( // Renamed kernel to distinguish fr
     const int iaa = iG + i0a;      // index of the atom in the system
     const int iav = iG + i0v;      // index of the vector (atom or pi-orbital) in the system
 
-    const float4 REQKi = REQKs    [iaa];           // parameters of Lenard-Jones potential, Coulomb and Hydrogen Bond (RvdW,EvdW,Q,H) of the atom
-    const float3 posi  = atoms    [iav].xyz;       // position of the atom
+    const bool bValid = iG < natoms;
+    const float4 REQKi = bValid ? REQKs    [iaa] : float4Zero;           // parameters of Lenard-Jones potential, Coulomb and Hydrogen Bond (RvdW,EvdW,Q,H) of the atom
+    const float3 posi  = bValid ? atoms    [iav].xyz : float3Zero;       // position of the atom
     float4 fe          = float4Zero;              // forces on the atom
 
     const int iS_DBG = 0;
@@ -3767,8 +3792,8 @@ __kernel void getNonBond_GridFF_Bspline_tex( // Renamed kernel to distinguish fr
 
     //const bool   bNode = iG<nnode;   // All atoms need to have neighbors !!!!
     const bool   bPBC  = (nPBC.x+nPBC.y+nPBC.z)>0; // Periodic boundary conditions if any of nPBC.x,nPBC.y,nPBC.z is non-zero
-    const int4   ng    = neighs   [iaa];           // indexes of neighbors of the atom
-    const int4   ngC   = neighCell[iaa];           // indexes of cells of neighbors of the atom
+    const int4   ng    = bValid ? neighs   [iaa] : (int4)(-1);           // indexes of neighbors of the atom
+    const int4   ngC   = bValid ? neighCell[iaa] : (int4)(-1);           // indexes of cells of neighbors of the atom
 
     const float  R2damp = GFFParams.x*GFFParams.x; // damping radius for Lenard-Jones potential
 
@@ -3777,16 +3802,19 @@ __kernel void getNonBond_GridFF_Bspline_tex( // Renamed kernel to distinguish fr
     const float3 shift0  = lvec.a.xyz*nPBC.x + lvec.b.xyz*nPBC.y + lvec.c.xyz*nPBC.z;  // shift of the first PBC image
     const float3 shift_a = lvec.b.xyz + lvec.a.xyz*(nPBC.x*-2.f-1.f);                  // shift of lattice vector in the inner loop
     const float3 shift_b = lvec.c.xyz + lvec.b.xyz*(nPBC.y*-2.f-1.f);                  // shift of lattice vector in the outer loop
+    const int ipbc0 = nPBC.x + (2*nPBC.x+1)*(nPBC.y + (2*nPBC.y+1)*nPBC.z);
 
     // ========= Atom-to-Atom interaction ( N-body problem )     - we do it by chunks of nL atoms in order to reuse data and reduce number of global memory reads
     for (int j0=0; j0<natoms; j0+= nL ){ // loop over atoms in the system by chunks of nL atoms which fit into local memory
         const int i = j0 + iL;           // global index of atom in the system
-        LATOMS[iL] = atoms [i+i0v];      // load positions  of atoms into local memory
-        LCLJS [iL] = REQKs [i+i0a];      // load parameters of atoms into local memory
+        if(i<natoms){
+            LATOMS[iL] = atoms [i+i0v];      // load positions  of atoms into local memory
+            LCLJS [iL] = REQKs [i+i0a];      // load parameters of atoms into local memory
+        }
         barrier(CLK_LOCAL_MEM_FENCE);    // wait until all atoms are loaded into local memory
         for (int jl=0; jl<nL; jl++){     // loop over atoms in the local memory chunk
             const int ja=jl+j0;          // global index of atom in the system
-            if( (ja!=iG) && (ja<natoms) ){ // atom should not interact with himself, and should be in the system ( j0*nL+iL may be out of range of natoms )
+            if(bValid && (ja<natoms)){
                 const float4 aj   = LATOMS[jl]; // position of the atom
                 float4       REQK = LCLJS [jl]; // parameters of the atom
                 float3 dp   = aj.xyz - posi;    // vector between atoms
@@ -3800,7 +3828,7 @@ __kernel void getNonBond_GridFF_Bspline_tex( // Renamed kernel to distinguish fr
                     for(int iz=-nPBC.z; iz<=nPBC.z; iz++){
                         for(int iy=-nPBC.y; iy<=nPBC.y; iy++){
                             for(int ix=-nPBC.x; ix<=nPBC.x; ix++){
-                                if( !( bBonded &&(  // if bonded in any of PBC images, then we have to check both index of atom and index of PBC image to decide if we should skip this interaction
+                                if(!((ja==iG)&&(ipbc==ipbc0)) && !( bBonded &&(  // if bonded in any of PBC images, then we have to check both index of atom and index of PBC image to decide if we should skip this interaction
                                           ((ja==ng.x)&&(ipbc==ngC.x)) // check 1. neighbor and its PBC cell
                                         ||((ja==ng.y)&&(ipbc==ngC.y)) // check 2. neighbor and its PBC cell
                                         ||((ja==ng.z)&&(ipbc==ngC.z)) // ...
@@ -3819,7 +3847,7 @@ __kernel void getNonBond_GridFF_Bspline_tex( // Renamed kernel to distinguish fr
                         dp+=shift_b;            // shift to the next PBC image
                     }
                 }else{ //  ==== without periodic boundary it is much simpler, not need to care about PBC images
-                    if(bBonded) continue;  // Bonded ?
+                    if(bBonded || ja==iG) continue;  // Bonded ?
                     float4 fij = getLJQH( dp, REQK, R2damp ); // calculate Lenard-Jones, Coulomb and Hydrogen-bond forces between atoms
                     fe += fij;
                     //if((iG==iG_DBG)&&(iS==iS_DBG)){  printf( "GPU_LJQ[%i,%i] fj(%g,%g,%g) R2damp %g REQ(%g,%g,%g) r %g \n", iG,ji, fij.x,fij.y,fij.z, R2damp, REQK.x,REQK.y,REQK.z, length(dp)  ); }
@@ -3831,7 +3859,6 @@ __kernel void getNonBond_GridFF_Bspline_tex( // Renamed kernel to distinguish fr
 
     } // insulate nbff
 
-    if(iG>=natoms) return; // natoms <= nG, because nG must be multiple of nL (loccal kernel size). We cannot put this check at the beginning of the kernel, because it will break reading of atoms to local memory
 
     // ========== Molecule-Grid interaction with GridFF using tricubic Bspline (Texture based) ==================
 
@@ -3843,6 +3870,7 @@ __kernel void getNonBond_GridFF_Bspline_tex( // Renamed kernel to distinguish fr
         if      (iL<4){ xqs[iL]=make_inds_pbc(grid_ns.x,iL); }
         else if (iL<8){ yqs[iL-4]=make_inds_pbc(grid_ns.y,iL-4); };
         barrier(CLK_LOCAL_MEM_FENCE); // Ensure local memory is populated
+        if(!bValid) return;
 
         // Coefficients for combining Pauli, London, Coulomb, H-bond from the grid field
         // Matches original calculation using GFFParams.y (alphaMorse) and REQKi
