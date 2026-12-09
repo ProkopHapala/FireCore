@@ -105,7 +105,11 @@ def dihedral_type_key(symbols, i, j, k, l):
             tuple(sorted([symbols[i], symbols[l]])))
 
 def assign_si_environment_types(symbols, bonds, enabled=False):
-    """Classify Si by bonded-H coordination: SiH3 (>=3), SiH2, SiH, or bulk Si."""
+    """Classify Si by bonded-H coordination: SiH4, SiH3, SiH2, SiH, or bulk Si.
+
+    nH==4 → SiH4 (silane); nH==3 → SiH3 (e.g. Si2H6).  Never collapse SiH4 into SiH3.
+    Oxygen neighbors do not change the SiHn label — H–SiHn stays transferable to SiHO systems.
+    """
     if not enabled:
         return list(symbols)
     nH = np.zeros(len(symbols), dtype=int)
@@ -117,8 +121,43 @@ def assign_si_environment_types(symbols, bonds, enabled=False):
         if symbol != 'Si': continue
         if nH[i] > 4:
             raise ValueError(f"Si atom {i} has impossible H coordination {nH[i]}")
-        labels[i] = 'SiH3' if nH[i] >= 3 else ('SiH2' if nH[i] == 2 else ('SiH' if nH[i] == 1 else 'Si'))
+        labels[i] = {4: 'SiH4', 3: 'SiH3', 2: 'SiH2', 1: 'SiH'}.get(nH[i], 'Si')
     return labels
+
+def bond_type_key_transferable(labels, elements, i, j, collapse_sio=True, collapse_sisi=True):
+    """Bond type key for transferable small-Si / SiHO fits.
+
+    - H–Si: keep Si hydride subtype (H-SiH4 / H-SiH3 / H-SiH2 / H-SiH)
+    - Si–O, H–O: elemental (one shared k_SiO, one k_HO) when collapse_sio
+    - Si–Si: elemental Si-Si when collapse_sisi (backbone shared across morphologies)
+    """
+    ei, ej = elements[i], elements[j]
+    if collapse_sio and ({ei, ej} & {'O'}):
+        return tuple(sorted((ei, ej)))
+    if collapse_sisi and ei == 'Si' and ej == 'Si':
+        return ('Si', 'Si')
+    return tuple(sorted((labels[i], labels[j])))
+
+def angle_type_key_transferable(labels, elements, i, j, k, collapse_sio=True, collapse_sisi=True):
+    """Angle type key for transferable small-Si / SiHO fits.
+
+    - Any angle containing O → elemental ends (Si-O-Si, H-O-Si, H-Si-O, O-Si-O, …)
+    - Pure Si–Si–Si → single ('Si','Si','Si') when collapse_sisi
+    - H–Si–H / H–Si–Si: keep central Si hydride subtype (drives surface wag transferability)
+    """
+    ei, ej, ek = elements[i], elements[j], elements[k]
+    if collapse_sio and ('O' in (ei, ej, ek)):
+        a, c = sorted((ei, ek)); return (a, ej, c)
+    if collapse_sisi and ei == 'Si' and ej == 'Si' and ek == 'Si':
+        return ('Si', 'Si', 'Si')
+    li, lj, lk = labels[i], labels[j], labels[k]
+    # H–Si–Si: central keeps subtype; peripheral Si → elemental 'Si'
+    if collapse_sisi and ej.startswith('Si') and {ei, ek} <= {'H', 'Si'} and 'H' in (ei, ek):
+        ends = []
+        for e, lab in ((ei, li), (ek, lk)):
+            ends.append('H' if e == 'H' else 'Si')
+        a, c = sorted(ends); return (a, lj, c)
+    a, c = sorted((li, lk)); return (a, lj, c)
 
 def hydride_counts_from_coords(pos, Z, r_SiH=1.70, r_CH=1.25):
     """Count XH/XH2/XH3 groups from coordinates (distance cutoff, no topology file)."""
@@ -699,7 +738,75 @@ NBHD_PLOT_STYLE = {
     "XH@edge": dict(color="#e6550d", ls=":"), "XH2@edge": dict(color="#8c510a", ls=":"),
     "ring5": dict(color="#238b45", ls="-"), "ring7": dict(color="#d94801", ls="-."),
 }
+# Chemical groups for small Si / SiHO molecules (no facet tagging)
+SMALL_SI_CHEM_STYLE = {
+    "bulk": dict(color="#c6c6c6", label="bulk Si"),
+    "SiH": dict(color="#2171b5", label="SiH"),
+    "SiH2": dict(color="#cb181d", label="SiH₂"),
+    "SiH3": dict(color="#6a51a3", label="SiH₃"),
+    "SiH4": dict(color="#238b45", label="SiH₄"),
+    "O_bridge": dict(color="#d94801", label="O bridge (Si–O–Si)"),
+    "OH": dict(color="#e6550d", label="silanol OH"),
+}
 _HYDRIDE_NAME = {"C": {"XH": "CH", "XH2": "CH₂", "XH3": "CH₃"}, "Si": {"XH": "SiH", "XH2": "SiH₂", "XH3": "SiH₃"}}
+
+def chem_atom_tags_small_si(symbols, bonds, atom_types=None):
+    """Exclusive atom tags for small-Si PDOS: SiH/SiH2/SiH3/SiH4 (+ their H), bulk Si, O_bridge, OH.
+
+    Each H inherits its bonded Si's hydride class.  Silanol H and its O are both 'OH'.
+    Bridge O (two Si neighbors) is 'O_bridge'.  Partition must cover every atom.
+    """
+    n = len(symbols)
+    labels = list(atom_types) if atom_types is not None else assign_si_environment_types(symbols, bonds, enabled=True)
+    neigh = [[] for _ in range(n)]
+    for i, j, _ in bonds:
+        neigh[i].append(j); neigh[j].append(i)
+    tags = np.empty(n, dtype=object)
+    tags[:] = None
+    for i, s in enumerate(symbols):
+        if s == 'Si':
+            lab = labels[i]
+            tags[i] = lab if lab in ('SiH', 'SiH2', 'SiH3', 'SiH4') else 'bulk'
+        elif s == 'O':
+            nSi = sum(1 for j in neigh[i] if symbols[j] == 'Si')
+            nH = sum(1 for j in neigh[i] if symbols[j] == 'H')
+            if nH >= 1:
+                tags[i] = 'OH'
+            elif nSi >= 2:
+                tags[i] = 'O_bridge'
+            else:
+                raise ValueError(f"chem_atom_tags_small_si: O atom {i} has nSi={nSi} nH={nH} — unexpected")
+        elif s == 'H':
+            continue
+        else:
+            raise ValueError(f"chem_atom_tags_small_si: unexpected element {s!r} at {i}")
+    for i, s in enumerate(symbols):
+        if s != 'H': continue
+        heavies = [j for j in neigh[i] if symbols[j] != 'H']
+        if len(heavies) != 1:
+            raise ValueError(f"chem_atom_tags_small_si: H {i} has heavy neighbors {heavies}")
+        j = heavies[0]
+        if symbols[j] == 'O':
+            tags[i] = 'OH'
+        elif symbols[j] == 'Si':
+            tags[i] = tags[j]  # same hydride class as parent Si
+        else:
+            raise ValueError(f"chem_atom_tags_small_si: H {i} bonded to {symbols[j]}")
+    missing = [i for i, t in enumerate(tags) if t is None]
+    if missing:
+        raise ValueError(f"chem_atom_tags_small_si: untagged atoms {missing}")
+    return tags
+
+def chem_atom_colors_sizes(symbols, tags, size_scale=40.0):
+    """Colors / marker sizes for SMALL_SI_CHEM_STYLE tags (for plot_nc_views)."""
+    n = len(symbols)
+    colors = np.empty(n, dtype=object)
+    sizes = np.empty(n, dtype=np.float64)
+    for i, (s, t) in enumerate(zip(symbols, tags)):
+        colors[i] = SMALL_SI_CHEM_STYLE.get(str(t), dict(color='#888888'))['color']
+        sizes[i] = size_scale * (2.2 if s == 'Si' else (1.6 if s == 'O' else 0.9))
+    return colors, sizes
+
 
 def primary_face_families_from_name(name):
     """Wulff *faces* (not edges). Cube {100}; octa {111}; trunc {100}+{111}; rhombic {110} is the face."""
@@ -1006,9 +1113,28 @@ def build_3rd_neighbor_bonds(symbols, positions, bond_pairs, max_dist=None):
                     bonds3.append((i, j, r))
     return bonds3
 
+# Element-pair bond cutoffs (Å).  A single 2.5 Å cutoff falsely bonds silanol H to Si (~2.3 Å).
+BOND_CUTOFF_PAIR = {
+    frozenset({'Si', 'Si'}): 2.60,
+    frozenset({'Si', 'H'}): 1.80,
+    frozenset({'Si', 'O'}): 2.10,
+    frozenset({'O', 'H'}): 1.30,
+    frozenset({'C', 'C'}): 1.85,
+    frozenset({'C', 'H'}): 1.30,
+    frozenset({'C', 'O'}): 1.70,
+}
+
+def bond_cutoff_for_pair(sym_i, sym_j, default=2.0):
+    if sym_i == 'H' and sym_j == 'H':
+        return 0.0
+    return BOND_CUTOFF_PAIR.get(frozenset({sym_i, sym_j}), default)
+
 def build_topology(symbols, positions, bond_cutoff=1.85, third_bonds=False, third_bond_cutoff=None):
-    """Build bond list and angle list from geometry using distance cutoff.
-    
+    """Build bond list and angle list from geometry using element-pair distance cutoffs.
+
+    bond_cutoff is the fallback for unknown pairs.  Si–H / O–H / Si–O use BOND_CUTOFF_PAIR
+    so silanol O–H does not create a spurious Si–H bond at ~2.3 Å.
+
     Returns:
         bonds: list of (i, j, l0)
         angles: list of (i, j, k, theta0) where j is central
@@ -1019,10 +1145,10 @@ def build_topology(symbols, positions, bond_cutoff=1.85, third_bonds=False, thir
     bond_pairs = []
     for i in range(natoms):
         for j in range(i+1, natoms):
-            if symbols[i] == 'H' and symbols[j] == 'H':
-                continue
+            rcut = bond_cutoff_for_pair(symbols[i], symbols[j], default=bond_cutoff)
+            if rcut <= 0: continue
             r = np.linalg.norm(positions[j] - positions[i])
-            if r < bond_cutoff:
+            if r < rcut:
                 bonds.append((i, j, r))
                 bond_pairs.append((i, j))
     neighs = [[] for _ in range(natoms)]
@@ -1975,6 +2101,263 @@ def fit_local_kab_system(sys, freeze_names=None, prior_by_name=None, regularizat
             "mean_stretch_model": mean_st_m, "mean_stretch_ref": mean_st_r, "n_imag_model": n_imag_m,
             "bonds": bonds, "angles": angles, "bmap": bmap, "amap": amap, "fitter": fitter}
 
+SMALL_SI_PYSCF_ROOT = Path("/home/prokop/SIMULATIONS/SiNCs/pySCF/small_Si_results")
+
+def build_transferable_si_param_map(systems, collapse_sio=True, collapse_sisi=True):
+    """Global bond/angle maps using transferable SiH / SiO / HO keys across all systems."""
+    bmap, amap = {}, {}
+    for sys in systems:
+        labels, elements = sys["atom_types"], sys["symbols"]
+        for i, j, _ in sys["bonds"]:
+            key = bond_type_key_transferable(labels, elements, i, j, collapse_sio=collapse_sio, collapse_sisi=collapse_sisi)
+            if key not in bmap: bmap[key] = len(bmap)
+        for i, j, k, _ in sys["angles"]:
+            key = angle_type_key_transferable(labels, elements, i, j, k, collapse_sio=collapse_sio, collapse_sisi=collapse_sisi)
+            if key not in amap: amap[key] = len(bmap) + len(amap)
+    # reindex angles after bonds finalized
+    amap = {}
+    for sys in systems:
+        labels, elements = sys["atom_types"], sys["symbols"]
+        for i, j, k, _ in sys["angles"]:
+            key = angle_type_key_transferable(labels, elements, i, j, k, collapse_sio=collapse_sio, collapse_sisi=collapse_sisi)
+            if key not in amap: amap[key] = len(bmap) + len(amap)
+    npar = len(bmap) + len(amap)
+    return bmap, {}, amap, npar
+
+def load_small_si_systems(root=None, bond_cutoff=2.5, exclude_imag=True, include_sih4=False):
+    """Load PBE/ccECP-cc-pVDZ small-Si (+SiHO) Hessians for joint transferable fitting.
+
+    Excludes n_imag>0 when exclude_imag. SiH4 (def2svp) is excluded by default — different basis.
+    """
+    root = SMALL_SI_PYSCF_ROOT if root is None else Path(root)
+    dirs = sorted([d for d in root.iterdir() if d.is_dir() and (d / "hessian.npy").exists()])
+    if include_sih4:
+        sih4 = PYSCF_SMALL_NC / "SiH4"
+        if sih4.is_dir(): dirs = [sih4] + dirs
+    systems, skipped = [], []
+    for d in dirs:
+        data = load_pyscf_hessian_case(d)
+        freqs = data.get("freqs")
+        if freqs is None:
+            freqs = signed_frequencies_cm1(data["H_ref"], data["masses"])
+        nim, wmin = n_imag_from_omega_cm(freqs)
+        if exclude_imag and nim > 0:
+            skipped.append((d.name, nim, wmin)); continue
+        bonds, angles, _ = build_topology(data["symbols"], data["positions"], bond_cutoff)
+        atom_types = assign_si_environment_types(data["symbols"], bonds, enabled=True)
+        systems.append({
+            "name": d.name, "dir": d, "symbols": data["symbols"], "atom_types": atom_types,
+            "positions": data["positions"], "masses": data["masses"], "H_ref": data["H_ref"],
+            "bonds": bonds, "angles": angles, "bonds3": [], "dihedrals": [],
+            "angle_central_only": False, "data": data, "n_imag": nim, "nu_min": wmin,
+            "bond_key_fn": bond_type_key_transferable, "angle_key_fn": angle_type_key_transferable,
+        })
+    return systems, skipped
+
+def run_small_si_joint_fit(plot_dir, regularization=1e-3, bond_cutoff=2.5, root=None,
+                           system_balance="equal_systems", collapse_sio=True, collapse_sisi=True):
+    """Joint transferable fit on all 0-imag small Si / SiHO Hessians (shared k across systems).
+
+    Aggregation: equal_systems → each molecule weighs equally in ||r||² (see fit_hybrid_hessian).
+    Typing: SiHn subtypes for H–Si; single Si–Si, Si–O, H–O; O angles elemental.
+    """
+    import json
+    from pyBall import FFfit as FFfit_cpp
+    from pyBall.FFfit_plots import plot_spectrum
+    plot_dir = Path(plot_dir); plot_dir.mkdir(parents=True, exist_ok=True)
+    systems, skipped = load_small_si_systems(root=root, bond_cutoff=bond_cutoff, exclude_imag=True)
+    print("=== Small-Si / SiHO joint transferable fit ===")
+    print(f"  root={root or SMALL_SI_PYSCF_ROOT}")
+    print(f"  systems ({len(systems)}): {[s['name'] for s in systems]}")
+    if skipped:
+        print(f"  SKIPPED (n_imag>0): {skipped}")
+    print(f"  system_balance={system_balance}  collapse_sio={collapse_sio}  collapse_sisi={collapse_sisi}")
+
+    # attach key fns with collapse flags
+    def bk(labels, elements, i, j):
+        return bond_type_key_transferable(labels, elements, i, j, collapse_sio=collapse_sio, collapse_sisi=collapse_sisi)
+    def ak(labels, elements, i, j, k):
+        return angle_type_key_transferable(labels, elements, i, j, k, collapse_sio=collapse_sio, collapse_sisi=collapse_sisi)
+    for s in systems:
+        s["bond_key_fn"] = bk; s["angle_key_fn"] = ak
+
+    bmap, b3map, amap, npar = build_transferable_si_param_map(systems, collapse_sio=collapse_sio, collapse_sisi=collapse_sisi)
+    print(f"\n  Global params: bond={len(bmap)} angle={len(amap)} total={npar}")
+    names = [""] * npar
+    for key, t in bmap.items():
+        names[t] = "bond:" + "-".join(key); print(f"    {names[t]} -> {t}")
+    for key, t in amap.items():
+        names[t] = "angle:" + "-".join(key); print(f"    {names[t]} -> {t}")
+
+    # support counts across systems (transferability evidence)
+    from collections import Counter, defaultdict
+    support = defaultdict(Counter)  # param_name -> system -> count
+    for s in systems:
+        for i, j, _ in s["bonds"]:
+            support[names[bmap[bk(s["atom_types"], s["symbols"], i, j)]]][s["name"]] += 1
+        for i, j, k, _ in s["angles"]:
+            support[names[amap[ak(s["atom_types"], s["symbols"], i, j, k)]]][s["name"]] += 1
+    print("\n  Parameter support (#observations per system):")
+    for nm in names:
+        tot = sum(support[nm].values())
+        nsys = len(support[nm])
+        print(f"    {nm:28s}  nsys={nsys:2d}  nobs={tot:4d}  {dict(support[nm])}")
+
+    fitters = [make_cpp_fitter(s, (bmap, b3map, amap), npar) for s in systems]
+    prior = np.ones(npar)
+    for t in bmap.values(): prior[t] = 5.0
+    for t in amap.values(): prior[t] = 1.0
+    # softer prior for O–H (much stiffer physically)
+    for key, t in bmap.items():
+        if set(key) == {"H", "O"}: prior[t] = 30.0
+        if set(key) == {"O", "Si"}: prior[t] = 10.0
+    hybrid = []
+    for f, s in zip(fitters, systems):
+        A = FFfit_cpp.collect_sensitivity_matrices(f, extra={})
+        hybrid.append({"A": A, "H_ref": s["H_ref"], "positions": s["positions"], "masses": s["masses"],
+                       "bonds": s["bonds"], "angles": s["angles"], "symbols": s["symbols"]})
+    k, diag = FFfit_cpp.fit_hybrid_hessian(
+        hybrid, mode_weight=1.0, local_weight=0.0, internal_weight=0.0,
+        prior=prior, regularization=regularization, parameter_scale=np.maximum(np.abs(prior), 0.1),
+        bounds=(0.0, np.inf), system_balance=system_balance)
+    print(f"\n  solver={diag['solver']} residual={diag['relative_residual']:.4e} "
+          f"rank={diag['rank']}/{npar} cond={diag['condition']:.3e} balance={diag.get('system_balance')}")
+    print("\n=== Shared fitted parameters ===")
+    for t, nm in enumerate(names):
+        print(f"  {nm:28s} = {k[t]:.6f}")
+
+    print("\n=== Per-system frequency RMSE (same shared k) ===")
+    from pyBall.FFfit_plots import plot_stacked_method_pdos
+    CHEM_STACK = ['bulk', 'SiH4', 'SiH3', 'SiH2', 'SiH', 'O_bridge', 'OH']
+    TOTAL_STYLE = {'total': dict(color='#6baed6', label='DOS')}
+    GRID = np.arange(0.0, 2450.0 + 0.5, 0.5)
+    spec_dir = plot_dir / "spectra_structure"
+    pdos_dir = plot_dir / "pdos_chem"
+    spec_dir.mkdir(parents=True, exist_ok=True); pdos_dir.mkdir(parents=True, exist_ok=True)
+    results = []
+    for f, s, info in zip(fitters, systems, diag["systems"]):
+        f.set_params(k)
+        Hm = f.compute_model_hessian()
+        om_r = signed_frequencies_cm1(s["H_ref"], s["masses"])
+        om_m = signed_frequencies_cm1(Hm, s["masses"])
+        rmse, mae, _ = one_to_one_frequency_metrics(om_r[om_r > 10], om_m[om_m > 10])
+        relF = 100.0 * np.linalg.norm(Hm - s["H_ref"]) / np.linalg.norm(s["H_ref"])
+        has_O = "O" in s["symbols"]
+        print(f"  {s['name']:16s}  RMSE={rmse:6.1f}  MAE={mae:5.1f}  relFrob={relF:5.2f}%  "
+              f"rows={info['n_rows']}  O={has_O}")
+        results.append({"name": s["name"], "rmse": float(rmse), "mae": float(mae),
+                        "relFrob": float(relF), "n_rows": int(info["n_rows"]), "has_O": has_O})
+        tags = chem_atom_tags_small_si(s["symbols"], s["bonds"], s["atom_types"])
+        cols, sizes = chem_atom_colors_sizes(s["symbols"], tags)
+        bij = [(i, j) for i, j, _ in s["bonds"]]
+        geom = dict(pos=s["positions"], atom_colors=cols, atom_sizes=sizes, bonds_ij=bij)
+        # DFT modes from npy; FF from model Hessian
+        modes_path = Path(s["dir"]) / "modes.npy"
+        freq_path = Path(s["dir"]) / "frequencies_cm1.npy"
+        if modes_path.is_file() and freq_path.is_file():
+            om_dft = np.asarray(np.load(freq_path), dtype=np.float64).reshape(-1)
+            U_dft = modes_as_3N(np.load(modes_path), len(s["symbols"]))
+            if U_dft.shape[1] != om_dft.shape[0]:
+                raise ValueError(f"{s['name']}: modes.npy cols={U_dft.shape[1]} vs frequencies_cm1.npy={om_dft.shape[0]}")
+            phys = (om_dft > 10.0) & (om_dft < 4000.0)
+            om_dft, U_dft = om_dft[phys], U_dft[:, phys]
+        else:
+            om_dft, U_dft = cartesian_modes_from_hessian(s["H_ref"], s["masses"])
+        om_ff, U_ff = cartesian_modes_from_hessian(Hm, s["masses"])
+        W_dft = atom_group_mode_weights(U_dft, s["masses"], tags)
+        W_ff = atom_group_mode_weights(U_ff, s["masses"], tags)
+        # Set 1: total DOS DFT vs FF — geometry inset in ω-gap (plot_stacked_method_pdos template)
+        plot_stacked_method_pdos(
+            GRID,
+            [dict(method='PySCF DFT', omega_cm=om_dft, w_groups={'total': np.ones(om_dft.shape[0])}, note=f'RMSE={rmse:.1f} cm⁻¹', **geom),
+             dict(method='FF model', omega_cm=om_ff, w_groups={'total': np.ones(om_ff.shape[0])}, **geom)],
+            spec_dir / f"{s['name']}_spectrum.png", elem='Si', xlim=(0.0, 2450.0),
+            title=f"{s['name']}  —  total DOS DFT vs FF  (RMSE={rmse:.1f} cm⁻¹)",
+            style_map=TOTAL_STYLE, stack_order=['total'], sigma=12.0, trim_xlim=False,
+            x_major=200.0, x_minor=25.0)
+        # Set 2: chemical PDOS DFT vs FF — same template
+        plot_stacked_method_pdos(
+            GRID,
+            [dict(method='PySCF DFT', omega_cm=om_dft, w_groups=W_dft, **geom),
+             dict(method='FF model', omega_cm=om_ff, w_groups=W_ff, **geom)],
+            pdos_dir / f"{s['name']}_pdos.png", elem='Si', xlim=(0.0, 2450.0),
+            title=f"{s['name']}  —  chemical PDOS (DFT vs FF)",
+            style_map=SMALL_SI_CHEM_STYLE, stack_order=CHEM_STACK, sigma=12.0, trim_xlim=False,
+            x_major=200.0, x_minor=25.0)
+        print(f"    -> {spec_dir.name}/{s['name']}_spectrum.png  +  {pdos_dir.name}/{s['name']}_pdos.png")
+
+    summary = {
+        "system_balance": system_balance,
+        "parameters": {nm: float(k[t]) for t, nm in enumerate(names)},
+        "support": {nm: dict(support[nm]) for nm in names},
+        "skipped": [{"name": n, "n_imag": i, "nu_min": w} for n, i, w in skipped],
+        "per_system": results,
+    }
+    out = plot_dir / "small_si_joint_summary.json"
+    out.write_text(json.dumps(summary, indent=2))
+    _write_small_si_html(plot_dir, summary)
+    print(f"\n  Summary: {out}")
+    print(f"  HTML:    {plot_dir / 'index.html'}")
+    return summary
+
+def _write_small_si_html(plot_dir, summary):
+    """HTML gallery: Set1 total DOS + gap inset, Set2 chem PDOS + gap inset (plot_stacked_method_pdos)."""
+    plot_dir = Path(plot_dir)
+    rows = summary["per_system"]
+    params = summary["parameters"]
+    skipped = summary.get("skipped", [])
+    def img(rel, alt):
+        return f'<div class="card"><img src="{rel}" alt="{alt}"><div class="cap">{alt}</div></div>'
+    param_rows = "".join(f"<tr><td><code>{k}</code></td><td>{v:.4f}</td></tr>" for k, v in params.items())
+    rmse_rows = "".join(
+        f"<tr><td>{r['name']}</td><td>{'yes' if r['has_O'] else ''}</td>"
+        f"<td>{r['rmse']:.1f}</td><td>{r['mae']:.1f}</td><td>{r['relFrob']:.2f}%</td></tr>"
+        for r in rows)
+    gal1 = "\n".join(img(f"spectra_structure/{r['name']}_spectrum.png",
+                         f"{r['name']} total DOS DFT vs FF (RMSE={r['rmse']:.1f})") for r in rows)
+    gal2 = "\n".join(img(f"pdos_chem/{r['name']}_pdos.png",
+                         f"{r['name']} chemical PDOS DFT vs FF") for r in rows)
+    skip_txt = ", ".join(f"{s['name']} (n_imag={s['n_imag']}, νmin={s['nu_min']:.1f})" for s in skipped) or "none"
+    html = f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8">
+<title>Small-Si / SiHO joint fit — spectra + PDOS</title>
+<style>
+body{{font-family:sans-serif;background:#1a1a2e;color:#e0e0e0;margin:0;padding:20px}}
+h1{{color:#00d4ff;border-bottom:2px solid #00d4ff;padding-bottom:8px}}
+h2{{color:#7ec8e3;margin-top:36px}}
+.box{{background:#16213e;border:1px solid #0f3460;border-radius:8px;padding:16px;margin:12px 0}}
+.good{{color:#4caf50;font-weight:bold}}.warn{{color:#ff9800}}
+table{{border-collapse:collapse;width:100%;margin:12px 0}}
+th{{background:#0f3460;color:#00d4ff;padding:8px 12px;text-align:left}}
+td{{padding:6px 12px;border-bottom:1px solid #0f3460}}
+.grid{{display:grid;grid-template-columns:1fr 1fr;gap:14px}}
+.card img{{width:100%;background:#111;border:1px solid #0f3460}}
+.cap{{text-align:center;color:#888;font-size:0.9em;margin-top:4px}}
+code{{color:#aad4f5}}
+</style></head><body>
+<h1>Small-Si / SiHO — joint transferable fit</h1>
+<p style="color:#888">PBE/ccECP-cc-pVDZ · shared k · system_balance={summary.get('system_balance','equal_systems')}
+· plotter: <code>plot_stacked_method_pdos</code> (xy inset in ω-gap)</p>
+<div class="box">
+<strong>Two plot sets</strong> (same Si-NC template — geometry in the empty 1000–2000 cm⁻¹ gap)
+<ol>
+<li><b>Total DOS</b> — DFT vs FF rows; chemistry-colored xy inset in the gap.</li>
+<li><b>Chemical PDOS</b> — stacked SiH / SiH₂ / SiH₃ / bulk / O-bridge / OH; same inset.</li>
+</ol>
+<p>Skipped (n_imag&gt;0): <span class="warn">{skip_txt}</span></p>
+</div>
+<h2>Shared parameters</h2>
+<table><tr><th>Parameter</th><th>Value</th></tr>{param_rows}</table>
+<h2>Per-system RMSE</h2>
+<table><tr><th>System</th><th>O?</th><th>RMSE</th><th>MAE</th><th>relFrob</th></tr>{rmse_rows}</table>
+<h2 id="set1">Set 1 — Total DOS DFT vs FF</h2>
+<div class="grid">{gal1}</div>
+<h2 id="set2">Set 2 — Chemical PDOS DFT vs FF</h2>
+<div class="grid">{gal2}</div>
+</body></html>
+"""
+    (plot_dir / "index.html").write_text(html)
+
 def run_si_two_phase_fit(plot_dir, reg_phase1=0.0, reg_phase2=1e-3, bond_cutoff=2.5,
                          include_13=False, si_subtypes=False, l1_root=None):
     """Two-phase joint Si fit:
@@ -2254,22 +2637,35 @@ def run_si_pbe_pin_ladder(plot_dir, regularization=2e-3, pin_tol=0.05, bond_cuto
     return summary
 
 def make_cpp_fitter(sys, maps, n_total):
-    """Build one C++ linear bond/angle/1-4 sensitivity model with global indices."""
+    """Build one C++ linear bond/angle/1-4 sensitivity model with global indices.
+
+    If sys contains 'bond_key_fn' / 'angle_key_fn', those callables (labels, elements, …)
+    are used instead of the default subtype-pair keys — needed for transferable SiHO fits.
+    """
     from pyBall import FFfit as FFfit_cpp
     bond_map, bond3_map, angle_map = maps
     f = FFfit_cpp.FFfit()
     f.set_geometry(sys['positions'])
     labels = sys.get('atom_types', sys['symbols'])
+    elements = sys['symbols']
     f.set_symbols(labels)
     for i, j, l0 in sys['bonds']: f.add_bond(i, j, l0)
     for i, j, l0 in sys['bonds3']: f.add_bond(i, j, l0)
     for i, j, k, t0 in sys['angles']: f.add_angle(i, j, k, t0)
     nb = len(sys['bonds'])
+    bond_key_fn = sys.get('bond_key_fn')
+    angle_key_fn = sys.get('angle_key_fn')
     for ib, (i, j, _) in enumerate(sys['bonds'] + sys['bonds3']):
-        key = tuple(sorted((labels[i], labels[j])))
+        if bond_key_fn is not None:
+            key = bond_key_fn(labels, elements, i, j)
+        else:
+            key = tuple(sorted((labels[i], labels[j])))
         f.set_bond_param(ib, bond_map[key] if ib < nb else bond3_map[key])
     for ia, (i, j, k, _) in enumerate(sys['angles']):
-        key = angle_type_key(labels, i, j, k, elements=sys['symbols'], central_only=sys.get('angle_central_only', False))
+        if angle_key_fn is not None:
+            key = angle_key_fn(labels, elements, i, j, k)
+        else:
+            key = angle_type_key(labels, i, j, k, elements=elements, central_only=sys.get('angle_central_only', False))
         f.set_angle_param(ia, angle_map[key])
     f.set_n_free(n_total)
     return f

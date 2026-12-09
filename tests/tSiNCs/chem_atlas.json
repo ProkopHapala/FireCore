@@ -1,0 +1,55 @@
+{
+  "schema_version": 3,
+  "title": "Chem atlas — Wulff shapes, Si ≡ C (same nLat, only a differs)",
+  "relax": 1,
+  "relax_nonbond": "surface",
+  "relax_tiers": ["L0_ref", "L1_dft"],
+  "relax_fconv": 0.01,
+  "relax_nstep": 8000,
+  "views": ["001", "iso", "111", "100"],
+  "notes": [
+    "Si and C use the same conventional Fd-3m cell, same Wulff shape, same nLat. Only the lattice constant a differs, so the heavy-atom graph is identical.",
+    "Wulff origin is one lattice atom at (0,0,0). The cut is Td about that site (C2, C3, S4, σd). The 8-atom-cell centroid is NOT a symmetry point — do not use it.",
+    "nLat is the distance to the primary facet family in units of a (conventional cubic). Cube: |x|,|y|,|z| ≤ nLat·a. Octahedron: distance to {111} = nLat·a.",
+    "nLat < 1 is a small hydride cluster (10–100 atoms), not a faceted nanocrystal. L2 nLat=2 is the smallest that reads as a cube/octahedron.",
+    "At L1 (nLat=0.85) truncated_octahedron ≡ cube and rhombic_dodecahedron ≡ octahedron: extra {100}/{110} planes sit between diamond shells and cut zero atoms. Distinct trunc/rhomb need nLat≥1.35 (N≳160), past DFT. L1 keeps only cube+octa.",
+    "L1 ring_defects: 5ring = collapse one surface XH2 (two 5-rings); 7ring = insert one XH2 on a surface X–X bond (two 7-rings). Breaks Td. Same graph for C and Si.",
+    "cube = {100} only (XH2 faces). octahedron = {111} only (XH faces). truncated_octahedron = {100}+{111}. rhombic_dodecahedron = {110} only.",
+    "Finite Wulff clusters must not write @lvs / lvec (that is the replication supercell, not a unit cell).",
+    "MMFF pre-relax (relax:1) uses surface-only nonbond: H + undercoordinated heavies, 1-2+1-3 exclusions. Bulk 4-coordinated X has REQs=0. Matches CollisionWorkgroups.surfaceAtomIndices. Init from mol2 so 5-ring bonds are kept.",
+    "Do not use diamond_primitive.cif: primitive axes are not cube ⟨100⟩, so Wulff Miller indices would be wrong."
+  ],
+  "passivation": {
+    "caps": "H",
+    "capHHBonds": 0,
+    "resolveClashes": 0,
+    "outwardBias": 0.0
+  },
+  "defects": { "insertProb": 0, "collapseProb": 0 },
+  "entries": [
+    {
+      "tier": "L0_ref",
+      "id": "C_adamantane",
+      "label": "Adamantane C10H16 (DFT cage reference, not a Wulff cut)",
+      "file": "cpp/common_resources/mol/adamantane.mol2"
+    },
+    {
+      "tier": "L0_ref",
+      "id": "Si_Si10H16",
+      "label": "Sila-adamantane Si10H16 (same cage as adamantane)",
+      "file": "cpp/common_resources/mol/Si10_H.mol2"
+    }
+  ],
+  "wulff_grid": {
+    "materials": [
+      { "id": "C", "cif": "cpp/common_resources/crystals/C_diamond_sym.cif", "applySymmetry": 1 },
+      { "id": "Si", "cif": "cpp/common_resources/crystals/Si-sym.cif", "applySymmetry": 1 }
+    ],
+    "shapes": ["cube", "octahedron", "truncated_octahedron", "rhombic_dodecahedron"],
+    "sizes": [
+      { "tier": "L1_dft", "nLat": 0.85, "shapes": ["cube", "octahedron"], "ring_defects": ["5ring", "7ring"] },
+      { "tier": "L2_dftb", "nLat": 2.0 },
+      { "tier": "L3_ff", "nLat": 3.0 }
+    ]
+  }
+}

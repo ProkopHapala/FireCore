@@ -19,7 +19,7 @@ import matplotlib.pyplot as plt
 from pyBall import FFfit as FFfit_cpp
 from pyBall.FFfit_utils import (
     BOHR_TO_ANG, HARTREE_TO_EV, BOHR_TO_ANG_INV, HARTREE_PER_BOHR2_TO_EV_PER_ANG2,
-    hessian_ha_bohr_to_ev_ang2, flatten_cartesian_hessian, load_pyscf_hessian_case, run_si_pbe_pin_ladder, load_joint_si_systems, run_si_two_phase_fit,
+    hessian_ha_bohr_to_ev_ang2, flatten_cartesian_hessian, load_pyscf_hessian_case, run_si_pbe_pin_ladder, load_joint_si_systems, run_si_two_phase_fit, run_small_si_joint_fit,
     angle_type_key, dihedral_type_key, assign_si_environment_types,
     interaction_type_counts, print_interaction_type_counts, parent_parameter_name, subtype_shrinkage_rows, family_mean_prior_rows,
     build_cross_param_maps, compute_cross_sensitivity, add_linear_hessian,
@@ -279,6 +279,7 @@ def main():
     parser.add_argument('--ladder', choices=['si'], default=None, help='Run the small→large pin-ladder (si = PBE SiH4→Si10H16→octa→cube). Skips Method 1/2 GD.')
     parser.add_argument('--joint-si', action='store_true', help='Joint fit: SiH4 + all 0-imag L1 Si crystals share ONE parameter set.')
     parser.add_argument('--two-phase-si', action='store_true', help='Two-phase: Phase1=SiH4 pins hydride k; Phase2=crystals fit Si-Si with hydride frozen.')
+    parser.add_argument('--small-si-joint', action='store_true', help='Joint transferable fit on small Si/SiHO PySCF Hessians (shared SiHn + SiO + HO).')
     parser.add_argument('--include-13', action='store_true', help='Add H..H 1-3 spring to split T2/A1 bends in SiH4.')
     parser.add_argument('--hybrid-only', action='store_true', help='Skip Method 1 LSQ and Method 2 GD; hybrid / local-K_ab only')
     parser.add_argument('--pin-tol', type=float, default=0.05, help='Fail-loud relative shift for D vs E unfrozen k (ladder)')
@@ -304,6 +305,11 @@ def main():
     if args.two_phase_si:
         out = os.path.join(args.plot_dir, 'two_phase_si')
         run_si_two_phase_fit(out, reg_phase1=0.0, reg_phase2=args.reg, bond_cutoff=args.bond_cutoff, include_13=args.include_13, si_subtypes=args.si_subtypes)
+        return
+
+    if args.small_si_joint:
+        out = os.path.join(args.plot_dir, 'small_si_joint')
+        run_small_si_joint_fit(out, regularization=args.reg, bond_cutoff=args.bond_cutoff, system_balance='equal_systems')
         return
 
     if args.joint_si:

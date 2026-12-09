@@ -1078,19 +1078,17 @@ def fit_hybrid_hessian(systems, mode_weight=1.0, local_weight=1.0, internal_weig
                        mode_balance="frequency", mode_mixing=0.1, frequency_floor_cm1=50.0, local_graph_distance=2,
                        prior=None, regularization=1e-2, parameter_scale=None,
                        coupling_matrix=None, coupling_target=None, bounds=(0.0, np.inf),
-                       wilson_kab_weight=0.0, wilson_rows="hydride", freeze=None):
+                       wilson_kab_weight=0.0, wilson_rows="hydride", freeze=None,
+                       system_balance="equal_rows"):
     """Fit shared linear FF parameters to one or more hybrid Hessian objectives.
 
     MULTI-SYSTEM ACCUMULATION:
-    When fitting across multiple systems (e.g. SiH4 + Si nanocrystals of different
-    sizes), the same global parameters appear in all systems.  Each system's
-    hybrid residual (mode + local + internal) is stacked vertically and weighted
-    equally by 1/sqrt(n_systems).  This ensures each system contributes equally
-    to the combined objective regardless of system size.
-
-    The combined stacked system is then solved by solve_regularized_lsq with
-    column scaling, Tikhonov regularization toward physical priors, and
-    non-negative bounds (k_p >= 0 for physical stiffnesses).
+    Each system is assembled independently (same global parameter columns), then stacked.
+    system_balance:
+      - "equal_rows" (legacy): scale each block by 1/sqrt(n_systems). Larger molecules
+        still dominate because they contribute more residual rows.
+      - "equal_systems": scale each block by 1/sqrt(n_systems * n_rows_s) so each molecule
+        contributes equally to ||r||² regardless of size. Prefer this for transferable fits.
     freeze: optional {param_index: value} — those k are subtracted from the RHS and not fitted.
     """
     Xs, ys, system_info = [], [], []
@@ -1106,8 +1104,20 @@ def fit_hybrid_hessian(systems, mode_weight=1.0, local_weight=1.0, internal_weig
             npar = X.shape[1]
         elif X.shape[1] != npar:
             raise ValueError("all systems must use the same global parameter count")
-        Xs.append(X / np.sqrt(len(systems)))
-        ys.append(y / np.sqrt(len(systems)))
+        if system_balance == "equal_systems":
+            # Equal per-molecule weight: each block has ||y|| = 1/sqrt(n_sys) after scaling.
+            # Prefer this over 1/sqrt(n_rows) — that made X tiny and Tikhonov dominated the data.
+            ynorm = float(np.linalg.norm(y))
+            if ynorm < 1e-30:
+                raise ValueError(f"system has near-zero target norm; cannot equal_systems-balance")
+            scale = 1.0 / (np.sqrt(len(systems)) * ynorm)
+        elif system_balance == "equal_rows":
+            scale = 1.0 / np.sqrt(len(systems))
+        else:
+            raise ValueError(f"unknown system_balance={system_balance!r}; use 'equal_systems' or 'equal_rows'")
+        info = dict(info); info["stack_scale"] = float(scale); info["n_rows"] = int(X.shape[0])
+        Xs.append(X * scale)
+        ys.append(y * scale)
         system_info.append(info)
     if not Xs:
         raise ValueError("no systems supplied")
@@ -1130,5 +1140,6 @@ def fit_hybrid_hessian(systems, mode_weight=1.0, local_weight=1.0, internal_weig
         k, diagnostics = solve_regularized_lsq(X, y, prior=prior, regularization=regularization, parameter_scale=parameter_scale,
                                                coupling_matrix=coupling_matrix, coupling_target=coupling_target, bounds=bounds)
     diagnostics["systems"] = system_info
+    diagnostics["system_balance"] = system_balance
     return k, diagnostics
 

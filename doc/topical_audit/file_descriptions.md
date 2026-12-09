@@ -39,14 +39,21 @@ One sentence per file, added as files are read.
 
 Topic index: `doc/Topics/FTIR_Nanocrystals/README.md`. Audits: `doc/topical_audit/Nanocrystal_Vibrations.md`, `doc/topical_audit/Hessian_fitting.md`, `doc/topical_audit/XRD.md`. Hub: `tests/tSiNCs/README.md`. Open items: `tests/tSiNCs/ToDo_Nanocrystal.md`.
 
-- `doc/topical_audit/XRD.md` — Powder Debye / pair-distribution inventory; Kusová strain-gradient checklist (effective crystalline size vs \(a(\mathbf{r})\)).
+- `doc/topical_audit/XRD.md` — Powder Debye / pair-distribution inventory; Kusová strain-gradient checklist (incl. {111} silyl results).
+- `doc/Topics/FTIR_Nanocrystals/Atlas_Strain_PDF_XRD.md` — **Product report** — surface-NB L2 + L1 ±rings + {111} silyl; agent entry + pitfalls.
 - `doc/Topics/FTIR_Nanocrystals/XRD_progress.md` — 2026-06 GPU Debye engine, Hessian \(\sigma\), WebGL 2D viewer.
 - `doc/Topics/FTIR_Nanocrystals/XrayDiffraction.chat.md` — Design roundtable: Debye vs grid-FFT vs single-crystal 2D.
+- `pyBall/XRD/strain_pdf.py` — Bond δ, Si–Si PDF, Debye wrapper, 2×2 plots (+H), silyl111 overlays.
 - `pyBall/XRD/debye_histogram.py` — pyOpenCL Debye host (histogram, Gaussian smear, ensemble accumulate).
 - `pyBall/XRD/form_factors.py` — Cromer–Mann \(f(Q)\) for H, C, Si.
+- `pyBall/XRD/README.md` — Library folder index.
 - `cpp/common_resources/cl/XRDDebye.cl` — Canonical OpenCL kernels `pair_histogram`, `pair_histogram_gaussian`, `debye_transform_q`.
 - `scripts/generate_xrd_webgl.py` — Standalone HTML; GLSL structure-factor shader (single-crystal, not powder).
-- `tests/tXRD/` — Engine demos on C diamond spheres (`README.md`).
+- `tests/tXRD/run_atlas_strain_xrd.py` — Chem-atlas L1/L2 strain+PDF+Debye driver → `OUT_XRD/atlas_strain/`.
+- `tests/tXRD/` — Product + engine demos (`README.md`).
+- `tests/tSiNCs/generate_passivation_strain_111.mjs` — {111} Si–SiH₃ (+ fuse) gallery generator.
+- `tests/tSiNCs/OUT_XRD/atlas_strain/index.html` — Overview of current strain/PDF/XRD figures.
+- `tests/tSiNCs/OUT_passivation_strain/` — {100}+{111} silyl surface-NB strain/PDF/XRD product.
 
 - `doc/Topics/FTIR_Nanocrystals/Nanocrystal_NPZ_Pipeline.guide.md` — NPZ stages 01→05, relax/Hessian/spectrum consumers.
 - `doc/Topics/FTIR_Nanocrystals/NPZ_Crystal_Schema.md` — Per-key NPZ contract (v1.2).
@@ -57,9 +64,10 @@ Topic index: `doc/Topics/FTIR_Nanocrystals/README.md`. Audits: `doc/topical_audi
 - `pyBall/io/crystal_npz.py` — Shared NPZ loaders (Python viewers + pipeline).
 - `cpp/common/io/` — NPY/NPZ decode for C++ MolecularBrowser.
 - `pyBall/nanocrystal_pipeline.py` — NPZ relax, topology-linear Hessian, spectrum stages.
-- `doc/Topics/FTIR_Nanocrystals/gen_nanocrystals.chat.md` — Generation CLI, Miller cuts, capping, bridge defects.
+- `doc/Topics/FTIR_Nanocrystals/gen_nanocrystals.chat.md` — Generation CLI, Miller cuts, capping, bridges, `silyl100Prob`/`silyl111Prob`, fuse.
 - `tests/tSiNCs/nanocrystals.mjs` — Unified nanocrystal CLI (`generate`, `ensemble`, topology, audit). Canonical location; `scripts/` copies deprecated.
 - `tests/tSiNCs/gen_nanocrystals.mjs` — Deprecated single-crystal wrapper; use `nanocrystals.mjs generate`.
+- `web/molgui_webgpu/MoleculeUtils.js` — Silyl attach (`attachSilylOnSiH` / `OnSiH2`) + `fuseSiH2ClashPairs`.
 - `tests/tSiNCs/export_nanocrystal_bundle.mjs` — Crystal + topology NPZ bundle for viewer fixtures.
 - `doc/Topics/FTIR_Nanocrystals/Phonon_testing.guide.md` — Phonon testing with MMFF; PBC/ASR pitfalls.
 - `doc/Topics/FTIR_Nanocrystals/HydrideMotif_spectra.md` — L2 DFTB+ vs MMFF neighborhood PDOS (same stacker as PySCF L1).

@@ -145,7 +145,7 @@ def test_si_environment_typing_uses_bonded_hydrogen_count():
     bonds = [(0, 4, 1.0), (0, 5, 1.0), (0, 6, 1.0), (0, 7, 1.0),
              (1, 8, 1.0), (1, 9, 1.0), (2, 10, 1.0), (0, 1, 2.0), (1, 2, 2.0), (2, 3, 2.0)]
     labels = assign_si_environment_types(symbols, bonds, enabled=True)
-    assert labels[:4] == ['SiH3', 'SiH2', 'SiH', 'Si']
+    assert labels[:4] == ['SiH4', 'SiH2', 'SiH', 'Si']
     assert labels[4:] == ['H']*7
 
 

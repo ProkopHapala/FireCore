@@ -61,15 +61,27 @@ node tests/tSiNCs/nanocrystals.mjs generate [options]
   - `--stackedXyzOut <path>`: write all frames into one multi-frame XYZ
   - `--seed <int>`: deterministic RNG
 
-## Current surface-bridge logic (Si)
+## Current surface-bridge / passivation logic (Si)
 
 - Surface filter: `nSi < 4` (targets surface atoms).
 - Insertion (surface-only):
   - Enumerate surface Si–Si bonds; with probability `insertProb`, call `insertBridge` (adds SiH2) and promote the new atom to Si (Z=14).
 - **Collapse** (`collapseProb`): removes a central `-SiH₂-` **bridge** atom and bonds its two heavy neighbors (fused ring).
 - **Insert** (`insertProb`): splits an existing Si–Si bond and inserts a new `-SiH₂-` bridge.
-- **Fuse** (`fuseProb`): finds two **separate** surface SiH₂ groups with clashing H; removes that H pair and creates a **new Si–Si bond** (`fuseSiH2ClashPair` in `MoleculeUtils.js`).
+- **Fuse** (`fuseProb`): finds two **separate** surface hydride sites with clashing H; removes that H pair and creates a **new Si–Si bond** (`fuseSiH2ClashPairs` in `MoleculeUtils.js`).
+  - `fuseNHMin=2` (default): SiH₂ (and optionally SiH₃) clash pairs — {100}-like 2×1 reconstruction.
+  - `fuseNHMin=3`: **silyl–silyl only** — after `silyl111Prob`, join neighboring SiH₃ → **SiH₂–SiH₂** bridges.
+- **Silyl {100}** (`silyl100Prob`): replace H on surface **SiH₂** ({100} dihydride) with `-SiH₃` → SiH(SiH₃) / Si(SiH₃)₂ (`attachSilylOnSiH2`).
+- **Silyl {111}** (`silyl111Prob`): replace the single H on surface **SiH** ({111} monohydride) with `-SiH₃` → **Si–SiH₃** (`attachSilylOnSiH`). Cube has **no** {111} — use octahedron / truncated_octahedron.
 - No bond rebuild after bridge ops (to preserve newly added R1–R2 bonds).
+
+**Gallery (surface-NB + XRD):** [`OUT_passivation_strain/index.html`](../../../tests/tSiNCs/OUT_passivation_strain/index.html) — generator `tests/tSiNCs/generate_passivation_strain_111.mjs`.
+
+```bash
+# {111} silyl on octahedron, then join neighboring silyls
+node tests/tSiNCs/nanocrystals.mjs generate --wulffShape octahedron --wulffNLat 3 \
+  --silyl111Prob 1 --fuseProb 1 --fuseNHMin 3 --seed 1 --samples 1
+```
 
 ## Usage examples
 

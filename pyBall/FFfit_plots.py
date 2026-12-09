@@ -11,7 +11,7 @@ import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 
-from pyBall.FFfit_utils import angle_type_key, dihedral_angle, gaussian_spectrum, NBHD_PLOT_STYLE, nbhd_legend_label
+from pyBall.FFfit_utils import angle_type_key, dihedral_angle, gaussian_spectrum, NBHD_PLOT_STYLE, nbhd_legend_label, SMALL_SI_CHEM_STYLE
 
 # === Spectrum plotting ===
 
@@ -199,20 +199,33 @@ def plot_ownmin_method_dos(rows, out_dir, title, grid=None, sigma=8.0, stretch_w
 
 def plot_stacked_method_pdos(grid, rows, out_path, elem='C', face_families=('100', '111'),
                              xlim=(0.0, 3600.0), title='', sigma=8.0,
-                             pos=None, atom_colors=None, atom_sizes=None):
+                             pos=None, atom_colors=None, atom_sizes=None,
+                             style_map=None, stack_order=None, trim_xlim=True,
+                             x_major=200.0, x_minor=50.0):
     """One row per method: stacked group PDOS (matplotlib stackplot) + total DOS line.
 
     ``w_groups`` per row must partition each mode: Σ_g w_g = 1, so Σ PDOS = total DOS.
     Optional ``pos`` / ``atom_colors`` / ``atom_sizes`` (function args) draw a 3-view map on top.
-    If every row has ``pos`` + ``atom_colors`` + ``atom_sizes``, draw a small xy inset (bonds behind atoms) in that row's largest empty ω-gap.
+    If every row has ``pos`` + ``atom_colors`` + ``atom_sizes`` + ``bonds_ij``, draw a small xy inset
+    in that row's largest empty ω-gap (Si-NC template — do not invent another layout).
     Black rug under each panel = one vertical line per eigenmode (ω>10 cm⁻¹).
+
+    ``style_map`` / ``stack_order``: default = NBHD_PLOT_STYLE (facet neighborhoods).
+    For small-Si chemistry pass ``style_map=SMALL_SI_CHEM_STYLE`` and
+    ``stack_order=['bulk','SiH4','SiH3','SiH2','SiH','O_bridge','OH']``.
+
+    ``trim_xlim``: if True, shrink xmax to max(ω)+80 when xlim has empty high-ω space.
+    Set False for multi-system galleries that must share an identical x-scale.
+    ``x_major`` / ``x_minor``: ω tick spacing (cm⁻¹); minor ticks are unlabeled navigators.
     """
     from pathlib import Path
+    from matplotlib.ticker import MultipleLocator
     from pyBall.plotUtils import plot_nc_views
     n = len(rows)
     if n < 1:
         raise ValueError("plot_stacked_method_pdos: empty rows")
     grid = np.asarray(grid, dtype=np.float64)
+    style = style_map if style_map is not None else NBHD_PLOT_STYLE
     per_row = all(r.get('pos') is not None and r.get('atom_colors') is not None and r.get('atom_sizes') is not None for r in rows)
     have_map = (pos is not None) and not per_row
     n_top = 1 if have_map else 0
@@ -226,17 +239,18 @@ def plot_stacked_method_pdos(grid, rows, out_path, elem='C', face_families=('100
     if have_map:
         map_axes = [fig.add_subplot(gs[0, i]) for i in range(3)]
         plot_nc_views(None, pos, atom_colors, atom_sizes, axes=map_axes, close=False)
-    stack_order = ['bulk'] + [k for k in NBHD_PLOT_STYLE if k != 'bulk']
-    om_hi = 0.0
-    for row in rows:
-        om0 = np.asarray(row['omega_cm'], dtype=np.float64)
-        phys0 = np.isfinite(om0) & (om0 > 10.0) & (om0 < 4000.0)
-        if np.any(phys0):
-            om_hi = max(om_hi, float(om0[phys0].max()))
-    x1 = float(xlim[1])
-    if om_hi > 0 and x1 > om_hi + 150.0:
-        x1 = om_hi + 80.0
-    x0 = float(xlim[0])
+    if stack_order is None:
+        stack_order = ['bulk'] + [k for k in style if k != 'bulk']
+    x0, x1 = float(xlim[0]), float(xlim[1])
+    if trim_xlim:
+        om_hi = 0.0
+        for row in rows:
+            om0 = np.asarray(row['omega_cm'], dtype=np.float64)
+            phys0 = np.isfinite(om0) & (om0 > 10.0) & (om0 < 4000.0)
+            if np.any(phys0):
+                om_hi = max(om_hi, float(om0[phys0].max()))
+        if om_hi > 0 and x1 > om_hi + 150.0:
+            x1 = om_hi + 80.0
     legend_map = {}
     spec_axes = []
     for i, row in enumerate(rows):
@@ -270,16 +284,22 @@ def plot_stacked_method_pdos(grid, rows, out_path, elem='C', face_families=('100
             if float(np.max(y)) < 1e-18:
                 continue
             keys.append(k); ys.append(y)
-            cols.append(NBHD_PLOT_STYLE.get(k, dict(color='#888888'))['color'])
+            st = style.get(k, dict(color='#888888'))
+            cols.append(st['color'] if isinstance(st, dict) else st)
         extra = [k for k in w_groups if k not in stack_order]
         for k in extra:
             y = gaussian_spectrum(om, grid, sigma, w_groups[k])
-            keys.append(k); ys.append(y); cols.append('#888888')
+            keys.append(k); ys.append(y)
+            st = style.get(k, dict(color='#888888'))
+            cols.append(st['color'] if isinstance(st, dict) else st)
         y_stack = np.sum(ys, axis=0)
         rel = float(np.max(np.abs(y_stack - y_dos)) / max(float(y_dos.max()), 1e-18))
         if rel > 1e-4:
             raise ValueError(f"plot_stacked_method_pdos: {row['method']} ΣPDOS ≠ DOS (rel={rel:.3e})")
-        labels = [nbhd_legend_label(k, elem=elem, face_families=face_families) for k in keys]
+        if style_map is not None:
+            labels = [style.get(k, {}).get('label', k) if isinstance(style.get(k), dict) else k for k in keys]
+        else:
+            labels = [nbhd_legend_label(k, elem=elem, face_families=face_families) for k in keys]
         ax.stackplot(grid, *ys, colors=cols, labels=labels, alpha=0.88, lw=0)
         ax.plot(grid, y_dos, color='k', lw=1.15, label='total DOS')
         h = 0.07 * float(np.max(y_dos))
@@ -287,7 +307,13 @@ def plot_stacked_method_pdos(grid, rows, out_path, elem='C', face_families=('100
         ax.set_xlim(x0, x1)
         ax.set_ylim(0.0, 1.08 * float(np.max(y_dos)))
         ax.set_ylabel(row['method'], fontsize=7, fontweight='semibold')
-        ax.tick_params(labelsize=8)
+        ax.xaxis.set_major_locator(MultipleLocator(x_major))
+        ax.xaxis.set_minor_locator(MultipleLocator(x_minor))
+        ax.tick_params(axis='x', which='major', labelsize=8, length=5.5, width=0.9)
+        ax.tick_params(axis='x', which='minor', length=3.0, width=0.6)
+        ax.tick_params(axis='y', labelsize=8)
+        ax.grid(True, which='major', axis='x', color='#cccccc', lw=0.45, alpha=0.85)
+        ax.grid(True, which='minor', axis='x', color='#e8e8e8', lw=0.35, alpha=0.7)
         if i < n - 1:
             ax.tick_params(labelbottom=False)
         note = row.get('note', '')

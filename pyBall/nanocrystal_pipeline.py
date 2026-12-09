@@ -215,6 +215,8 @@ def relax(
         from pyBall import MMFF
 
         MMFF.setVerbosity(0, 0)
+        # Re-init without clear leaves corrupt NonBondNeighs / buffers (2nd crystal collapses).
+        MMFF.clear()
         MMFF.init(xyz_name=str(init_path), bEpairs=False, bMMFF=True, nPBC=(0, 0, 0))
         MMFF.getBuffs()
         natoms = MMFF.natoms
@@ -239,6 +241,11 @@ def relax(
         if not converged and not allow_unconverged:
             raise RuntimeError(f"MMFF relax did not converge: fmax={fmax:.3e} after {n_steps} steps")
     finally:
+        try:
+            from pyBall import MMFF as _MMFF
+            _MMFF.clear()  # free C++ world even on failure (avoids corrupt 2nd init)
+        except Exception:
+            pass
         os.chdir(orig)
     if pos is None:
         raise RuntimeError("MMFF relax failed before producing coordinates")

@@ -12,7 +12,7 @@ Own the **end-to-end nanocrystal vibration workflow** in FireCore: structure gen
 - Own-min \(k\)-fit vs PySCF: `fit_mmff_kss_pyscf.py` (run from `tests/tMMFF`). C cube vs octa did **not** share one pack: [`MMFF_C_CH_vs_CH2_kfit.md`](../../doc/Topics/FTIR_Nanocrystals/MMFF_C_CH_vs_CH2_kfit.md).
 - Committed fixtures: `fixtures/si_1nm_passivation/`, `fixtures/npz_viewer/`, `fixtures/vibration_*`
 - Viewer launchers: `run_cpp_mol_browser.sh`, `run_vispy_mol_browser.sh`, `test_cpp_npz_load.sh`
-- Generated output trees under this folder (`OUT_chem_atlas/`, `OUT_small_nc/`, `OUT_nc_ensemble_v2/`, `OUT_nc_atlas/`, `OUT_mmff_kss_fit/`, `OUT_pyscf_jobs/`, `OUT_XRD/`) — not committed unless promoted to fixtures
+- Generated output trees under this folder (`OUT_chem_atlas/`, `OUT_small_nc/`, `OUT_nc_ensemble_v2/`, `OUT_nc_atlas/`, `OUT_mmff_kss_fit/`, `OUT_pyscf_jobs/`, `OUT_XRD/`, `OUT_passivation_strain/`) — not committed unless promoted to fixtures
 
 ## Local Contracts
 
@@ -105,6 +105,8 @@ python3 tests/tSiNCs/plot_hydride_motif_spectra.py \
 | [`doc/Topics/FTIR_Nanocrystals/PySCF_L1_neighborhood_PDOS.md`](../../doc/Topics/FTIR_Nanocrystals/PySCF_L1_neighborhood_PDOS.md) | PySCF L1 PDOS plot template; imaginaries vs experiment |
 | [`doc/topical_audit/SiNCs.md`](../../doc/topical_audit/SiNCs.md) | Project briefing (FTIR + XRD + FFfit) |
 | [`doc/topical_audit/XRD.md`](../../doc/topical_audit/XRD.md) | Powder XRD / pair-distribution checklist |
+| [`doc/Topics/FTIR_Nanocrystals/Atlas_Strain_PDF_XRD.md`](../../doc/Topics/FTIR_Nanocrystals/Atlas_Strain_PDF_XRD.md) | XRD strain/PDF product report (agent entry; {111} silyl) |
+| [`OUT_passivation_strain/index.html`](OUT_passivation_strain/index.html) | {100}+{111} silyl passivation gallery |
 | [`doc/topical_audit/Hessian_fitting.md`](../../doc/topical_audit/Hessian_fitting.md) | Hessian / Wilson FFfit checklist |
 | [`doc/topical_audit/Nanocrystal_Vibrations.md`](../../doc/topical_audit/Nanocrystal_Vibrations.md) | Vibration API inventory |
 

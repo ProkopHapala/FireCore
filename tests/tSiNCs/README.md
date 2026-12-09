@@ -7,6 +7,9 @@
 | **This file** (`tests/tSiNCs/`) | **Working hub** — quick start, scripts, fixtures, viewers |
 | [`doc/topical_audit/SiNCs.md`](../../doc/topical_audit/SiNCs.md) | **Project briefing** — FTIR + XRD + FFfit (ChatGPT-ready) |
 | [`doc/topical_audit/XRD.md`](../../doc/topical_audit/XRD.md) | Powder XRD / PDF — Kusová strain-gradient checklist |
+| [`doc/Topics/FTIR_Nanocrystals/Atlas_Strain_PDF_XRD.md`](../../doc/Topics/FTIR_Nanocrystals/Atlas_Strain_PDF_XRD.md) | **XRD product report** — L2 strain/PDF/Debye; how agents run it |
+| [`OUT_XRD/atlas_strain/index.html`](OUT_XRD/atlas_strain/index.html) | Strain · PDF · XRD overview (L1 ±rings + L2) |
+| [`OUT_passivation_strain/index.html`](OUT_passivation_strain/index.html) | {100}+{111} silyl passivation strain/PDF/XRD (surface-NB) |
 | [`doc/topical_audit/Hessian_fitting.md`](../../doc/topical_audit/Hessian_fitting.md) | Hessian / Wilson FFfit inventory + method checklist |
 | [`doc/Topics/FTIR_Nanocrystals/README.md`](../../doc/Topics/FTIR_Nanocrystals/README.md) | Topic docs index (guides, chats, progress logs) |
 | [`doc/Topics/FTIR_Nanocrystals/ChemAtlas_status.md`](../../doc/Topics/FTIR_Nanocrystals/ChemAtlas_status.md) | Checklist + image browse bank (Katerina pack) |
@@ -287,7 +290,7 @@ JS is the feature-complete path (plane cuts, defects, bridges). Python does sphe
 | Folder | Key scripts |
 |--------|-------------|
 | [`tests/tMMFF/`](../tMMFF/) | `test_vibration_spectra.py`, `test_diamond_phonon_bands.py`, `test_nanocrystal_sparse_hessian.py`, solver ladder |
-| [`tests/tXRD/`](../tXRD/) | `test_debye_histogram.py`, `test_large_crystal.py` — Debye powder (C spheres). Science: [`XRD.md`](../../doc/topical_audit/XRD.md) |
+| [`tests/tXRD/`](../tXRD/) | `run_atlas_strain_xrd.py` (product) + engine demos. Report: [`Atlas_Strain_PDF_XRD.md`](../../doc/Topics/FTIR_Nanocrystals/Atlas_Strain_PDF_XRD.md) · gallery [`OUT_passivation_strain/`](OUT_passivation_strain/index.html) · [`XRD.md`](../../doc/topical_audit/XRD.md) |
 
 ---
 

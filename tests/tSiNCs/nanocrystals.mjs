@@ -85,7 +85,9 @@ function generateUsage() {
  
 Options:
   --cif PATH             CIF file (default: cpp/common_resources/crystals/Si-sym.cif)
-  --cutMode MODE         'planes' or 'sphere' (default: planes)
+  --cutMode MODE         'planes', 'sphere', or 'wulff' (default: planes)
+  --wulffShape S         cube | octahedron | truncated_octahedron | cuboctahedron | rhombic_dodecahedron
+  --wulffNLat F          Wulff size in units of a (need ≥1.35 for distinct trunc/cubocta)
   --sphereR R            sphere radius for cutMode=sphere
   --sphereNrep N         sphere replication count
   --nx-range A,B         cell replication range for cutMode=planes
@@ -98,6 +100,11 @@ Options:
   --caps S               cap atom type (default: H)
   --insertProb P         probability of inserting -CH2- bridges
   --collapseProb P       probability of collapsing bridges
+  --fuseProb P           H-clip dimer on SiH₂/SiH₃ clash pairs (5/7-rings)
+  --fuseNHMin N          min H on clash sites (2=SiH₂+SiH₃; 3=SiH₃–SiH₃ silyl join only)
+  --silyl100Prob P       replace H on {100} XH₂ with -XH₃ (steric silyl)
+  --silyl111Prob P       replace H on {111} XH with -XH₃ (steric silyl)
+  --silylNHReplace 1|2   1=XH(XH₃), 2=X(XH₃)₂ for silyl100 (default 2)
   --outwardBias F        outward bias for cap placement (default: 0.35)
   --resolveClashes 0|1   resolve steric clashes (default: 1)
   --seed N               random seed (0 = Math.random)
@@ -108,7 +115,7 @@ Options:
 }
  
 function cmdGenerate(argv) {
-    const cfg = { cif: null, cutMode: null, sphereR: null, sphereNrep: null, nx: null, ny: null, nz: null, planeTemplates: null, planeSymC: null, planeCScale: null, planeCJitter: null, caps: null, insertProb: null, collapseProb: null, outwardBias: null, resolveClashes: null, seed: null, samples: null, outDir: null, prefix: null, config: null };
+    const cfg = { cif: null, cutMode: null, wulffShape: null, wulffNLat: null, sphereR: null, sphereNrep: null, nx: null, ny: null, nz: null, planeTemplates: null, planeSymC: null, planeCScale: null, planeCJitter: null, caps: null, insertProb: null, collapseProb: null, fuseProb: null, fuseHClashMax: null, fuseSiMax: null, fuseNHMin: null, silyl100Prob: null, silyl111Prob: null, silylNHReplace: null, outwardBias: null, resolveClashes: null, seed: null, samples: null, outDir: null, prefix: null, config: null };
     for (let i = 0; i < argv.length; i++) {
         const a = String(argv[i]);
         const nxt = () => { if (i + 1 >= argv.length) throw new Error(`Missing value after ${a}`); return String(argv[++i]); };
@@ -116,6 +123,8 @@ function cmdGenerate(argv) {
         else if (a === '--config') cfg.config = nxt();
         else if (a === '--cif') cfg.cif = path.resolve(nxt());
         else if (a === '--cutMode') cfg.cutMode = nxt();
+        else if (a === '--wulffShape') cfg.wulffShape = nxt();
+        else if (a === '--wulffNLat') cfg.wulffNLat = +nxt();
         else if (a === '--sphereR') cfg.sphereR = +nxt();
         else if (a === '--sphereNrep') cfg.sphereNrep = parseInt(nxt(), 10) | 0;
         else if (a === '--nx-range' || a === '--nx') cfg.nx = parseCSVRange(nxt());
@@ -128,6 +137,13 @@ function cmdGenerate(argv) {
         else if (a === '--caps') cfg.caps = nxt();
         else if (a === '--insertProb') cfg.insertProb = parseProb(nxt(), '--insertProb');
         else if (a === '--collapseProb') cfg.collapseProb = parseProb(nxt(), '--collapseProb');
+        else if (a === '--fuseProb') cfg.fuseProb = parseProb(nxt(), '--fuseProb');
+        else if (a === '--fuseHClashMax') cfg.fuseHClashMax = +nxt();
+        else if (a === '--fuseSiMax') cfg.fuseSiMax = +nxt();
+        else if (a === '--fuseNHMin') cfg.fuseNHMin = parseInt(nxt(), 10) | 0;
+        else if (a === '--silyl100Prob') cfg.silyl100Prob = parseProb(nxt(), '--silyl100Prob');
+        else if (a === '--silyl111Prob') cfg.silyl111Prob = parseProb(nxt(), '--silyl111Prob');
+        else if (a === '--silylNHReplace') cfg.silylNHReplace = parseInt(nxt(), 10) | 0;
         else if (a === '--outwardBias') cfg.outwardBias = +nxt();
         else if (a === '--resolveClashes') cfg.resolveClashes = (nxt() !== '0');
         else if (a === '--seed') cfg.seed = parseInt(nxt(), 10) | 0;
@@ -143,6 +159,8 @@ function cmdGenerate(argv) {
     const nested = { cif: merged.cif, applySymmetry: merged.applySymmetry ?? true };
     nested.cut = {};
     if (merged.cutMode) nested.cut.cutMode = merged.cutMode;
+    if (merged.wulffShape) nested.cut.wulffShape = merged.wulffShape;
+    if (merged.wulffNLat != null) nested.cut.wulffNLat = merged.wulffNLat;
     if (merged.sphereR != null) nested.cut.sphereR = merged.sphereR;
     if (merged.sphereNrep != null) nested.cut.sphereNrep = merged.sphereNrep;
     if (merged.planeTemplates) nested.cut.planeTemplates = merged.planeTemplates;
@@ -157,6 +175,13 @@ function cmdGenerate(argv) {
     nested.defects = {};
     if (merged.insertProb != null) nested.defects.insertProb = merged.insertProb;
     if (merged.collapseProb != null) nested.defects.collapseProb = merged.collapseProb;
+    if (merged.fuseProb != null) nested.defects.fuseProb = merged.fuseProb;
+    if (merged.fuseHClashMax != null) nested.defects.fuseHClashMax = merged.fuseHClashMax;
+    if (merged.fuseSiMax != null) nested.defects.fuseSiMax = merged.fuseSiMax;
+    if (merged.fuseNHMin != null) nested.defects.fuseNHMin = merged.fuseNHMin;
+    if (merged.silyl100Prob != null) nested.defects.silyl100Prob = merged.silyl100Prob;
+    if (merged.silyl111Prob != null) nested.defects.silyl111Prob = merged.silyl111Prob;
+    if (merged.silylNHReplace != null) nested.defects.silylNHReplace = merged.silylNHReplace;
     // Merge with jsonCfg if it has nested structure
     if (jsonCfg) {
         if (jsonCfg.cut) nested.cut = { ...jsonCfg.cut, ...nested.cut };
@@ -174,12 +199,12 @@ function cmdGenerate(argv) {
     const nGen = args.samples > 0 ? args.samples : 1;
     for (let iout = 1; iout <= nGen; iout++) {
         const result = generateNanocrystal(args, cell, mm, heavyZ, iout);
-        const { mol, name, nCollapsed, nInserted, nCaps, nPruned, nHHBonds, cnt, enr } = result;
+        const { mol, name, nCollapsed, nInserted, nFused, nSilyl, nCaps, nPruned, nHHBonds, cnt, enr } = result;
         const mol2 = toMol2String(mol, { name });
         const outPath = path.join(args.outDir, name + '.mol2');
         fs.writeFileSync(outPath, mol2);
         fs.writeFileSync(path.join(args.outDir, name + '.xyz'), toXYZString(mol, { lvec: mol.lvec }));
-        console.log(`[generate] wrote ${outPath} atoms=${mol.atoms.length} bonds=${mol.bonds.length} pruned=${nPruned} caps=${nCaps} hhBonds=${nHHBonds} collapsed=${nCollapsed} inserted=${nInserted} E=${enr.E.toFixed(6)}`);
+        console.log(`[generate] wrote ${outPath} atoms=${mol.atoms.length} bonds=${mol.bonds.length} pruned=${nPruned} caps=${nCaps} hhBonds=${nHHBonds} collapsed=${nCollapsed} inserted=${nInserted} fused=${nFused} silyl=${nSilyl} E=${enr.E.toFixed(6)} SiH=${cnt.nSiH} SiH2=${cnt.nSiH2} SiH3=${cnt.nSiH3}`);
     }
 }
  

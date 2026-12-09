@@ -1,5 +1,7 @@
-/// Reusable nanocrystal generation module: CIF loading, sphere/plane cutting, pruning, capping, defect operators.
-/// Used by CLI scripts (gen_nanocrystals.mjs) and test scripts (test_ring_detection.mjs).
+/// Reusable nanocrystal generation: CIF → cuts → prune → H-cap → defect operators.
+/// Defects: insert/collapse bridges, fuse (H-clip Si–Si), silyl100Prob ({100} SiH₂→SiH₃),
+/// silyl111Prob ({111} SiH→Si–SiH₃). fuseNHMin=3 joins neighboring silyls → SiH₂–SiH₂.
+/// Used by nanocrystals.mjs generate and gallery scripts (e.g. generate_passivation_strain_111.mjs).
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -11,7 +13,7 @@ import { EditableMolecule } from './EditableMolecule.js';
 import * as CrystalUtils from './CrystalUtils.js';
 import { installMoleculeIOMethods } from './MoleculeIO.js';
 import { selectBridgeCandidates } from './MoleculeSelection.js';
-import { collapseBridgeAt, collapseAllBridges, insertBridge, fuseSiH2ClashPairs, atomDist, atomAngleDeg, neighborIndices, bondedPairSet } from './MoleculeUtils.js';
+import { collapseBridgeAt, collapseAllBridges, insertBridge, fuseSiH2ClashPairs, attachSilylOnSiH2, attachSilylOnSiH, atomDist, atomAngleDeg, neighborIndices, bondedPairSet } from './MoleculeUtils.js';
 import { runRingsOnMol } from '../common_js/Graph.js';
 
 installMoleculeIOMethods(EditableMolecule);
@@ -55,6 +57,10 @@ export function defaultArgs(resourceDir, overrides = {}) {
         fuseProb: 0.0,
         fuseHClashMax: 2.0,
         fuseSiMax: 4.5,
+        silyl100Prob: 0.0,   // replace H on {100}-like XH₂ with -XH₃
+        silyl111Prob: 0.0,   // replace H on {111}-like XH with -XH₃
+        silylNHReplace: 2,   // 1 → XH(XH₃); 2 → X(XH₃)₂  (silyl100 only)
+        fuseNHMin: 2,        // fuseSiH2ClashPairs nHMin (3 = silyl–silyl SiH₃ only)
         outwardBias: 0.35,
         resolveClashes: 1,
         capHHBonds: 0,
@@ -430,6 +436,7 @@ export function generateNanocrystal(args, cell, mm, heavyZ, iout) {
     let nCollapsed = 0;
     let nInserted = 0;
     let nFused = 0;
+    let nSilyl = 0;
     const surfaceFilter = (m, ia) => {
         const c = atomNeighborsCounts(m, ia, heavyZ);
         return c.nHeavySame < 4;
@@ -477,11 +484,27 @@ export function generateNanocrystal(args, cell, mm, heavyZ, iout) {
         }
     }
 
+    if (args.silyl100Prob > 0) {
+        const syl = attachSilylOnSiH2(mol, mm, { heavyZ, surfaceFilter, prob: args.silyl100Prob, nHReplace: args.silylNHReplace });
+        nSilyl = syl.nSilyl;
+        if (args.silyl100Prob === 1 && nSilyl === 0) throw new Error('generateNanocrystal: silyl100Prob=1 but no XH₂ sites (need {100} dihydride faces)');
+        assignCrystalAtomTypes(mol, mm);
+    }
+
+    if (args.silyl111Prob > 0) {
+        const syl = attachSilylOnSiH(mol, mm, { heavyZ, surfaceFilter, prob: args.silyl111Prob });
+        nSilyl += syl.nSilyl;
+        if (args.silyl111Prob === 1 && syl.nSilyl === 0) throw new Error('generateNanocrystal: silyl111Prob=1 but no XH sites (need {111} monohydride faces)');
+        assignCrystalAtomTypes(mol, mm);
+    }
+
     if (args.fuseProb > 0) {
+        const nHMin = (args.fuseNHMin !== undefined) ? (args.fuseNHMin | 0) : 2;
         nFused = fuseSiH2ClashPairs(mol, {
             heavyZ, surfaceFilter, prob: args.fuseProb,
-            hClashMax: args.fuseHClashMax, siMax: args.fuseSiMax,
+            hClashMax: args.fuseHClashMax, siMax: args.fuseSiMax, nHMin,
         });
+        if (nFused > 0) { mol.packHeaviesThenH(); mol.assertBondTopology('fuseSiH2ClashPairs'); }
     }
 
     let nHHBonds = 0;
@@ -499,9 +522,9 @@ export function generateNanocrystal(args, cell, mm, heavyZ, iout) {
         : (args.cutMode === 'wulff')
             ? `wulff_${args.wulffShape}_nLat${(+args.wulffNLat).toFixed(3)}_nrep${nx}`
             : `nx${nx}_ny${ny}_nz${nz}_tpl${args.planeTemplates.join('-')}`;
-    const name = `${args.prefix}_i${String(iout).padStart(4, '0')}_${cutTag}_pr${nPruned}_cap${nCaps}_col${nCollapsed}_ins${nInserted}_fus${nFused}`;
+    const name = `${args.prefix}_i${String(iout).padStart(4, '0')}_${cutTag}_pr${nPruned}_cap${nCaps}_col${nCollapsed}_ins${nInserted}_fus${nFused}_syl${nSilyl}`;
 
-    return { mol, nCollapsed, nInserted, nFused, nCaps, nPruned, nHHBonds, cnt, enr, name, nx, ny, nz };
+    return { mol, nCollapsed, nInserted, nFused, nSilyl, nCaps, nPruned, nHHBonds, cnt, enr, name, nx, ny, nz };
 }
 
 // ============================================================================
@@ -692,6 +715,13 @@ export function genArgsFromConfig(config, resourceDir, overrides = {}) {
         outwardBias: pass.outwardBias ?? 0,
         insertProb: def.insertProb ?? 0,
         collapseProb: def.collapseProb ?? 0,
+        fuseProb: def.fuseProb ?? 0,
+        fuseHClashMax: def.fuseHClashMax ?? 2.0,
+        fuseSiMax: def.fuseSiMax ?? 4.5,
+        silyl100Prob: def.silyl100Prob ?? 0,
+        silyl111Prob: def.silyl111Prob ?? 0,
+        silylNHReplace: def.silylNHReplace ?? 2,
+        fuseNHMin: def.fuseNHMin ?? 2,
         defectKind: def.kind || null,
         bondFactor: 1.30,
         defaultRcut: 1.60,

@@ -2,7 +2,7 @@
 type: TopicalAudit
 title: Si / Diamond Nanocrystals (FTIR + XRD)
 tags: [nanocrystal, ftir, xrd, phonon, mmff, fffit, ensemble]
-timestamp: 2026-09-03
+timestamp: 2026-09-04
 ---
 
 # Si / Diamond Nanocrystals — Project Briefing (FTIR + XRD)
@@ -11,6 +11,7 @@ Self-contained inventory for discussion (paste this file into ChatGPT). Repo: **
 
 Related audits (do not duplicate here):
 - [`XRD.md`](XRD.md) — **Powder XRD / PDF inventory + Kusová strain-gradient checklist**
+- [`../Topics/FTIR_Nanocrystals/Atlas_Strain_PDF_XRD.md`](../Topics/FTIR_Nanocrystals/Atlas_Strain_PDF_XRD.md) — **XRD product report** (agent entry)
 - [`Nanocrystal_Vibrations.md`](Nanocrystal_Vibrations.md) — API-level vibration/phonon inventory
 - [`doc/Topics/FTIR_Nanocrystals/README.md`](../Topics/FTIR_Nanocrystals/README.md) — topic doc index
 - [`doc/Topics/FTIR_Nanocrystals/PySCF_L1_neighborhood_PDOS.md`](../Topics/FTIR_Nanocrystals/PySCF_L1_neighborhood_PDOS.md) — PySCF L1 stacked PDOS (plot template; vs DFTB+ L1; Si PySCF not a minimum)
@@ -80,16 +81,18 @@ accumulate over crystals  →  FTIR-like envelope  +  powder diffractogram
 
 | Location | Status | Role |
 |----------|--------|------|
-| `web/molgui_webgpu/Nanocrystals.js` | **Active** | CIF → supercell → sphere/Miller cuts → prune → H-cap → CH₂/SiH₂ bridges |
+| `web/molgui_webgpu/Nanocrystals.js` | **Active** | CIF → supercell → sphere/Miller cuts → prune → H-cap → bridges / silyl / fuse |
+| `web/molgui_webgpu/MoleculeUtils.js` | **Active** | `attachSilylOnSiH` ({111}), `attachSilylOnSiH2` ({100}), `fuseSiH2ClashPairs` |
 | `web/molgui_webgpu/NanocrystalExport.js` | **Active** | NPZ bundle export |
 | `pyBall/nanocrystal_gen.py` | **Active** | Python sphere cuts; Miller planes delegate to Node |
 | `tests/tSiNCs/chem_atlas.json` | **Active** | Wulff Si ≡ C atlas + L1 5/7-ring defects; `relax_nonbond: surface` |
 | `tests/tSiNCs/nanocrystals.mjs` | **Active** | Unified CLI: `generate`, `ensemble` (`--atlas`), `topology`, `audit`, `nonbond`, `rings` |
+| `tests/tSiNCs/generate_passivation_strain_111.mjs` | **Active** | {111} Si–SiH₃ (+ optional SiH₂–SiH₂ join) → `OUT_passivation_strain/` |
 | `tests/tSiNCs/make_small_symmetric_nc.mjs` | **Active** | Deterministic Si/C spheres &lt;100 atoms |
 | `tests/tSiNCs/gen_afm_tip.mjs` | **Active** | Truncated tetrahedron {111} tip (AFM, not FTIR) |
 | `tests/tSiNCs/gen_nanocrystals.mjs/.py` | **Deprecated** | Use `nanocrystals.mjs generate` |
 
-Passivation knobs: `caps: H`, `capHHBonds`, `resolveClashes`, `insertProb` / `collapseProb` (surface bridges). **No oxygen.**
+Passivation knobs: `caps: H`, `capHHBonds`, `resolveClashes`, `insertProb` / `collapseProb` (surface bridges), **`silyl100Prob`** ({100} SiH₂→SiH₃), **`silyl111Prob`** ({111} SiH→Si–SiH₃), **`fuseProb`** + **`fuseNHMin`** (3 = silyl–silyl join only). **No oxygen.** Cube has no {111} — use octa/trunc for silyl111. Ref: [`gen_nanocrystals.chat.md`](../Topics/FTIR_Nanocrystals/gen_nanocrystals.chat.md).
 
 ### 3.2 Force field / Hessian (C++ via Python)
 
@@ -139,7 +142,7 @@ Fit classical \(k\) to **PySCF Hessians** so Si–H / C–H land in experimental
 
 ### 3.5 Powder XRD
 
-**SSOT (files, checkboxes, Kusová science):** [`XRD.md`](XRD.md).
+**SSOT:** [`XRD.md`](XRD.md) · **Report:** [`Atlas_Strain_PDF_XRD.md`](../Topics/FTIR_Nanocrystals/Atlas_Strain_PDF_XRD.md) · **HTML:** [`OUT_XRD/atlas_strain/index.html`](../../tests/tSiNCs/OUT_XRD/atlas_strain/index.html).
 
 Debye scattering on a **finite cluster** (no PBC) is the sine transform of the pair histogram — the same object as the experimental powder / PDF:
 
@@ -147,8 +150,11 @@ Debye scattering on a **finite cluster** (no PBC) is the sine transform of the p
 I(Q)=\sum_{i,j} f_i(Q)f_j(Q)\,\mathrm{sinc}(Q r_{ij})
 \]
 
-GPU: `pyBall/XRD/` + `cpp/common_resources/cl/XRDDebye.cl`. Thermal Gaussian in \(r\) from Hessian blocks. **Static strain is automatic on relaxed coords.** Engine demos exist on C diamond spheres. Atlas L2/L3 xyz exist but are **unrelaxed** (no strain gradient yet). L1 is too small for powder. Strain-gradient maps, Scherrer-vs-structure, and experimental \(2\theta\) overlay are **[ ]**.
+GPU: `pyBall/XRD/` + `cpp/common_resources/cl/XRDDebye.cl`. **Static strain is automatic on relaxed coords.**
 
+**Product (2026-09-04):** L2 Si Wulff surface-NB FIRE + L1 ±5/7-ring → 2×2 strain maps **with H**, PDF, Debye, Scherrer \(D\). Driver: `tests/tXRD/run_atlas_strain_xrd.py`. Cube ⟨δ⟩~0.7% vs octa ~0; facet H sterics.
+
+**Passivation product:** [`OUT_passivation_strain/`](../../tests/tSiNCs/OUT_passivation_strain/index.html) — {100} `silyl100Prob` (historical) and **{111} `silyl111Prob`** (SiH→Si–SiH₃; fuse → SiH₂–SiH₂). Octa silyl111 ⟨δ⟩~1.36% → ~0.60% after join. Still open: L3, graded silyl density in atlas driver, coherent-core vs Scherrer, exp. \(2\theta\).
 ---
 
 ## 4. NPZ pipeline contract (01→05)
@@ -183,7 +189,8 @@ Canonical: run Node from **repo root**; Python tests in `tests/tSiNCs` or `tests
 | `crosscheck_nanocrystal_generators.py` | JS vs Python sphere parity |
 | `test_nanocrystal_geometry.mjs` | Passivation audit G0–G5 |
 | `test_nanocrystal_defect_export.mjs` | Defect export |
-| `generate_si_passivation_examples.mjs` | Passivation gallery |
+| `generate_si_passivation_examples.mjs` | Passivation gallery (small) |
+| `generate_passivation_strain_111.mjs` | {111} silyl L2 gallery → `OUT_passivation_strain/` |
 | `run_vib_spectra.py`, `vib_utils.py`, `plot_vib_spectra.py` | QM refs (DFTB+/CP2K/GPAW/Psi4/PySCF) on adamantane, sila-adamantane |
 | `run_small_np_pyscf_vib.py`, `gen_small_nps.py` | Small-NP PySCF vibrations |
 | `plot_hydride_motif_spectra.py` | Neighborhood PDOS: L2 DFTB+/MMFF; PySCF L1 `--pyscf` → `OUT_pyscf_jobs/` |
@@ -214,10 +221,11 @@ Run: `cd tests/tMMFF && bash run.sh <script>`.
 
 ### 5.3 `tests/tXRD/` — powder diffraction
 
-Folder index: [`tests/tXRD/README.md`](../../tests/tXRD/README.md). Checklist: [`XRD.md`](XRD.md).
+Folder index: [`tests/tXRD/README.md`](../../tests/tXRD/README.md). Checklist: [`XRD.md`](XRD.md). Report: [`Atlas_Strain_PDF_XRD.md`](../Topics/FTIR_Nanocrystals/Atlas_Strain_PDF_XRD.md).
 
 | Script | Role |
 |--------|------|
+| `run_atlas_strain_xrd.py` | **Product** — L1 ±rings + L2 surface-NB → `OUT_XRD/atlas_strain/` |
 | `test_debye_histogram.py` | Static / constant-σ / Hessian-σ comparison (C R=6 sphere) |
 | `test_ensemble_exact.py` | Histogram accumulation over copies |
 | `test_large_crystal.py` | R=8, R=10 C diamond generate–relax–Hessian–XRD |
@@ -292,7 +300,7 @@ Folder index: [`tests/tXRD/README.md`](../../tests/tXRD/README.md). Checklist: [
 | Split SiH / SiH₂ / SiH₃ frequencies | Typing + FFfit **exists**; PySCF L1 PDOS **plotted** | **10/12 PBE L1 at min** (`pyscf_vib_results`). Still saddles: `cube_C`, `octahedron_7ring_Si`. Plots are DOS, not IR |
 | Facet-typed C–H (111/100/110) | Wulff tags + stacked PDOS on L1 PySCF (0-imag cases except `cube_C`) | One L1 particle, no ensemble \(w_c\), no IR intensity; `cube_C` has 1 imag |
 | Ensemble mixing \(I=\sum w_c I_c\) | `accumulate_spectra` sums histograms | No chemistry tags; no fit of \(w_c\) to experiment |
-| Powder XRD + thermal + distortion | Debye GPU + Hessian σ; L1 atlas Debye preview; L2/L3 xyz | L2/L3 **unrelaxed**; no \(a(r)\) maps; no Scherrer-vs-structure; no exp. \(2\theta\) file. [`XRD.md`](XRD.md) |
+| Powder XRD + thermal + distortion | Debye GPU + **L2 Si surface-NB strain/PDF/XRD** + L1 ±rings + **{111}/{100} silyl gallery** | L3; graded silyl density in atlas driver; no exp. \(2\theta\). Report: [`Atlas_Strain_PDF_XRD.md`](../Topics/FTIR_Nanocrystals/Atlas_Strain_PDF_XRD.md) · gallery [`OUT_passivation_strain`](../../tests/tSiNCs/OUT_passivation_strain/index.html) · [`XRD.md`](XRD.md) |
 | Surface H steric | Atlas `--nonbond surface`; fitter `enable_surface_nonbond` + optional Morse | Helps cubes, hurts octahedra; one \(k_{\mathrm{XH}}\) still fails ([`MMFF_C_CH_vs_CH2_kfit.md`](../Topics/FTIR_Nanocrystals/MMFF_C_CH_vs_CH2_kfit.md)) |
 | Backoxidation 2180–2280 cm⁻¹ | — | **Out of scope** until oxygen in gen+FF |
 | Raman | — | Not started |
@@ -307,7 +315,7 @@ Folder index: [`tests/tXRD/README.md`](../../tests/tXRD/README.md). Checklist: [
 1. **Finish PySCF mode-follow** for `cube_C` and `octahedron_7ring_Si`; re-plot `OUT_pyscf_jobs/stacked_*.png` from `pyscf_vib_results`. Five Si L1 are already 0-imag — overlay those on Kusová only as DOS, not IR.
 2. **Calibrate \(k\)** — `test_FFfit.py --si-subtypes` on SiH₄ + small NCs until SiH/SiH₂/SiH₃ stretch order matches ~2080 / 2120 / 2150 cm⁻¹. For C, next lever is **typed CH vs CH₂ \(k\)**, not more SA on five shared scalars ([`MMFF_C_CH_vs_CH2_kfit.md`](../Topics/FTIR_Nanocrystals/MMFF_C_CH_vs_CH2_kfit.md)).
 3. **Chemical atlas** — three Si crystals ({111}, {100}, sphere, 50–80 atoms): relax, Hessian, histogram **per hydride type** (reuse `assign_si_environment_types` on eigenvectors). Overlay on Kusová Si–H window **only** from stationary Hessians. Use the stacked PDOS template ([`PySCF_L1_neighborhood_PDOS.md`](../Topics/FTIR_Nanocrystals/PySCF_L1_neighborhood_PDOS.md)).
-4. **XRD strain-gradient product** — relax L2/L3 Si, map \(a(r)\), PDF, \(I(Q)\), Scherrer vs geometric size ([`XRD.md`](XRD.md) § Next compute). Do not use L1 for powder overlay.
+4. **XRD** — L2 maps + {111}/{100} silyl passivation done; next L3 + graded `silyl111Prob` density series ([`Atlas_Strain_PDF_XRD.md`](../Topics/FTIR_Nanocrystals/Atlas_Strain_PDF_XRD.md), [`XRD.md`](XRD.md)). Do not use L1 for powder overlay.
 5. **Mix weights \(w_c\)** to mimic Linde vs Messer vs T-series (intensity ratios, not new peaks).
 6. Repeat 2–5 for diamond C–H once CH typing exists.
 7. **Do not** start with N=100 random spheres until typed sub-peaks exist.
@@ -342,11 +350,15 @@ cd tests/tMMFF && bash run.sh test_vibration_spectra.py
 cd tests/tMMFF && bash run.sh test_diamond_phonon_bands.py --unit THz --super-n 3
 
 # Powder XRD
-python3 tests/tXRD/test_debye_histogram.py   # engine demo; science checklist: doc/topical_audit/XRD.md
+python3 tests/tXRD/run_atlas_strain_xrd.py --tier L1L2 --elem Si --skip-relax
+# → tests/tSiNCs/OUT_XRD/atlas_strain/index.html
+# passivation gallery: tests/tSiNCs/OUT_passivation_strain/index.html
+# report: doc/Topics/FTIR_Nanocrystals/Atlas_Strain_PDF_XRD.md
+python3 tests/tXRD/test_debye_histogram.py   # engine demo only
 ```
 
 ---
 
 ## 10. Open items
 
-Tracked in [`tests/tSiNCs/ToDo_Nanocrystal.md`](../../tests/tSiNCs/ToDo_Nanocrystal.md). Experiment-facing gaps: **PySCF remaining saddles**, hydride-tagged **IR**, Kusová FTIR overlay, **XRD strain-gradient maps on relaxed L2/L3** ([`XRD.md`](XRD.md)), oxygen, Raman, \(w_c\) fit.
+Tracked in [`tests/tSiNCs/ToDo_Nanocrystal.md`](../../tests/tSiNCs/ToDo_Nanocrystal.md). Experiment-facing gaps: **PySCF remaining saddles**, hydride-tagged **IR**, Kusová FTIR overlay, **XRD L3 + silyl density series** ([`XRD.md`](XRD.md)), oxygen, Raman, \(w_c\) fit.

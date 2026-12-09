@@ -22,6 +22,9 @@ Design notes, guides, and progress logs for Si / diamond nanocrystal generation,
 | [`NPZ_Crystal_Schema.md`](NPZ_Crystal_Schema.md) | **Schema contract** — per-key dtype/shape tables |
 | [`doc/topical_audit/SiNCs.md`](../../topical_audit/SiNCs.md) | **Project briefing** — FTIR + XRD + FFfit (ChatGPT-ready) |
 | [`doc/topical_audit/XRD.md`](../../topical_audit/XRD.md) | **Powder XRD / PDF** — Debye inventory, Kusová strain-gradient checklist |
+| [`Atlas_Strain_PDF_XRD.md`](Atlas_Strain_PDF_XRD.md) | **XRD product report** — surface-NB L2 strain/PDF/Debye (+H); {111} silyl results |
+| [`OUT_XRD/atlas_strain/index.html`](../../../tests/tSiNCs/OUT_XRD/atlas_strain/index.html) | Live overview HTML (L1 ±rings + L2 Wulff) |
+| [`OUT_passivation_strain/index.html`](../../../tests/tSiNCs/OUT_passivation_strain/index.html) | {100}+{111} silyl passivation strain/PDF/XRD |
 | [`doc/topical_audit/Nanocrystal_Vibrations.md`](../../topical_audit/Nanocrystal_Vibrations.md) | **Audit** — vibration API inventory, test matrix |
 | [`tests/tSiNCs/ToDo_Nanocrystal.md`](../../../tests/tSiNCs/ToDo_Nanocrystal.md) | Open items and open questions |
 
@@ -92,7 +95,7 @@ Viewer guides: [`CPP_MolecularBrowser_NPZ.md`](CPP_MolecularBrowser_NPZ.md) · [
 | [`gen_nanocrystals.chat.md`](gen_nanocrystals.chat.md) | Generation CLI, plane cuts, capping, bridges |
 | [`Hessian_Kspace.chat.md`](Hessian_Kspace.chat.md) | Bloch / k-space Hessian theory |
 | [`Hessian_fitting.chat.md`](Hessian_fitting.chat.md) | Bond/angle stiffness fitting; GPT 5.6 sol 2026-09-03 (restricted Wilson) — checklist in [`Hessian_fitting.md`](../../topical_audit/Hessian_fitting.md) |
-| [`XrayDiffraction.chat.md`](XrayDiffraction.chat.md) | Debye vs FFT vs 2D detector; Hessian σ in \(r\). Checklist: [`XRD.md`](../../topical_audit/XRD.md) |
+| [`XrayDiffraction.chat.md`](XrayDiffraction.chat.md) | Debye vs FFT vs 2D detector; Hessian σ in \(r\). Checklist: [`XRD.md`](../../topical_audit/XRD.md) · product: [`Atlas_Strain_PDF_XRD.md`](Atlas_Strain_PDF_XRD.md) |
 
 ---
 
@@ -105,7 +108,7 @@ Viewer guides: [`CPP_MolecularBrowser_NPZ.md`](CPP_MolecularBrowser_NPZ.md) · [
 | [`Linearized_topology.progress.md`](Linearized_topology.progress.md) | MMFFL K₁₂/K₁₃/K₁₄ |
 | [`Nanocrystal_vibration_sparse.progress.md`](Nanocrystal_vibration_sparse.progress.md) | Sparse vibration staging |
 | [`Sparse_vibration_solver.progress.md`](Sparse_vibration_solver.progress.md) | GPU/iterative solvers (de-prioritized) |
-| [`XRD_progress.md`](XRD_progress.md) | GPU Debye engine (2026-06). Science: [`XRD.md`](../../topical_audit/XRD.md) |
+| [`XRD_progress.md`](XRD_progress.md) | GPU Debye engine (2026-06). Science: [`XRD.md`](../../topical_audit/XRD.md) · product: [`Atlas_Strain_PDF_XRD.md`](Atlas_Strain_PDF_XRD.md) |
 | [`Debug_ASan_double_free_and_eval_atom.progress.md`](Debug_ASan_double_free_and_eval_atom.progress.md) | MMFF ASan debugging |
 
 ---

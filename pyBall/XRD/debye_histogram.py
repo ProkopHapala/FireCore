@@ -7,10 +7,13 @@ from .form_factors import get_form_factor_table
 
 
 def load_xyz_atoms(path: str):
-    """Load XYZ → (atoms_array, unique_Z) where atoms_array is (N,4) float32 [x,y,z,elem_idx]."""
+    """Load XYZ → (atoms_array, unique_Z) where atoms_array is (N,4) float32 [x,y,z,elem_idx].
+
+    Line 1 may be ``N`` or atlas-style ``N nbonds``.
+    """
     with open(path, 'r') as f:
         lines = f.readlines()
-    n = int(lines[0].strip())
+    n = int(lines[0].split()[0])
     elems = []
     pos = []
     for line in lines[2:2 + n]:

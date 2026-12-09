@@ -419,11 +419,34 @@ function heavyHeavyBonded(mol, ia, ib, heavyZ = 14) {
     return false;
 }
 
-/// Surface SiH2-like sites: heavy Z, exactly 2 H, not bulk-coordinated.
-export function isSiH2SurfaceSite(mol, ia, heavyZ = 14, surfaceFilter = null) {
+function shareHeavyNeighbor(mol, ia, ib, heavyZ = 14) {
+    const hz = heavyZ | 0;
+    const neighB = new Set();
+    for (const bid of mol.atoms[ib | 0].bonds || []) {
+        const b = mol.bonds[bid | 0];
+        if (!b) continue;
+        b.ensureIndices(mol);
+        const jb = b.other(ib) | 0;
+        if (jb < 0) continue;
+        if ((mol.atoms[jb].Z | 0) === hz) neighB.add(jb);
+    }
+    for (const bid of mol.atoms[ia | 0].bonds || []) {
+        const b = mol.bonds[bid | 0];
+        if (!b) continue;
+        b.ensureIndices(mol);
+        const ja = b.other(ia) | 0;
+        if (neighB.has(ja)) return true;
+    }
+    return false;
+}
+
+/// Surface hydride clash sites: heavy Z, ≥ nHMin hydrogens, not bulk-coordinated. nHMin=2 matches SiH₂ and SiH₃.
+export function isHydrideClashSite(mol, ia, heavyZ = 14, opts = {}) {
     const a = mol.atoms[ia | 0];
     if (!a || (a.Z | 0) !== (heavyZ | 0)) return false;
+    const surfaceFilter = opts.surfaceFilter ?? null;
     if (surfaceFilter && !surfaceFilter(mol, ia, a)) return false;
+    const nHMin = (opts.nHMin !== undefined) ? (opts.nHMin | 0) : 2;
     let nH = 0, nHeavySame = 0;
     const hz = heavyZ | 0;
     for (const ib of a.bonds) {
@@ -437,21 +460,29 @@ export function isSiH2SurfaceSite(mol, ia, heavyZ = 14, surfaceFilter = null) {
         if (z === 1) nH++;
         else if (z === hz) nHeavySame++;
     }
-    return nH === 2 && nHeavySame < 4;
+    return nH >= nHMin && nHeavySame < 4;
 }
 
-/// Pairs of separate surface SiH2 groups with a close inter-group H–H contact (not yet Si–Si bonded).
+/// Surface SiH2-like sites: heavy Z, exactly 2 H, not bulk-coordinated.
+export function isSiH2SurfaceSite(mol, ia, heavyZ = 14, surfaceFilter = null) {
+    if (!isHydrideClashSite(mol, ia, heavyZ, { surfaceFilter, nHMin: 2 })) return false;
+    return hydrogenNeighborIds(mol, ia).length === 2;
+}
+
+/// Pairs of separate surface SiH₂/SiH₃ groups with a close inter-group H–H contact (not yet Si–Si bonded).
+/// Skips geminal pairs (two -SiH₃ on the same parent) — those would close a 3-ring.
 export function enumerateSiH2ClashPairs(mol, opts = {}) {
     if (!mol || !mol.atoms) throw new Error('enumerateSiH2ClashPairs: molecule missing');
     const heavyZ = (opts.heavyZ !== undefined) ? (opts.heavyZ | 0) : 14;
     const hClashMax = (opts.hClashMax !== undefined) ? +opts.hClashMax : 2.0;
     const siMax = (opts.siMax !== undefined) ? +opts.siMax : 4.5;
+    const nHMin = (opts.nHMin !== undefined) ? (opts.nHMin | 0) : 2;
     if (!(hClashMax > 0)) throw new Error(`enumerateSiH2ClashPairs: hClashMax must be >0, got ${hClashMax}`);
     if (!(siMax > 0)) throw new Error(`enumerateSiH2ClashPairs: siMax must be >0, got ${siMax}`);
     const surfaceFilter = (typeof opts.surfaceFilter === 'function') ? opts.surfaceFilter : null;
     const sites = [];
     for (let ia = 0; ia < mol.atoms.length; ia++) {
-        if (!isSiH2SurfaceSite(mol, ia, heavyZ, surfaceFilter)) continue;
+        if (!isHydrideClashSite(mol, ia, heavyZ, { surfaceFilter, nHMin })) continue;
         sites.push({ ia, id: mol.atoms[ia].id });
     }
     const pairs = [];
@@ -459,11 +490,12 @@ export function enumerateSiH2ClashPairs(mol, opts = {}) {
         for (let v = u + 1; v < sites.length; v++) {
             const ia = sites[u].ia | 0, ib = sites[v].ia | 0;
             if (heavyHeavyBonded(mol, ia, ib, heavyZ)) continue;
+            if (shareHeavyNeighbor(mol, ia, ib, heavyZ)) continue; // geminal SiH3+SiH3 on one parent → 3-ring
             const dSi = atomDist(mol.atoms[ia], mol.atoms[ib]);
             if (!(dSi < siMax)) continue;
             const hA = hydrogenNeighborIds(mol, ia);
             const hB = hydrogenNeighborIds(mol, ib);
-            if (hA.length !== 2 || hB.length !== 2) continue;
+            if (hA.length < nHMin || hB.length < nHMin) continue;
             let best = null;
             for (const idA of hA) {
                 const iA = mol.getAtomIndex(idA);
@@ -480,6 +512,112 @@ export function enumerateSiH2ClashPairs(mol, opts = {}) {
     }
     pairs.sort((a, b) => a.dHH - b.dHH);
     return pairs;
+}
+
+/// Surface SiH-like sites: heavy Z, exactly 1 H, not bulk-coordinated ({111} monohydride).
+export function isSiHSurfaceSite(mol, ia, heavyZ = 14, surfaceFilter = null) {
+    if (!isHydrideClashSite(mol, ia, heavyZ, { surfaceFilter, nHMin: 1 })) return false;
+    return hydrogenNeighborIds(mol, ia).length === 1;
+}
+
+/// Replace the single H on surface XH ({111} monohydride) with -XH₃ → X–XH₃.
+export function attachSilylOnSiH(mol, mm, opts = {}) {
+    if (!mol || !mol.atoms) throw new Error('attachSilylOnSiH: molecule missing');
+    if (!mm) throw new Error('attachSilylOnSiH: mmParams required');
+    const heavyZ = (opts.heavyZ !== undefined) ? (opts.heavyZ | 0) : 14;
+    const prob = (opts.prob !== undefined) ? +opts.prob : 1;
+    if (!(prob >= 0 && prob <= 1)) throw new Error(`attachSilylOnSiH: prob must be in [0,1], got ${prob}`);
+    const typeName = heavyZ === 14 ? 'Si' : (heavyZ === 6 ? 'C' : null);
+    if (!typeName) throw new Error(`attachSilylOnSiH: unsupported heavyZ=${heavyZ}`);
+    const bt = mm.getBondL0(heavyZ, heavyZ);
+    const rBond = (bt && bt.l0 > 0) ? bt.l0 : (heavyZ === 14 ? 2.35 : 1.54);
+    const surfaceFilter = (typeof opts.surfaceFilter === 'function') ? opts.surfaceFilter : null;
+    const sites = [];
+    for (let ia = 0; ia < mol.atoms.length; ia++) {
+        if (!isSiHSurfaceSite(mol, ia, heavyZ, surfaceFilter)) continue;
+        sites.push({ id: mol.atoms[ia].id });
+    }
+    let nSites = 0, nSilyl = 0;
+    for (const s of sites) {
+        if (Math.random() >= prob) continue;
+        const ia0 = mol.getAtomIndex(s.id);
+        if (ia0 < 0) continue;
+        const hIds = hydrogenNeighborIds(mol, ia0);
+        if (hIds.length !== 1) throw new Error(`attachSilylOnSiH: site ${s.id} has ${hIds.length} H, need 1`);
+        nSites++;
+        const hid = hIds[0];
+        const iP = mol.getAtomIndex(s.id);
+        const iH = mol.getAtomIndex(hid);
+        if (iP < 0 || iH < 0) throw new Error(`attachSilylOnSiH: parent or H missing (parent=${s.id} H=${hid})`);
+        const parent = mol.atoms[iP];
+        const dir = new Vec3().setSub(mol.atoms[iH].pos, parent.pos);
+        if (!(dir.normalize() > 0)) throw new Error('attachSilylOnSiH: zero X–H direction');
+        mol.removeAtomById(hid);
+        const p = parent.pos;
+        const sid = mol.addAtom(p.x + dir.x * rBond, p.y + dir.y * rBond, p.z + dir.z * rBond, heavyZ);
+        mol.setAtomTypeByName(sid, typeName, mm);
+        mol.addBond(s.id, sid);
+        mol.selection.clear();
+        mol.selection.add(sid);
+        const cap = mol.addCappingAtoms(mm, 'H', { onlySelection: true, bBond: true, resolveClashes: false, outwardBias: 0 });
+        if ((cap.nAdded | 0) !== 3) throw new Error(`attachSilylOnSiH: expected 3 H on new XH₃, got ${cap.nAdded}`);
+        nSilyl++;
+    }
+    mol.packHeaviesThenH();
+    mol.assertBondTopology('attachSilylOnSiH');
+    return { nSites, nSilyl };
+}
+
+/// Replace H on surface XH₂ (exactly 2 H) with -XH₃. {100} dihydride → silyl. nHReplace=1 leaves XH(XH₃); =2 gives X(XH₃)₂.
+export function attachSilylOnSiH2(mol, mm, opts = {}) {
+    if (!mol || !mol.atoms) throw new Error('attachSilylOnSiH2: molecule missing');
+    if (!mm) throw new Error('attachSilylOnSiH2: mmParams required');
+    const heavyZ = (opts.heavyZ !== undefined) ? (opts.heavyZ | 0) : 14;
+    const prob = (opts.prob !== undefined) ? +opts.prob : 1;
+    if (!(prob >= 0 && prob <= 1)) throw new Error(`attachSilylOnSiH2: prob must be in [0,1], got ${prob}`);
+    const nHReplace = (opts.nHReplace !== undefined) ? (opts.nHReplace | 0) : 2;
+    if (nHReplace !== 1 && nHReplace !== 2) throw new Error(`attachSilylOnSiH2: nHReplace must be 1 or 2, got ${nHReplace}`);
+    const typeName = heavyZ === 14 ? 'Si' : (heavyZ === 6 ? 'C' : null);
+    if (!typeName) throw new Error(`attachSilylOnSiH2: unsupported heavyZ=${heavyZ}`);
+    const bt = mm.getBondL0(heavyZ, heavyZ);
+    const rBond = (bt && bt.l0 > 0) ? bt.l0 : (heavyZ === 14 ? 2.35 : 1.54);
+    const surfaceFilter = (typeof opts.surfaceFilter === 'function') ? opts.surfaceFilter : null;
+    const sites = [];
+    for (let ia = 0; ia < mol.atoms.length; ia++) {
+        if (!isSiH2SurfaceSite(mol, ia, heavyZ, surfaceFilter)) continue;
+        sites.push({ id: mol.atoms[ia].id });
+    }
+    let nSites = 0, nSilyl = 0;
+    for (const s of sites) {
+        if (Math.random() >= prob) continue;
+        const ia0 = mol.getAtomIndex(s.id);
+        if (ia0 < 0) continue;
+        const hIds = hydrogenNeighborIds(mol, ia0);
+        if (hIds.length < nHReplace) throw new Error(`attachSilylOnSiH2: site ${s.id} has ${hIds.length} H, need ${nHReplace}`);
+        nSites++;
+        for (let k = 0; k < nHReplace; k++) {
+            const hid = hIds[k];
+            const iP = mol.getAtomIndex(s.id);
+            const iH = mol.getAtomIndex(hid);
+            if (iP < 0 || iH < 0) throw new Error(`attachSilylOnSiH2: parent or H missing (parent=${s.id} H=${hid})`);
+            const parent = mol.atoms[iP];
+            const dir = new Vec3().setSub(mol.atoms[iH].pos, parent.pos);
+            if (!(dir.normalize() > 0)) throw new Error('attachSilylOnSiH2: zero X–H direction');
+            mol.removeAtomById(hid);
+            const p = parent.pos;
+            const sid = mol.addAtom(p.x + dir.x * rBond, p.y + dir.y * rBond, p.z + dir.z * rBond, heavyZ);
+            mol.setAtomTypeByName(sid, typeName, mm);
+            mol.addBond(s.id, sid);
+            mol.selection.clear();
+            mol.selection.add(sid);
+            const cap = mol.addCappingAtoms(mm, 'H', { onlySelection: true, bBond: true, resolveClashes: false, outwardBias: 0 });
+            if ((cap.nAdded | 0) !== 3) throw new Error(`attachSilylOnSiH2: expected 3 H on new XH₃, got ${cap.nAdded}`);
+            nSilyl++;
+        }
+    }
+    mol.packHeaviesThenH();
+    mol.assertBondTopology('attachSilylOnSiH2');
+    return { nSites, nSilyl };
 }
 
 /// Remove clashing H pair and bond the two Si (dehydrogenative SiH2+SiH2 → Si–Si).

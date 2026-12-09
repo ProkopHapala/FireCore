@@ -1,8 +1,9 @@
 # XRD Simulation on GPU — Progress Report
 
-**Science / inventory SSOT (Kusová strain gradient, checkboxes, all files):** [`../../topical_audit/XRD.md`](../../topical_audit/XRD.md).
+**Science / inventory SSOT:** [`../../topical_audit/XRD.md`](../../topical_audit/XRD.md).  
+**2026-09 product report (strain/PDF/Debye on atlas):** [`Atlas_Strain_PDF_XRD.md`](Atlas_Strain_PDF_XRD.md) · [`OUT_XRD/atlas_strain/index.html`](../../../tests/tSiNCs/OUT_XRD/atlas_strain/index.html) · passivation [`OUT_passivation_strain/index.html`](../../../tests/tSiNCs/OUT_passivation_strain/index.html).
 
-This note is the 2026-06 **engine** writeup (Debye histogram, Hessian \(\sigma\), WebGL 2D viewer). It does **not** cover the 2026-09-03 product: radial \(a(\mathbf{r})\) maps on relaxed L2/L3 crystals vs experimental effective size.
+This note is the 2026-06 **engine** writeup (Debye histogram, Hessian \(\sigma\), WebGL 2D viewer). Strain maps on surface-NB relaxed L2 (+ L1 ±rings + silyl passivation) live in the product report above — not here.
 
 ## 1. What was built
 

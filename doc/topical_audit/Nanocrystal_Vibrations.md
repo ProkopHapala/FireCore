@@ -45,15 +45,17 @@ Pipeline for generating silicon / diamond nanocrystal structures and computing v
 
 | File | Status | Description |
 |------|--------|-------------|
-| `web/molgui_webgpu/Nanocrystals.js` | **Active** | Core library: CIF → supercell → Miller/sphere cuts → prune → H-cap → bridges |
+| `web/molgui_webgpu/Nanocrystals.js` | **Active** | Core library: CIF → cuts → H-cap → bridges / `silyl100Prob` / `silyl111Prob` / fuse |
+| `web/molgui_webgpu/MoleculeUtils.js` | **Active** | `attachSilylOnSiH`, `attachSilylOnSiH2`, `fuseSiH2ClashPairs` |
 | `tests/tSiNCs/nanocrystals.mjs` | **Active** | Unified CLI: `generate`, `ensemble`, `topology`, `audit`, `nonbond`, `rings` |
+| `tests/tSiNCs/generate_passivation_strain_111.mjs` | **Active** | {111} Si–SiH₃ (+ SiH₂–SiH₂ join) gallery |
 | `tests/tSiNCs/gen_nanocrystals.mjs` | **Deprecated** | Thin wrapper; use `nanocrystals.mjs generate` |
 | `tests/tSiNCs/gen_afm_tip.mjs` | **Active** | AFM-tip nanocrystal generator: truncated tetrahedron with [111] apex, Si + diamond |
 | `tests/tSiNCs/gen_nanocrystals.py` | **Active** | Python CLI: spherical cuts native; Miller planes via Node |
 | `pyBall/nanocrystal_gen.py` | **Active** | Python sphere-cut builder; parity target for JS |
 | `doc/Topics/FTIR_Nanocrystals/gen_nanocrystals.chat.md` | **Active** | Generation CLI and `Nanocrystals.js` reference |
 
-JS is feature-complete (plane cuts, defects, bridges). Python covers spherical cuts; Miller planes delegate to Node.
+JS is feature-complete (plane cuts, defects, bridges, silyl on {100}/{111}). Python covers spherical cuts; Miller planes delegate to Node.
 
 **Parity:** `tests/tSiNCs/crosscheck_nanocrystal_generators.py` — see [`tests/tSiNCs/README.md`](../../tests/tSiNCs/README.md).
 
@@ -185,18 +187,21 @@ Guides: [`CPP_MolecularBrowser_NPZ.md`](../Topics/FTIR_Nanocrystals/CPP_Molecula
 
 #### 3h. XRD (`pyBall/XRD/`, `tests/tXRD/`)
 
-Powder Debye = sinc transform of the pair-distance histogram (experimental powder / PDF). **Checklist + Kusová strain-gradient science:** [`XRD.md`](XRD.md). Engine writeup: [`XRD_progress.md`](../Topics/FTIR_Nanocrystals/XRD_progress.md). FTIR+XRD briefing: [`SiNCs.md`](SiNCs.md).
+Powder Debye = sinc transform of the pair-distance histogram. **Checklist:** [`XRD.md`](XRD.md). **Product report:** [`Atlas_Strain_PDF_XRD.md`](../Topics/FTIR_Nanocrystals/Atlas_Strain_PDF_XRD.md). Overview: [`OUT_XRD/atlas_strain/index.html`](../../tests/tSiNCs/OUT_XRD/atlas_strain/index.html). Engine writeup: [`XRD_progress.md`](../Topics/FTIR_Nanocrystals/XRD_progress.md).
 
 | File | Status | Description |
 |------|--------|-------------|
+| `pyBall/XRD/strain_pdf.py` | **Active** | Bond δ, Si–Si PDF, Debye wrapper, 2×2 plots (+H), silyl111 overlays |
 | `pyBall/XRD/debye_histogram.py` | **Active** | `XRDDebye` OpenCL; ensemble histogram accumulate; Hessian \(\sigma\) |
 | `pyBall/XRD/form_factors.py` | **Active** | Cromer–Mann H, C, Si |
 | `cpp/common_resources/cl/XRDDebye.cl` | **Active** | Histogram + Gaussian smear + Debye transform |
+| `tests/tXRD/run_atlas_strain_xrd.py` | **Active** | L1 ±rings + L2 surface-NB → `OUT_XRD/atlas_strain/` |
 | `scripts/generate_xrd_webgl.py` | **Active** | Single-crystal 2D diffraction HTML (GLSL embedded; not powder) |
 | `tests/tXRD/test_debye_histogram.py` | **Active** | Static / constant-σ / Hessian-σ (C R=6 sphere) |
 | `tests/tXRD/test_ensemble_exact.py` | **Active** | Multi-crystal histogram sum |
 | `tests/tXRD/test_large_crystal.py` | **Active** | Larger C diamond NCs |
 | `tests/tXRD/README.md` | **Active** | Folder index |
+| `OUT_passivation_strain/` | **Active** | {100}+{111} silyl surface-NB + PDF/XRD; see `index.html` |
 
 ---
 

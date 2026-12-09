@@ -60,18 +60,21 @@ Tracked follow-ups for `tests/tSiNCs/` and the Si/diamond vibration workflow.
 
 ## Powder XRD / PDF (Kusová)
 
-Checklist SSOT: [`doc/topical_audit/XRD.md`](../../doc/topical_audit/XRD.md). Engine demos are in `tests/tXRD/`. The experimental picture is a **strain gradient** (not crystal/amorphous core–shell). Apparent Scherrer size must be correlated with \(a(\mathbf{r})\) on **relaxed L2/L3**.
+Checklist SSOT: [`doc/topical_audit/XRD.md`](../../doc/topical_audit/XRD.md).  
+**Report:** [`Atlas_Strain_PDF_XRD.md`](../../doc/Topics/FTIR_Nanocrystals/Atlas_Strain_PDF_XRD.md).  
+**HTML:** [`OUT_XRD/atlas_strain/index.html`](OUT_XRD/atlas_strain/index.html).
 
 | Item | Priority | Notes |
 |------|----------|-------|
-| Relax L2/L3 Si then Debye | **Now** | Atlas xyz exist unrelaxed; static strain only appears after FIRE |
-| Radial / slice \(a(r)\) maps + PDF + \(I(Q)\) | **Now** | Product for Katerina; reuse Vispy bond-length colors, do not new Debye engine |
-| Scherrer \(D\) vs geometric \(D\) vs coherent-core radius | **Now** | This is what their XRD size fit actually means |
-| Committed atlas-XRD script | High | 2026-09 preview lived in `/tmp`; `load_xyz_atoms` breaks on `N nbonds` XYZ |
-| Defect-density series on L2 | Medium | One L1 5-ring is not a powder fingerprint |
-| Instrument Gaussian + LP + exp. \(2\theta\) overlay | Medium | No diffractogram file in repo yet |
-| Wire XRD into ensemble pipeline | Low | After maps exist |
-| Bulk vacancy / interstitial generator | Low | 5/7-ring ≠ lattice vacancy; only if experiment demands it |
+| ~~Relax L2 Si + strain/PDF/Debye~~ | **Done** | Surface-NB; 2×2 plots with H; cube ⟨δ⟩~0.7% vs octa ~0 |
+| ~~Committed atlas-XRD script~~ | **Done** | `tests/tXRD/run_atlas_strain_xrd.py`; `load_xyz_atoms` accepts `N nbonds` |
+| ~~{100}+{111} silyl passivation~~ | **Done** | Surface-NB + PDF/XRD — [`OUT_passivation_strain/`](OUT_passivation_strain/index.html); octa silyl111 ⟨δ⟩~1.36% → fuse ~0.60% |
+| L3 Si surface-NB + maps | **Now** | Same driver `--tier L3` |
+| Graded silyl density + atlas driver | **Now** | Wire gallery into `run_atlas_strain_xrd.py`; sweep `silyl111Prob` |
+| Scherrer \(D\) vs coherent-core radius | High | Correlate fit size with \(|\delta|<\varepsilon\) shell |
+| Instrument Gaussian + LP + exp. \(2\theta\) | Medium | No diffractogram file in repo yet |
+| Wire XRD into ensemble pipeline | Low | After L3 + density series |
+| Bulk vacancy / interstitial generator | Low | 5/7-ring ≠ lattice vacancy |
 
 ---
 
