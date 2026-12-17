@@ -1258,10 +1258,17 @@ double evalSampleError( int isamp, double& E ){
         double iZ     = 1.0 / atoms->Z;
         double pref   = atoms->pop;
         //double p      = iZ * safe_exp( -beta * ( E - Emin ) );
-        double p      = iZ * safe_exp_pop( -beta * ( E - Emin ) );
+        //double p      = iZ * safe_exp_pop( -beta * ( E - Emin ) );
+        double x      = -beta * ( E - Emin );
+        double p      = iZ * safe_exp_pop( x );
         double dp     = p - pref;
         dEw           = -2.0 * beta * dp * p;
         Error         = dp * dp;
+        // extend the penalty linearlybeyond the clipping threshold
+        if(x > UPARGEXP_POP_LIMIT){ 
+            double Ecut = Emin - UPARGEXP_POP_LIMIT / beta;
+            Error += dEw * (E - Ecut);
+        }
 /*
 printf(
     "isamp=%d E=%g Eref=%g Emin=%g T=%g Z=%g pref=%g exponent=%g p=%g dp=%g dEw=%g Error=%g\n",
@@ -1346,13 +1353,19 @@ void fillTempArrays( const Atoms* atoms, Vec3d* apos, double* Qs  )const{
             
             int ityp = atoms->atypes[iE];
             Quat4i tt = typToREQ[ityp];
-            double Qep = DOFs[tt.z];
+            //double Qep = DOFs[tt.z]; // this was accessing memory outside the DOFs array
+            double Qep = (tt.z >= 0) ? DOFs[tt.z] : 0.0;
             //printf( "FillTempArrays()[iap=%3i] iE=%3i iX=%3i  t %3i %-8s iDOF=%3i Qep=%12.3e \n", j, iE, iX, ityp, params->atypes[ityp].name,  tt.z, Qep );
-
+            //printf("DEBUG Epair: host=%i (%s) epair=%i (%s) "
+            //       "tt.z=%i Qep=%+.16e Qhost=%+.16e bUpdateHostCharge=%i\n",
+            //       iX, params->atypes[atoms->atypes[iX]].name,
+            //       iE, params->atypes[atoms->atypes[iE]].name,
+            //       tt.z, Qep, Qs[iX], bUpdateHostCharge);
             Qs[iE]     = Qep;
             if(bUpdateHostCharge){
                 Qs[iX]    -= Qep;
             }
+            //printf("DEBUG Qhost after update: %+.16e\n", Qs[iX]);
             // #if IF_DEBUG
             //     if(  (fabs(Qs[iX])>1e+10) || (fabs(Qs[iE])>1e+10) ){ printf( "fillTempArrays() j=%i Qs[iX]=%12.3e Qs[iE]=%12.3e Qep=%12.3e \n", j, Qs[iX], Qs[iE], Qep ); exit(0); }
             // #endif
