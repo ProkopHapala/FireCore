@@ -115,12 +115,13 @@ Topics are ranked by **consolidation priority** — how much duplicate/scattered
 - **Key integrator:** `MolWorld_sp3.h` — orchestrates all FF components
 
 ### 2b. Non-Bonding Force Fields
-- NBFF (LJ/Morse/Coulomb), FMM, PME, exclusion schemes; FitREQ_PN hydrogen-bond epair corrections (SR3 + H2, validated production 2026-12-02; scale/PBC 2026-12-04; **GPU FIRE e2e 2026-12-09**; **GPU exclusion/padded-lane correctness checkpoint 2026-02-21**)
+- NBFF (LJ/Morse/Coulomb), FMM, PME, exclusion schemes; FitREQ_PN hydrogen-bond epair corrections (SR3 + H2, validated production 2026-12-02; scale/PBC 2026-12-04; **GPU FIRE e2e 2026-12-09**; **GPU exclusion/padded-lane correctness checkpoint 2026-02-21**; **infrastructure correctness campaign 2026-06-24/25, commit `79f10be0`** — six defects outside the pair kernels fixed: cleanForceMMFFf4 OOB, MDpars force-cap/damping collision, CPU periodic PN dispatch bypass, UFF run_omp reduction, NaN-as-convergence now fail-loud, force-only state-neutrality; 13/13 regressions pass)
 - **Audit Documents:** [nonbonding_forcefields.md](nonbonding_forcefields.md) | [hbond_epair_correction.md](hbond_epair_correction.md) — the H-bond correction topic map (design axioms, implementations, parity, open issues)
 - **User guide:** [../Topics/HbondEpair/UserGuide_PN_MMFF_UFF.md](../Topics/HbondEpair/UserGuide_PN_MMFF_UFF.md) — run MMFFsp3/UFF ± PN on CPU & GPU ± PBC; topic index [../Topics/HbondEpair/README.md](../Topics/HbondEpair/README.md)
 - **Scale campaign:** [../Tasks/HbondEpair/done/scale_campaign_2026-12-04.md](../Tasks/HbondEpair/done/scale_campaign_2026-12-04.md) — #48 systems, benches, movies, CG/AT break scan
 - **FIRE / e2e campaign:** [../Tasks/HbondEpair/done/gpu_relax_fire_campaign_2026-12-09.md](../Tasks/HbondEpair/done/gpu_relax_fire_campaign_2026-12-09.md) — UFF FIRE, Flim vs FmaxNB, xylitol/AT/CG movies, test validity map
 - **Validation report:** [../DevNotes/Hbond_epair_validation_report.md](../DevNotes/Hbond_epair_validation_report.md) — scan acceptance, angular restraints, postmortem, open issues; harness `tests/tMMFF/epair/`
+- **Independent review:** [../Topics/HbondEpair/HBond_Correction.check.md](../Topics/HbondEpair/HBond_Correction.check.md) — SWE-agent scientific/numerical/performance review of the full PN stack (GPU+CPU, UFF+MMFFsp3): reproduced OOB force-clear write and MDpars ABI collision on RTX 3090, fused-vs-split kernel timings, ranked GPU optimization opportunities (cvf GPU reduction, redundant clears, exclusion cursors, class-specialized traversal)
 
 ### 2c. Web Force Fields
 - XPBD/MMFFL in WebGPU compute shaders, WebGL legacy
