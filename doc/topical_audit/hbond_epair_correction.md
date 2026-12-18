@@ -149,9 +149,13 @@ now fixed and regression-tested; the PN pair kernels were NOT modified.
 `test_mmff_cleanforce_padding`, `test_uff_pn_gpu_torsion`, `test_uff_bond_orders`, `test_topology_typed`,
 `test_uff_pn_build`, `test_uff_gpu_nan_failoud`, `test_uff_cpu_pbc_oracle`, `test_mmff_eval_force_parity`.
 
-**Still open from that review:** MMFF `evalVFs()` maximum-reduction should get the same nonfinite detection
-as UFF; fused-vs-split kernel selection, exclusion-cursor caching, and GPU-side `cvf` reduction are
-performance opportunities, intentionally NOT in this correctness campaign.
+**Follow-up (2026-06-25):** MMFF `evalVFs()` nonfinite detection turned out to be already covered by the
+active `evalVF_new()` path (only dead legacy `evalVF` lacks it) — now regression-proven by
+`test_mmff_gpu_nan_failoud.py`. The CPU `exclimg[512]` clearing removal is also done: bitwise-exact but
+only 1.05× faster (bitmap was cache-hot; review arithmetic overestimated) — measured head-to-head, see
+`HBond_Correction.check.md` resolution section. Remaining performance opportunities: fused-vs-split kernel
+selection, GPU-side `cvf` reduction (P1, biggest expected win), redundant-clear elimination, exclusion-cursor
+caching in the *fused GPU kernel*, class-specialized traversal — intentionally NOT in the correctness campaign.
 
 ## Open issues (priority order — details in the design document)
 

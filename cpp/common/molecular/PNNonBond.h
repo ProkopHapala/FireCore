@@ -52,7 +52,11 @@ inline double evalPNNonBond_ex2_atom_shared(
     for(int ja=0; ja<natoms; ja++){
         const bool jdum=(ja>=idum0);
         if(idum && jdum) continue;
-        bool exclimg[512]; for(int q=0;q<512;q++) exclimg[q]=false;
+        // Collect image exclusions for this (ia,ja) pair into a small list (typically 0-2 entries) instead of
+        // clearing a 512-entry bitmap per pair — for a 1000-atom system the bitmap version did ~512 MB of useless
+        // clearing per evaluation. Row scan order gives increasing image index for a fixed atom (keys are packed
+        // atom-major/image-minor), and ipbc increases monotonically through the ix/iy/iz nest, so a merge cursor suffices.
+        int eximgs[EXCL_MAX]; int nex=0;
         bool bPlainSelf = false;
         for(int k=0; k<EXCL_MAX; k++){
             const int jx=exclRow[k];
@@ -61,14 +65,16 @@ inline double evalPNNonBond_ex2_atom_shared(
             if(jax!=ja) continue;
             const int imgbits = (int)(((unsigned int)jx)>>24);
             if(imgbits==0){ bPlainSelf=true; }
-            else{ const int idx=imgbits-1; if(idx<512) exclimg[idx]=true; }
+            else{ eximgs[nex++]=imgbits-1; }
         }
+        int iex=0;
         for(int iz=-nPBC.z; iz<=nPBC.z; iz++){
             for(int iy=-nPBC.y; iy<=nPBC.y; iy++){
                 for(int ix=-nPBC.x; ix<=nPBC.x; ix++){
                     const int ipbc = (ix+nPBC.x) + nxim*( (iy+nPBC.y) + nyim*(iz+nPBC.z) );
                     if( (ja==ia) && (ipbc==ipbc0) ) continue;
-                    const bool bexcl = exclimg[ipbc<512?ipbc:0] || ( bPlainSelf && (ipbc==ipbc0) );
+                    while( iex<nex && eximgs[iex]<ipbc ) iex++;
+                    const bool bexcl = ( iex<nex && eximgs[iex]==ipbc ) || ( bPlainSelf && (ipbc==ipbc0) );
                     if( bexcl ) continue;
                     Vec3d fij=Vec3dZero;
                     const Vec3d dp = apos[ja] + lvec.a*ix + lvec.b*iy + lvec.c*iz - pi;

@@ -1066,7 +1066,7 @@ My recommendation is to address Phase A first, then optimize the surrounding GPU
 ## Open issues — still to do
 
 ### Implementation (small, localized)
-- [ ] **MMFF `evalVFs()` nonfinite detection** — same fail-loud treatment as UFF got.
+- [x] **MMFF `evalVFs()` nonfinite detection — DONE (was already fixed in `79f10be0`, now regression-proven).** The active reduction path `evalVF_new()` checks every GPU `cvf` entry and exits loudly; only the dead/commented legacy `evalVF` lacks it. Regression `test_mmff_gpu_nan_failoud.py` PASS: child rc=1 with `ERROR evalVF_new(): nonfinite GPU reduction input in replica fire[0] ...` on injected NaN positions.
 - [ ] **End-to-end periodic PN relaxation through C++** — coverage gap even though periodic kernels pass oracle tests.
 - [ ] **PN + surface/GridFF** — still unsupported on the production relaxation path.
 
@@ -1084,7 +1084,7 @@ My recommendation is to address Phase A first, then optimize the surrounding GPU
 - [ ] **P5: non-PBC specialized kernel compilation** (`PN_NO_PBC`), measuring registers/occupancy — hypothesis only, not measured.
 - [ ] **P6: SR3 arithmetic precomputation** (`1/R0`, `1/SRcut`, reuse `1/(1+v^2)` for sech+tanh, squared-distance early-out in split kernel). Do NOT jump to `native_exp`/relaxed math without numerical justification.
 - [ ] **P7: tile-based neighbor lists** for large systems (SR3 channel only — exact, since SR3 is strictly zero beyond 4 Å; real-real Coulomb stays dense).
-- [ ] **CPU: remove `exclimg[512]` per-pair clearing** in `PNNonBond.h` (~512 MB of logical clearing per evaluation for a 1000-atom system) — replace with sorted-cursor merge traversal like the GPU. Highest-priority CPU performance item.
+- [x] **CPU `exclimg[512]` removal — DONE (2026-06-25), with measured reality check.** Replaced with cursor-merged small list (exclusion rows are sorted atom-major/image-minor by `pn_excl_less`, `ipbc` increases monotonically through the image nest). Head-to-head benchmark (200 atoms, nPBC=(1,1,1), 27 images, same binary both versions): **bitwise-identical output (dE=0, max|dF|=0)** but speedup only **1.05×** (11.99 → 11.47 ms/eval) — the review's "~512 MB clearing" arithmetic overestimated the win because the 512-byte bitmap stays cache-hot when reused every pair; runtime is dominated by exp/sqrt pair evaluation. Still worthwhile: exact results, less memory traffic, removes the silent `ipbc>=512` → index-0 fallback. Lesson: validate performance arithmetic with measurement before prioritizing.
 
 ### Benchmarking debt
 - [ ] The `fa71f043` kernel edits (padded lanes, barriers, image-aware exclusions) are **correctness-verified but never performance-benchmarked** — no zero-cost claim.
