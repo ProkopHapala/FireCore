@@ -714,6 +714,7 @@ class UFF : public NBFF { public:
             const int   ib  = inbs[in];
             const Vec2d par = bonParams[ib];
             const double dl = l-par.y;
+            if(!bDoBond) continue; // hneigh unit vectors above must still be computed for angles; bond energy/force respect the switch
             E += 0.5*par.x*dl*dl; // half-share: per-atom loop counts each bond twice (same convention as evalLJQs_atom_omp)
             const double fr = 2.0*par.x*dl; // force magnitude along unit h
             Vec3d f; f.set_mul( dp, fr*hneigh[inn].e );
@@ -1542,18 +1543,24 @@ class UFF : public NBFF { public:
                 // // else    { E+=evalLJQs_ng4_atom_omp    ( ia ); }
             }
             #pragma omp barrier   // all hneigh[] must be computed before computing other interactions
+            if(bDoAngle){
             #pragma omp for reduction(+:Ea) nowait  // angles and dihedrals can be computed in parallel (are independent)
             for(int i=0; i<nangles; i++){
                 Ea+=evalAngle_Prokop(i, R2damp, Fmax2 );
                 //Ea+=evalAngle_Paolo(i, R2damp, Fmax2 );
             }
+            }
+            if(bDoDihedral){
             #pragma omp for reduction(+:Ed) nowait  // dihedrals and inversions can be computed in parallel (are independent)
             for(int i=0; i<ndihedrals; i++){
                 Ed+=evalDihedral_Prokop(i, bSubNonBond, R2damp, Fmax2 );
             }
+            }
+            if(bDoInversion){
             #pragma omp for reduction(+:Ei)
             for(int i=0; i<ninversions; i++){
                 Ei+=evalInversion_Prokop(i);
+            }
             }
             #pragma omp barrier  // all force pieves in fint must be computed before assembling
             #pragma omp for
@@ -1635,10 +1642,11 @@ class UFF : public NBFF { public:
                 //printf( "UFF::run() fapos[%i] (%g,%g,%g)\n", ia, fapos[ia].x, fapos[ia].y, fapos[ia].z );
                 if(bNonBonded){
                     if(bNonBondNeighs){
-                        if(bPBC){ Eb+=evalLJQs_ng4_PBC_atom_omp( ia ); }
+                        if(bExclusion2 && sr_model!=0){ Eb += evalPNNonBond_ex2_atom(ia); } // PN loops PBC images internally — must precede the bPBC legacy branch
+                        else if(bPBC){ Eb+=evalLJQs_ng4_PBC_atom_omp( ia ); }
                         else    {
                             // #55: PN when sr_model!=0 (legacy LJ otherwise) — same gate as MolWorld_sp3::eval
-                            if(bExclusion2){ Eb += (sr_model!=0) ? evalPNNonBond_ex2_atom(ia) : evalLJQs_ex2_atom(ia); }
+                            if(bExclusion2){ Eb += evalLJQs_ex2_atom(ia); }
                             else           { Eb+=evalLJQs_ng4_atom_omp( ia ); }
                         }
                     }else{
@@ -1788,53 +1796,67 @@ class UFF : public NBFF { public:
         ForceField::setNonBondStrategy( bNonBondNeighs*2-1, bExclusion2);
         int    itr=0;
         #pragma omp parallel shared( Enb, Eb, Ea, Ed, Ei, ff,vv,vf ) private(itr)
+        {
+        #pragma omp single
+        {   // disabled interactions never overwrite their fint slots — assembly would add stale/NaN pieces unless zeroed once here
+            if(!bDoAngle    ){ for(int i=0; i<nangles*3;     i++){ fang[i]=Vec3dZero; } }
+            if(!bDoDihedral ){ for(int i=0; i<ndihedrals*4;  i++){ fdih[i]=Vec3dZero; } }
+            if(!bDoInversion){ for(int i=0; i<ninversions*4; i++){ finv[i]=Vec3dZero; } }
+        }
         for(itr=0; itr<niter; itr++){
             // This {} should be done just by one of the processors
             #pragma omp single
             { Enb=0; Eb = 0; Ea = 0; Ed = 0; Ei = 0; ff=0;vv=0;vf=0; }
             // ------ eval MMFF
-            #pragma omp for reduction(+:Eb)
+            #pragma omp for reduction(+:Eb,Enb)
             for(int ia=0; ia<natoms; ia++){
                 fapos[ia]=Vec3dZero;
                 Eb           +=evalAtomBonds        ( ia, R2damp, Fmax2 );
-                if(bPBC){ Enb+=evalLJQs_PBC_atom_omp( ia, Fmax2 ); }
+                if(bExclusion2 && sr_model!=0){ Enb += evalPNNonBond_ex2_atom(ia); } // PN loops PBC images internally — must precede the bPBC legacy branch
+                else if(bPBC){ Enb+=evalLJQs_PBC_atom_omp( ia, Fmax2 ); }
                 else    {
                     // #55: PN when sr_model!=0 (legacy LJ otherwise)
-                    if(bExclusion2){ Enb += (sr_model!=0) ? evalPNNonBond_ex2_atom(ia) : evalLJQs_ex2_atom(ia); }
+                    if(bExclusion2){ Enb += evalLJQs_ex2_atom(ia); }
                     else           { Enb+=evalLJQs_atom_omp( ia, Fmax2 ); }
                 }
                 // // if(bPBC){ Enb+=ffl.evalLJQs_ng4_PBC_atom_omp( ia ); }
                 // // else    { Enb+=ffl.evalLJQs_ng4_atom_omp    ( ia ); }
             }
             #pragma omp barrier   // all hneigh[] must be computed before computing other interactions
+            if(bDoAngle){
             #pragma omp for reduction(+:Ea) nowait  // angles and dihedrals can be computed in parallel (are independent)
             for(int i=0; i<nangles; i++){
                 Ea+=evalAngle_Prokop(i, R2damp, Fmax2 );
                 //Ea+=evalAngle_Paolo(i, R2damp, Fmax2 );
             }
+            }
+            if(bDoDihedral){
             #pragma omp for reduction(+:Ed) nowait  // dihedrals and inversions can be computed in parallel (are independent)
             for(int i=0; i<ndihedrals; i++){
                 Ed+=evalDihedral_Prokop(i, bSubNonBond, R2damp, Fmax2 );
             }
+            }
+            if(bDoInversion){
             #pragma omp for reduction(+:Ei)
             for(int i=0; i<ninversions; i++){
                 Ei+=evalInversion_Prokop(i);
             }
+            }
             #pragma omp barrier  // all force pieves in fint must be computed before assembling
             // ---- assemble and move
-            #pragma omp for reduction(+:Enb,  ff,vv,vf )
+            #pragma omp for reduction(+:ff,vv,vf)
             for(int ia=0; ia<natoms; ia++){
-                assembleAtomForce( ia );
+                if(bDoAssemble)assembleAtomForce( ia );
                 //if(bPBC){ Enb+=evalLJQs_ng4_PBC_atom_omp( ia ); }
                 //else    { Enb+=evalLJQs_ng4_atom_omp    ( ia ); }
                 if( atomForceFunc ) atomForceFunc( ia, apos[ia], fapos[ia] );
-                const Vec3d cvf_ = move_atom_MD( ia, dt, Flim, cdamp );
-                ff += cvf_.x; vv += cvf_.y; vf += cvf_.z;
+                const Vec3d cvf_ = move_atom_MD( ia, dt, Flim, cdamp ); // returns x=<f|v>, y=|v|^2, z=|f|^2
+                vf += cvf_.x; vv += cvf_.y; ff += cvf_.z;
             }
             #pragma omp single
             {
                 Etot = Eb + Ea + Ed + Ei + Enb;
-                cvf.x=vf; cvf.y=vv; cvf.z=ff;  // move_atom_MD returns x=<f|v>, y=|v|^2, z=|f|^2
+                cvf.x=vf; cvf.y=vv; cvf.z=ff;  // serial-consistent ordering: x=<f|v>, y=|v|^2, z=|f|^2 (vf accumulates cvf_.x, ff accumulates cvf_.z)
                 if(cvf.x<0){ cleanVelocity(); };
                 {
                     double VF = cvf.x,V2 = cvf.y, F2 = cvf.z;
@@ -1849,6 +1871,7 @@ class UFF : public NBFF { public:
                 //if(verbosity>2){printf( "step[%i] E %g |F| %g ncpu[%i] \n", itr, Etot, sqrt(ff), omp_get_num_threads() );}
             }
         }
+        } // end parallel region
         return itr;
     }
 

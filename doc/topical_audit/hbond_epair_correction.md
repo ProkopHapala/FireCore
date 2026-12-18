@@ -92,14 +92,14 @@ of the bonded model** (UFF vs MMFFsp3) — see design axiom 1 in the design docu
 
 ## GPU correctness checkpoint (2026-02-21)
 
-Codex GPT 6.2 applied a follow-up correctness patch to the canonical GPU nonbonded kernels and host packing. The patch is **uncommitted** and should be treated as a correctness checkpoint, not as a performance-validated final kernel rewrite.
+Codex GPT 6.2 applied a follow-up correctness patch to the canonical GPU nonbonded kernels and host packing. The patch is **committed as `fa71f043`** and should be treated as a correctness checkpoint, not as a performance-validated final kernel rewrite.
 
 **What changed:**
 
 - `UFF.cl` and `relax_multi.cl` legacy nonbonded kernels now guard padded lanes before reading per-atom data, restore the second local-memory barrier needed before tile reuse, skip only the central self-image under PBC (nonzero self-images remain physical), use actual `nPBC` image extents instead of a fixed 3×3 loop, and use image-aware exclusion keys.
 - `MMFFBuilder.h`/`UFFbuilder.h` pack image-aware 1–2 and composed 1–3 exclusion keys in atom-major/image-minor order; composed out-of-range images fail loudly in the strict production path.
 - `OCL_UFF.h` now sizes `pbcshifts` from the actual image count (`npbc`) rather than deriving a stale/inconsistent count from `nPBC.x`.
-- `eval_force_MMFF(iParalel=2)` now enqueues the configured nonbonded/PN task, evaluates at the resident GPU pose, uses `dt=0` without changing positions/velocities, and preserves/restores `cvf` so force-only assembly does not contaminate chunked dynamics.
+- `eval_force_MMFF(iParalel=2)` now enqueues the configured nonbonded/PN task, evaluates at the resident GPU pose, uses `dt=0` without changing positions/velocities, and (after the 2026-06-24 campaign) no longer needs a `cvf` round-trip: the kernel's `dt=0` path skips dynamics accumulation entirely. The CPU branch (`iParalel=0`) now adds the same PN-gated nonbonded evaluation, so CPU/GPU force-only parity is testable (`test_mmff_eval_force_parity.py`).
 - Planar conjugated nitrogen (amide/peptide/pyrrole-like `nb_real=3`, `npi>0`) no longer receives a localized epair dummy; that lone pair is treated as delocalized in the pi system. Pyridine-like `nb=2` acceptors and ordinary sp3 N/O epairs remain supported.
 - UFF bond orders are inferred on a temporary real-atom graph (epair dummies removed) and copied back as diagnostics/parameters, avoiding the invalid uniform `1+min(npi)` promotion.
 
@@ -111,6 +111,47 @@ Codex GPT 6.2 applied a follow-up correctness patch to the canonical GPU nonbond
 - Production end-to-end periodic **PN relaxation through C++** remains a coverage gap even though periodic PN kernels passed oracle-style exclusion tests.
 - PN with surface/GridFF remains unsupported on the production relaxation path. Validated paths are MMFFsp3 `iParalel=2` and UFF `iParalel=3`; alternate local GPU modes use legacy kernels.
 - “FIRE” in older docs/scripts often means chunked damped MD with host-side `<f|v>` checks at synchronization boundaries, not a true GPU-resident FIRE implementation.
+
+
+## Correctness campaign (2026-06-24/25) — six review fixes implemented
+
+Follow-up review (SWE agent) found defects *outside* the SR3+H2 pair evaluation itself — in buffer
+management, integrator parameter layout, dispatch ordering, and convergence reduction. All six are
+now fixed and regression-tested; the PN pair kernels were NOT modified.
+
+1. **`cleanForceMMFFf4` out-of-bounds writes** — kernel had no `iG>=nvec` guard while the host launch
+   rounded the global size UP (`nvec + nloc - (nvec%nloc)`): intermediate replicas overwrote the next
+   replica's force buffer, the final replica wrote past the allocation. Fixed with a kernel guard plus
+   exact host rounding. Regression: `test_mmff_cleanforce_padding.py` (proven to catch the unguarded kernel).
+2. **MDpars ABI collision (MMFF GPU)** — `updateAtomsMMFFf4` used `MDpars.z` for BOTH the velocity damping
+   AND the force cap, so `cv` silently capped integration forces (measured: F=10 capped to 0.9 eV/Å).
+   Unified ABI is now `(x=dt, y=Flim, z=vdamp, w=cf)` in both UFF and MMFF kernels, host writers, and
+   `pyBall/OCL/MolecularDynamics.py`. Regression: `test_mmff_mdpars_abi.py`.
+3. **CPU periodic PN dispatch** — `MolWorld_sp3`/`UFF` selected legacy LJ in the `bPBC` branch BEFORE
+   checking PN, so CPU periodic runs evaluated the wrong potential. PN gate is now hoisted before the PBC
+   branch (PN loops images internally). Root cause included `nPBC` never reaching the per-system forcefield
+   objects — fixed in `makeMMFFs` and `MMFFsp3_loc::clone`. Regression: `test_uff_cpu_pbc_oracle.py`.
+4. **UFF `run_omp` reduction** — cvf components were permuted (`ff`/`vf` swapped) vs the serial contract
+   `(x=<f|v>, y=|v|^2, z=|f|^2)`; `Enb` raced (shared increment outside its reduction); and bonded terms
+   were evaluated even when their `bDo*` flags were off (OMP-vs-serial max|dF|=1.6 eV/Å). All fixed;
+   serial-vs-OMP parity is now exact (0.0) on the regression molecule.
+5. **NaN-as-convergence** — nonfinite `f2` in the chunked relaxation reduction made broken atoms invisible
+   to the convergence check, and `UFF.cl` silently zeroed nonfinite force magnitudes for integration.
+   `run_uff_ocl` now fails loudly (exit with atom/iter identification); the silent zeroing is removed.
+   Regression: `test_uff_gpu_nan_failoud.py`.
+6. **Force-only state neutrality** — `eval_force_MMFF` no longer round-trips `cvf` (kernel `dt=0` early-exit
+   skips dynamics); CPU branch nonbonded subtraction flags now come from `setNonBondStrategy(..., bExclusion2)`
+   instead of legacy `setNonBond` (which forced `bSubtractAngleNonBond` on and double-counted 1-3 terms under
+   exclusion2 — measured max|dF|≈10 eV/Å CPU-vs-GPU before the fix, 3.8e-6 after).
+
+**Regression suite (13/13 pass, RTX 3090):** `test_uff_multireplica_scan_parity`, `test_uff_chunk_brake`,
+`test_mmff_chunk_remainder`, `test_cpp_getmmff4pn_parity`, `test_mmff_mdpars_abi`,
+`test_mmff_cleanforce_padding`, `test_uff_pn_gpu_torsion`, `test_uff_bond_orders`, `test_topology_typed`,
+`test_uff_pn_build`, `test_uff_gpu_nan_failoud`, `test_uff_cpu_pbc_oracle`, `test_mmff_eval_force_parity`.
+
+**Still open from that review:** MMFF `evalVFs()` maximum-reduction should get the same nonfinite detection
+as UFF; fused-vs-split kernel selection, exclusion-cursor caching, and GPU-side `cvf` reduction are
+performance opportunities, intentionally NOT in this correctness campaign.
 
 ## Open issues (priority order — details in the design document)
 

@@ -2041,7 +2041,7 @@ class MolecularDynamics(OpenCLBase):
                     print(f"Warning: Calculated PBC shifts size {shifts.size} exceeds buffer size {self.npbc*4}")
 
         if self.pn_config is None:
-            md_params = [mmff.dt, mmff.damp, mmff.damp]  # legacy mover ABI
+            md_params = [mmff.dt, 0.0, mmff.damp, 0.0]  # unified mover ABI (dt,Flim,vdamp,cf): Flim=0 disables force capping, vdamp multiplier preserved in .z
         else:
             md_params = [mmff.dt, mmff.damp, self.pn_config['force_limit'], 0.0]
         self.toGPU('MDparams', np.array(md_params, dtype=np.float32), byte_offset=iSys*float4_size)

@@ -1313,7 +1313,8 @@ __kernel void updateAtomsMMFFf4(
  // ---- Store raw (pre-clamp) force BEFORE limiting - the stored force is the true force-field force (R2.1);
     //      clamping/damping below affects only the integration step, never the reported force
     aforce[iav] = fe;             // store raw force-field force (recoil-gathered, unclamped) — constraints/walls added after this store affect only the move, not the readout
-    float Flimit = MDpars.z;
+    if( MDpars.x == 0.0f ){ return; } // dt=0 means force-only assembly: no integration, no cvf accumulation, positions/velocities/MD state untouched
+    float Flimit = MDpars.y;      // unified ABI with UFF.cl: MDpars=(dt,Flimit,velocity damping,cf); .z is velocity damping only
     if(Flimit>0){
         float fr2 = dot(fe.xyz,fe.xyz);  // squared force
         if( fr2 > (Flimit*Flimit) ){  fe.xyz*=(Flimit/sqrt(fr2)); }  // if force is too big, we scale it down to Flimit
@@ -1704,6 +1705,8 @@ __kernel void cleanForceMMFFf4(
     const int nG = get_global_size(0);
     const int nS = get_global_size(1);
     const int nvec = natoms+nnode;
+
+    if(iG>=nvec) return; // padded lanes must not write past the per-system force buffers
 
     const int iav = iG + iS*nvec;
     const int ian = iG + iS*nnode;

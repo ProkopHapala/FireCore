@@ -1480,6 +1480,7 @@ void printPBCshifts(){
                 ffu.setLvec( builder.lvec);   
                 npbc = makePBCshifts( nPBC, builder.lvec );
                 ffu.bindShifts(npbc,pbc_shifts);
+                ffu.nPBC = nPBC; // (npbc,shifts) overloads do not set nPBC; the PN evaluator needs it for image looping
                 //ffu.makeNeighCells( nPBC );      
                 ffu.makeNeighCells( npbc, pbc_shifts ); 
                 // --- rigorous sanity check: pbc_shifts must be non-trivially non-zero and neighCell must all be >=0
@@ -1498,6 +1499,7 @@ void printPBCshifts(){
                 //ff4.setLvec((Mat3f)builder.lvec);
                 npbc = makePBCshifts( nPBC, builder.lvec );
                 ffl.bindShifts(npbc,pbc_shifts);
+                ffl.nPBC = nPBC; // bindShifts does not set nPBC; the PN evaluator needs it for image looping
                 //ff4.makeNeighCells  ( nPBC );       
                 // neighCell already populated in toMMFFsp3_loc from Bond.ipbc; makeNeighCells would overwrite with wrong indices for primitive cells
                 //ffl.makeNeighCells( nPBC );      
@@ -1946,12 +1948,18 @@ virtual void clear( bool bParams=true, bool bSurf=false ){
             //if(!bUFF){ ffl.bNonBonded=bNonBonded; ffl.setNonBondStrategy( bNonBondNeighs*2-1, bExclusion2 ); }
             NBFF& nb = bUFF ? (NBFF&)ffu : (NBFF&)ffl;
             if(bNonBondNeighs){
-                if(bPBC){ E += nb.evalLJQs_ng4_PBC_omp(); }
+                // #55+PBC: PN gate must precede the bPBC branch — evalPNNonBond_ex2_atom loops periodic images internally (nPBC/pbc shifts on the FF object)
+                const bool bPNactive = bExclusion2 && ( bUFF ? (ffu.sr_model!=0) : (ffl.sr_model!=0) );
+                if(bPNactive){
+                    if(bUFF){ for(int ia=0; ia<ffu.natoms; ia++){ E += ffu.evalPNNonBond_ex2_atom(ia); } }
+                    else    { for(int ia=0; ia<ffl.natoms; ia++){ E += ffl.evalPNNonBond_ex2_atom(ia); } }
+                }
+                else if(bPBC){ E += nb.evalLJQs_ng4_PBC_omp(); }
                 else{
                     // #55: gate+eval on the active backend (ffu when bUFF) — never ffl buffers under UFF
                     if(bExclusion2){
-                        if(bUFF){ for(int ia=0; ia<ffu.natoms; ia++){ E += (ffu.sr_model!=0) ? ffu.evalPNNonBond_ex2_atom(ia) : nb.evalLJQs_ex2_atom(ia); } }
-                        else    { for(int ia=0; ia<ffl.natoms; ia++){ E += (ffl.sr_model!=0) ? ffl.evalPNNonBond_ex2_atom(ia) : nb.evalLJQs_ex2_atom(ia); } }
+                        if(bUFF){ for(int ia=0; ia<ffu.natoms; ia++){ E += nb.evalLJQs_ex2_atom(ia); } }
+                        else    { for(int ia=0; ia<ffl.natoms; ia++){ E += nb.evalLJQs_ex2_atom(ia); } }
                     }else{ E += nb.evalLJQs_ng4_omp(); }
                 }
             }else{
@@ -2321,10 +2329,11 @@ double eval_no_omp(){
         if(bMMFF)[[likely]]{  if(ia<ffl.nnode){ E+=ffl.eval_atom(ia); }   }
         if(bNonBonded){
             if(bNonBondNeighs)[[likely]]{
-                if(bPBC)[[likely]]{ E+=ffl.evalLJQs_ng4_PBC_atom_omp( ia ); }
+                if(bExclusion2 && ffl.sr_model!=0){ E += ffl.evalPNNonBond_ex2_atom( ia ); } // PN loops PBC images internally — must precede the bPBC legacy branch
+                else if(bPBC)[[likely]]{ E+=ffl.evalLJQs_ng4_PBC_atom_omp( ia ); }
                 else              {
                     // same as run_no_omp: Exclusion2 skips 1–2 and 1–3 (geminal H···H stays angle-only)
-                    if(bExclusion2){ E += (ffl.sr_model!=0) ? ffl.evalPNNonBond_ex2_atom( ia ) : ffl.evalLJQs_ex2_atom( ia ); }
+                    if(bExclusion2){ E += ffl.evalLJQs_ex2_atom( ia ); }
                     else           { E+=ffl.evalLJQs_ng4_atom_omp( ia ); }
                     // else              { E+=ffl.evalLJQs_ng4_atom_omp    ( ia ); }
                 }
@@ -2419,9 +2428,10 @@ double eval_no_omp(){
                 // ----- Error is HERE
                 if(bNonBonded){
                     if(bNonBondNeighs)[[likely]]{
-                        if(bPBC)[[likely]]{ E+=ffl.evalLJQs_ng4_PBC_atom_omp( ia ); }
+                        if(bExclusion2 && ffl.sr_model!=0){ E += ffl.evalPNNonBond_ex2_atom( ia ); } // PN loops PBC images internally — must precede the bPBC legacy branch
+                        else if(bPBC)[[likely]]{ E+=ffl.evalLJQs_ng4_PBC_atom_omp( ia ); }
                         else              { 
-                            if(bExclusion2){ E += (ffl.sr_model!=0) ? ffl.evalPNNonBond_ex2_atom( ia ) : ffl.evalLJQs_ex2_atom( ia ); }
+                            if(bExclusion2){ E += ffl.evalLJQs_ex2_atom( ia ); }
                             else           { E+=ffl.evalLJQs_ng4_atom_omp( ia ); }
                         } 
                     }else{
@@ -2631,9 +2641,10 @@ double eval_no_omp(){
                 // ----- Error is HERE
                 if(bNonBonded){
                     if(bNonBondNeighs)[[likely]]{
-                        if(bPBC)[[likely]]{ E+=ffl.evalLJQs_ng4_PBC_atom_omp( ia ); }
+                        if(bExclusion2 && ffl.sr_model!=0){ E += ffl.evalPNNonBond_ex2_atom( ia ); } // PN loops PBC images internally — must precede the bPBC legacy branch
+                        else if(bPBC)[[likely]]{ E+=ffl.evalLJQs_ng4_PBC_atom_omp( ia ); }
                         else { 
-                            if(bExclusion2){ E += (ffl.sr_model!=0) ? ffl.evalPNNonBond_ex2_atom( ia ) : ffl.evalLJQs_ex2_atom( ia ); }
+                            if(bExclusion2){ E += ffl.evalLJQs_ex2_atom( ia ); }
                             else           { E+=ffl.evalLJQs_ng4_atom_omp( ia ); }
                         } 
                     }else{

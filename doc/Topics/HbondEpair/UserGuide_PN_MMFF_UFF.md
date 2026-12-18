@@ -50,7 +50,7 @@ selects NVIDIA when present.
 |---|---|---|---|---|---|---|
 | **GPU pyOpenCL MMFFsp3+PN** | `pyBall.OCL.MolecularDynamics` | `getMMFFf4PN` | fused/split | **YES** (`run_step_PN`) | `relax_water_dimer_movie.py`, `relax_pbc_movies.py` | Finite E/F; visible relax with `dt=0.1` |
 | **GPU C++ OpenCL MMFFsp3+PN** | `pyBall.MMFF_multi` | **`getMMFFf4PN`** (wired when `sr_model!=0`) | `setPnGpuMode` | YES (XYZ with `lvs`) | `test_cpp_production_relax.py`, `test_cpp_getmmff4pn_parity.py` | Bonded force parity vs pyOpenCL on H2O (max\|ΔF\|~1e-6) |
-| **CPU MMFFsp3+PN** | `pyBall.MMFF` | `ffl` | `PNNonBond.h` | YES | `test_driver.py cpp_pbc` | Finite F under PBC |
+| **CPU MMFFsp3+PN** | `pyBall.MMFF` | `ffl` | `PNNonBond.h` | YES (PN gate hoisted before PBC branch since 2026-06-24; before that the PBC branch silently selected legacy LJ) | `test_uff_cpu_pbc_oracle.py` | CPU serial/OMP match explicit-image oracle (2e-10) |
 | **GPU C++ OpenCL UFF+PN** | `pyBall.MMFF_multi` `bUFF=True` | `run_uff_ocl` **FIRE** (cvf) | same PN | YES | `test_uff_pn_gpu_smoke.py`, `test_uff_oute_parity.py`, `relax_scale_fire_movies.py` | outE ↔ CPU + FD; FIRE Fmax≲1e-2 on xylitol/AT/CG |
 | **CPU UFF+PN** | `pyBall.MMFF` `bUFF=True` | `run_FIRE` | same | YES | `test_pn_eval_contract.py` | PN vs LJ increment on CPU; GPU early-stop / CPU↔GPU energy parity **not** covered |
 
@@ -70,10 +70,15 @@ Pyridine-like `nb=2` acceptors and ordinary non-conjugated epair hosts still use
    use packed `host_*_UFF` + device offsets (`i0a`…), never `ffu.neigh*+i0a`.
    Gate: `test_uff_first_call_distinct_poses.py` and `… --per-replica`.
 3. **C++ MMFFsp3+PN bonded:** `getMMFFf4PN` when `sr_model!=0`. Typed C++/python topology parity now passes
-   (`test_topology_typed.py`, 10/10). `eval_force_MMFF(iParalel=2)` includes nonbonded/PN forces at the resident
-   GPU pose and preserves the chunked `cvf` state.
+   (`test_topology_typed.py`, 10/10 — bonded/topology scope only, not full-system scan transferability).
+   `eval_force_MMFF` is state-neutral on both backends (kernel `dt=0` early-exit, no `cvf` round-trip) and the
+   CPU branch (`iParalel=0`) includes the same PN-gated nonbonded evaluation; CPU-vs-GPU force-only parity is
+   regression-tested (`test_mmff_eval_force_parity.py`, max|dF|~4e-6 float32 noise).
 4. **UFF damped MD + force limits:** the production GPU path is chunked damped MD with host-side `<f|v>` checks,
-   not true GPU-resident FIRE. Cap **NB pairs** with `FmaxNonBonded≈10`; keep **total** `Flim` large (~1000).
+   not true GPU-resident FIRE. Since the 2026-06-24 correctness campaign the integrator ABI is unified
+   `MDpars=(dt, Flim, vdamp, cf)` for both UFF and MMFF kernels — **force cap and velocity damping are
+   independent parameters** (previously MMFF silently reused damping as the force cap). Cap **NB pairs** with
+   `FmaxNonBonded≈10`; keep **total** `Flim` large (~1000).
    Do **not** use `damp=0.99` or total Flim≈10 (freeze / melt bonds). The 2026-02-21 checkpoint fixed the legacy
    xylitol UFF PN-off GPU regression (finite forces), but PN-off remains only a diagnostic LJ baseline. Report:
    [gpu_relax_fire_campaign_2026-12-09.md](../../Tasks/HbondEpair/done/gpu_relax_fire_campaign_2026-12-09.md).
@@ -263,7 +268,12 @@ python3 -u bench_kernels.py scale_matrix        # #48 timing → out_bench/
 6. **Nucleobase typing** — heuristic; 4-coord C → `C_3`; ring N donor/acceptor still both `N3`. Break scan is a **restrained diagnostic**, not a free binding curve.
 7. **`bench_kernels.scale_matrix`** times full `run_step_PN` wall (clean+NB+bonded+finishForces/move) plus NB device events.
 8. **nloc must be 32** on pyOpenCL PN kernels.
-9. **UFF PN-off** is only a legacy diagnostic LJ baseline. The old xylitol GPU blow-up was corrected in the 2026-02-21 checkpoint; do not “fix” residual instability with damp=0.99.
+9. **UFF PN-off** is only a legacy diagnostic LJ baseline.
+10. **Correctness campaign 2026-06-24/25:** six defects outside the pair kernels fixed and regression-tested
+   (13/13): `cleanForceMMFFf4` OOB writes, MDpars force-cap/damping collision, CPU periodic PN dispatch
+   bypass, UFF `run_omp` cvf/reduction/bonded-gating bugs, NaN-as-convergence (now fail-loud), force-only
+   state neutrality + CPU subtraction double-count. Details:
+   [../../topical_audit/hbond_epair_correction.md](../../topical_audit/hbond_epair_correction.md). The old xylitol GPU blow-up was corrected in the 2026-02-21 checkpoint; do not “fix” residual instability with damp=0.99.
 10. **Paolo-typed XYZ** — MolViewer (`pyBall.GUI.MolViewer`); JSmol needs element-only dumps.
 
 ---

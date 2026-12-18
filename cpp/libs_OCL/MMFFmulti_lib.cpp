@@ -281,23 +281,19 @@ double eval_force_MMFF( int iParalel ){
             OCL_checkError(err_set, "eval_force_MMFF.set_bSubtractVdW");
         }
         // Force evaluation: getMMFFf4/getMMFFf4PN stores recoil in fneigh;
-        // updateAtomsMMFFf4 assembles recoil via bkNeighs. With dt=0 it skips dynamics.
-        // relax_multi.cl keeps its reference ABI (z=velocity damping), so z must be 1 here to avoid wiping velocities.
+        // updateAtomsMMFFf4 assembles recoil via bkNeighs. With dt=0 the kernel returns right after
+        // storing the raw force: no integration, no cvf accumulation, positions/velocities/reduction state untouched.
         const std::vector<Quat4f> MDpars_save(W.MDpars, W.MDpars+W.nSystems);
-        err |= W.ocl.download( W.ocl.ibuff_cvf, W.cvfs );  // preserve chunked reduction state; updateAtoms accumulates even when dt=0
-        err |= W.ocl.finishRaw();
-        OCL_checkError(err, "eval_force_MMFF(GPU).save_cvf");
-        std::fill_n(W.MDpars, W.nSystems, Quat4f{0.0f, 0.0f, 1.0f, 0.0f});
+        std::fill_n(W.MDpars, W.nSystems, Quat4f{0.0f, 0.0f, 0.0f, 0.0f});
         err |= W.ocl.upload( W.ocl.ibuff_MDpars, W.MDpars );
         err |= W.task_cleanF->enque_raw();
         if(W.bNonBonded) err |= W.enqueueMMFFNonbonded();
         err |= W.task_MMFF  ->enque_raw();
-        err |= W.task_move  ->enque_raw();  // assembles recoil forces, skips dynamics (dt=0)
+        err |= W.task_move  ->enque_raw();  // assembles recoil forces, exits before dynamics (dt=0)
         err |= W.ocl.finishRaw();
         OCL_checkError(err, "eval_force_MMFF(GPU).finishRaw");
         std::copy(MDpars_save.begin(), MDpars_save.end(), W.MDpars);
         err |= W.ocl.upload( W.ocl.ibuff_MDpars, W.MDpars ); // keep device ABI consistent for subsequent dynamics
-        err |= W.ocl.upload( W.ocl.ibuff_cvf,    W.cvfs   ); // force-only assembly must not pollute chunked damped-MD reduction
         OCL_checkError(err, "eval_force_MMFF(GPU).restore_MDpars");
         // Download assembled forces (aforces now includes recoil)
         W.download_mmff_sys( isys, true, false );
@@ -316,21 +312,36 @@ double eval_force_MMFF( int iParalel ){
         return W.ffls[isys].Etot;
     }else{
         W.bOcl=false;
-        W.setNonBond( W.bNonBonded );
         // Propagate switches from template ffl to per-system copy ffls[isys]
         W.ffls[isys].doBonds              = W.ffl.doBonds;
         W.ffls[isys].doAngles             = W.ffl.doAngles;
         W.ffls[isys].doPiSigma            = W.ffl.doPiSigma;
         W.ffls[isys].doPiPiI              = W.ffl.doPiPiI;
-        W.ffls[isys].bSubtractBondNonBond = W.ffl.bSubtractBondNonBond;
-        W.ffls[isys].bSubtractAngleNonBond= W.ffl.bSubtractAngleNonBond;
-        W.ffls[isys].bClampNonBonded      = W.ffl.bClampNonBonded;
+        // Subtraction/clamp flags must come from the same strategy logic as MolWorld_sp3::eval (legacy setNonBond forces
+        // bSubtractAngleNonBond on, which double-counts 1-3 terms under exclusion2/PN); must be set BEFORE eval(true)
+        W.ffls[isys].bNonBonded = W.bNonBonded;
+        W.ffls[isys].setNonBondStrategy( W.bNonBondNeighs*2-1, W.bExclusion2 );
         printf("eval_force_MMFF(CPU) doAngles=%i doPiSigma=%i doPiPiI=%i subBondNB=%i subAngNB=%i clampNB=%i\n",
             W.ffls[isys].doAngles, W.ffls[isys].doPiSigma, W.ffls[isys].doPiPiI,
             W.ffls[isys].bSubtractBondNonBond, W.ffls[isys].bSubtractAngleNonBond, W.ffls[isys].bClampNonBonded);
         // Force-only evaluation on CPU
         W.ffls[isys].cleanForce();
         double E = W.ffls[isys].eval(true);
+        // Nonbonded must be included explicitly — MMFFsp3_loc::eval() is bonded-only; mirror MolWorld_sp3::eval() dispatch (incl. PN-before-PBC gate)
+        if(W.bNonBonded){
+            MMFFsp3_loc& fs = W.ffls[isys];
+            if(W.bNonBondNeighs){
+                if(W.bExclusion2 && fs.sr_model!=0){ for(int ia=0; ia<fs.natoms; ia++){ E += fs.evalPNNonBond_ex2_atom(ia); } }
+                else if(W.bPBC){ E += fs.evalLJQs_ng4_PBC_omp(); }
+                else{
+                    if(W.bExclusion2){ for(int ia=0; ia<fs.natoms; ia++){ E += fs.evalLJQs_ex2_atom(ia); } }
+                    else             { E += fs.evalLJQs_ng4_omp(); }
+                }
+            }else{
+                if(W.bPBC){ E += fs.evalLJQs_PBC_simd(); }
+                else      { E += fs.evalLJQs_simd     (); }
+            }
+        }
         // Copy forces back to shared nbmol arrays so Python can read them
         for(int i=0; i<W.ffl.natoms; i++){ W.nbmol.fapos[i] = W.ffls[isys].fapos[i]; }
         return E;

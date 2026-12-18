@@ -458,7 +458,7 @@ virtual int init() override {
         fire[i].bind_params( &fire_setup );
         fire[i].id=i;
         if(bUFF){ MDpars[i] = (Quat4f){ (float)fire[i].dt, (float)Flim_default,  (float)fire[i].cv, (float)fire[i].cf }; } // UFF kernel ABI: dt,Flim,velocity damping,cf
-        else    { MDpars[i] = (Quat4f){ (float)fire[i].dt, (float)(1.0-fire[i].damping), (float)fire[i].cv, (float)fire[i].cf }; } // relax_multi ABI: dt,1-damping,cv,cf
+        else    { MDpars[i] = (Quat4f){ (float)fire[i].dt, (float)Flim_default,  (float)fire[i].cv, (float)fire[i].cf }; } // unified kernel ABI: dt,Flim,velocity damping,cf
         TDrive[i] = (Quat4f){0.0f,0.0f,0.0f,0.0f};
     }
     if(bUFF){
@@ -1174,31 +1174,40 @@ void evalVF( int n, Quat4f* fs, Quat4f* vs, FIRE& fire, Quat4f& MDpar ){
     MDpar.x = fire.dt;
     //MDpar.x = fire.dt * 0.5;
     //MDpar.x = 0.01;
-    MDpar.y = 1.0f - fire.damping;
     MDpar.z = fire.cv;
     MDpar.w = fire.cf;
 }
+
+static inline bool finite_f32( float x ){ union { float f; unsigned int u; } cvt; cvt.f=x; return (cvt.u & 0x7F800000u) != 0x7F800000u; } // bit-level exponent check — std::isfinite may be compiled away by -Ofast
 
 bool evalVF_new( int n, Quat4f* cvfs, FIRE& fire, Quat4f& MDpar, bool bExploring, int nacc ){
     //printf("evalVF() fire[%i]\n", fire.id );
     Vec3f cvf=Vec3fZero;
     for(int i=0; i<n; i++){
-        cvf.add( cvfs[i].f );
+        const Quat4f q = cvfs[i];
+        if( !finite_f32(q.x) || !finite_f32(q.y) || !finite_f32(q.z) ){
+            printf("ERROR evalVF_new(): nonfinite GPU reduction input in replica fire[%i] vector %i/%i cvf=(%g,%g,%g,%g) — forces/velocities went NaN/Inf; refusing to continue => Exit()\n", fire.id, i, n, q.x,q.y,q.z,q.w );
+            exit(EXIT_FAILURE);
+        }
+        cvf.add( q.f );
         cvfs[i] = Quat4fZero;
     }
     const float invn = 1.0f / _max(1,nacc);  // cvf is accumulated over nacc MD steps; use chunk means
     fire.ff=cvf.x*invn;  // kernels write x=|f|^2
     fire.vv=cvf.y*invn;  // kernels write y=|v|^2
     fire.vf=cvf.z*invn;  // kernels write z=<f|v>
+    if( !finite_f32(fire.ff) || !finite_f32(fire.vv) || !finite_f32(fire.vf) ){
+        printf("ERROR evalVF_new(): nonfinite reduction aggregate in replica fire[%i] ff=%g vv=%g vf=%g — refusing to treat NaN as converged => Exit()\n", fire.id, fire.ff, fire.vv, fire.vf );
+        exit(EXIT_FAILURE);
+    }
     fire.update_params();
     // Chunked damped MD may brake only at the host synchronization boundary. If <f|v><0 the caller
     // zeroes the current velocity once; the next chunk must use normal damping, not cv=0 for every step.
     const bool bBrake = (fire.cos_vf < 0.0f);
     if(bBrake){ fire.cv = 1.0f - fire.damping; }
-    // Legacy kernel ABI shared by relax_multi and by the UFF caller after it restores Flimit:
-    // x=dt, y=1-damping (or UFF Flimit), z=velocity damping cv, w=cf.
+    // Unified kernel ABI shared by relax_multi.cl and UFF.cl: x=dt, y=Flimit, z=velocity damping cv, w=cf.
+    // y (force limit) is owned by the caller and must survive the chunk-boundary update unchanged.
     MDpar.x = fire.dt;
-    MDpar.y = 1.0f - fire.damping;
     MDpar.z = fire.cv;
     MDpar.w = fire.cf;
     return bBrake;
@@ -2265,8 +2274,12 @@ int run_uff_ocl( int niter, double dt, double damping, double Fconv, double Flim
             double F2max=0.0;
             const int nAt = uff_ocl->nAtomsTot;
             for(int ia=0; ia<nAt; ia++){
-                const double fx=aforces[ia].x, fy=aforces[ia].y, fz=aforces[ia].z;
-                const double f2=fx*fx+fy*fy+fz*fz;
+                const float fx=aforces[ia].x, fy=aforces[ia].y, fz=aforces[ia].z;
+                if( !finite_f32(fx) || !finite_f32(fy) || !finite_f32(fz) ){
+                    printf("ERROR run_uff_ocl(): nonfinite raw force at atom %i/%i f=(%g,%g,%g) step %i — NaN must never pass as converged => Exit()\n", ia, nAt, fx, fy, fz, niterdone );
+                    exit(EXIT_FAILURE);
+                }
+                const double f2=(double)fx*fx+(double)fy*fy+(double)fz*fz;
                 if(f2>F2max) F2max=f2;
             }
             if(F2max < F2conv){
@@ -2285,9 +2298,7 @@ int run_uff_ocl( int niter, double dt, double damping, double Fconv, double Flim
             std::vector<char> bBrakes( nSystems, 0 );
             for(int isys=0; isys<nSystems; isys++){
                 const int i0a = isys * uff_ocl->nAtoms;
-                const float Flim_keep = MDpars[isys].y; // UFF kernel ABI keeps force cap in .y; evalVF_new writes relax_multi-style coefficients
                 bBrakes[isys] = evalVF_new( uff_ocl->nAtoms, cvfs+i0a, fire[isys], MDpars[isys], false, nacc ) ? 1 : 0;
-                MDpars[isys].y = Flim_keep;
                 bAnyBrake    |= (bBrakes[isys]!=0);
             }
             if(bAnyBrake){

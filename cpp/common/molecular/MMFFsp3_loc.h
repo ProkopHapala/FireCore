@@ -210,6 +210,7 @@ void clone( MMFFsp3_loc& from, bool bRealloc, bool bREQsDeep=true ){
     alphaMorse=from.alphaMorse;
     lvec   =from.lvec;
     invLvec=from.invLvec;
+    nPBC   =from.nPBC; // PN evaluator loops periodic images using nPBC — replicas must inherit it
     for(int i=0; i<nDOFs; i++){
         DOFs[i]=from. DOFs[i];
      //fDOFs[i]=from.fDOFs[i];

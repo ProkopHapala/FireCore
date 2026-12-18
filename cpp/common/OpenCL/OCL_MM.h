@@ -909,7 +909,7 @@ class OCL_MM: public OCLsystem { public:
         //task->local .x = 1;
         int nloc=32;
         task->local.x   = nloc;
-        task->global.x  = nvec + nloc-(nvec%nloc);
+        task->global.x  = ((nvec + nloc - 1)/nloc)*nloc; // round up to multiple of nloc (exact when divisible)
         //task->global.x = nvec;
         task->global.y = nSystems;
         printf( "setup_updateAtomsMMFFf4() global.x=%i local.x=%i glob/loc=%g \n",  task->local.x, task->global.x, (task->global.x)/((float)task->local.x)  );
@@ -1039,7 +1039,7 @@ class OCL_MM: public OCLsystem { public:
         int nvec = nAtoms + nNode;        
         int nloc = 32;
         task->local.x  = nloc;
-        task->global.x = nvec + nloc-(nvec%nloc); // round up to multiple of nloc
+        task->global.x = ((nvec + nloc - 1)/nloc)*nloc;  // round up to multiple of nloc (exact when divisible)
         //task->global.x = nvec;
         task->global.y = nSystems;
         nDOFs.x=na; 

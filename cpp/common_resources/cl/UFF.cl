@@ -936,10 +936,8 @@ __kernel void updateAtomsMMFFf4(
     float Flimit = MDpars.y;
     if( Flimit > 0.f ){
         float fr2 = dot(fe.xyz,fe.xyz);
-        if( (!isfinite(fr2)) || (fr2 > (Flimit*Flimit)) ){
-            if( (!isfinite(fr2)) || (fr2 < 1e-30f) ){ fe.xyz = (float3)(0.f,0.f,0.f); }
-            else { fe.xyz *= (Flimit/sqrt(fr2)); }
-        }
+        // clamp only finite over-limit forces; NaN/Inf must propagate into cvf/velocity so the host reduction can fail loudly instead of silently freezing the atom
+        if( isfinite(fr2) && (fr2 > (Flimit*Flimit)) ){ fe.xyz *= (Flimit/sqrt(fr2)); }
     }
 
     // =============== DYNAMICS
