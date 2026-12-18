@@ -1077,14 +1077,18 @@ My recommendation is to address Phase A first, then optimize the surrounding GPU
 - [ ] **D. Finite-difference force validation matrix** — real atom, acceptor epair, donor sigma-hole, pi-vector rotation, whole-fragment translation/rotation, PBC boundary crossing; plus total force/torque conservation for isolated molecules including dummy sites.
 
 ### Performance (Section 5/6 items — deliberately NOT in the correctness commit)
-- [ ] **P1: GPU-side `cvf` reduction** — biggest expected win: replaces ~2 MB/chunk host round-trips with 4 KB summary download (factor ~257 less reduction traffic for 256x257-atom replicas); keeps chunked damped-MD design, no GPU FIRE needed.
-- [ ] **P2: eliminate proven-redundant force-clear kernels** (fused PN already overwrites `fapos`; verify with NaN-initialized buffers per dispatch combination).
-- [ ] **P3: exclusion cursor caching in registers** (split kernel already does it; fused does not). Optionally transpose exclusion layout `[system][16][atom]` for coalescing — benchmark cursor caching first.
-- [ ] **P4: class-specialized fused traversal** — skip dummy-dummy pairs entirely (33% of dense candidate pairs for water); keep traversal uniform per workgroup (local-memory barriers).
-- [ ] **P5: non-PBC specialized kernel compilation** (`PN_NO_PBC`), measuring registers/occupancy — hypothesis only, not measured.
-- [ ] **P6: SR3 arithmetic precomputation** (`1/R0`, `1/SRcut`, reuse `1/(1+v^2)` for sech+tanh, squared-distance early-out in split kernel). Do NOT jump to `native_exp`/relaxed math without numerical justification.
-- [ ] **P7: tile-based neighbor lists** for large systems (SR3 channel only — exact, since SR3 is strictly zero beyond 4 Å; real-real Coulomb stays dense).
+
+> **Ownership note (2026-06-25): a parallel agent works on the performance items. Do NOT duplicate P1-P7 here.**
+> This thread owns: scientific validation (A-D) and the small implementation gaps above.
+> Before prioritizing by arithmetic: measure first — the CPU exclusion item showed a predicted large win collapse to 1.05×.
+- [ ] *(perf agent)* **P1: GPU-side `cvf` reduction** — biggest expected win: replaces ~2 MB/chunk host round-trips with 4 KB summary download (factor ~257 less reduction traffic for 256x257-atom replicas); keeps chunked damped-MD design, no GPU FIRE needed.
+- [ ] *(perf agent)* **P2: eliminate proven-redundant force-clear kernels** (fused PN already overwrites `fapos`; verify with NaN-initialized buffers per dispatch combination).
+- [ ] *(perf agent)* **P3: exclusion cursor caching in registers** (split kernel already does it; fused does not). Optionally transpose exclusion layout `[system][16][atom]` for coalescing — benchmark cursor caching first.
+- [ ] *(perf agent)* **P4: class-specialized fused traversal** — skip dummy-dummy pairs entirely (33% of dense candidate pairs for water); keep traversal uniform per workgroup (local-memory barriers).
+- [ ] *(perf agent)* **P5: non-PBC specialized kernel compilation** (`PN_NO_PBC`), measuring registers/occupancy — hypothesis only, not measured.
+- [ ] *(perf agent)* **P6: SR3 arithmetic precomputation** (`1/R0`, `1/SRcut`, reuse `1/(1+v^2)` for sech+tanh, squared-distance early-out in split kernel). Do NOT jump to `native_exp`/relaxed math without numerical justification.
+- [ ] *(perf agent)* **P7: tile-based neighbor lists** for large systems (SR3 channel only — exact, since SR3 is strictly zero beyond 4 Å; real-real Coulomb stays dense).
 - [x] **CPU `exclimg[512]` removal — DONE (2026-06-25), with measured reality check.** Replaced with cursor-merged small list (exclusion rows are sorted atom-major/image-minor by `pn_excl_less`, `ipbc` increases monotonically through the image nest). Head-to-head benchmark (200 atoms, nPBC=(1,1,1), 27 images, same binary both versions): **bitwise-identical output (dE=0, max|dF|=0)** but speedup only **1.05×** (11.99 → 11.47 ms/eval) — the review's "~512 MB clearing" arithmetic overestimated the win because the 512-byte bitmap stays cache-hot when reused every pair; runtime is dominated by exp/sqrt pair evaluation. Still worthwhile: exact results, less memory traffic, removes the silent `ipbc>=512` → index-0 fallback. Lesson: validate performance arithmetic with measurement before prioritizing.
 
 ### Benchmarking debt
-- [ ] The `fa71f043` kernel edits (padded lanes, barriers, image-aware exclusions) are **correctness-verified but never performance-benchmarked** — no zero-cost claim.
+- [ ] The `fa71f043` kernel edits (padded lanes, barriers, image-aware exclusions) are **correctness-verified but never performance-benchmarked** — no zero-cost claim. **(belongs to the performance agent)**
