@@ -1293,10 +1293,12 @@ printf(
     }
     double* fDOFs__ = bBroadcastFDOFs ? sample_fdofs + isamp*nDOFs : fDOFs_;   // broadcast fDOFs ?
     for(int k=0; k<nDOFs; k++){ fDOFs__[k]=0; }                                // clean fDOFs
-    acumDerivs( atoms->natoms, atoms->atypes, dEw, fREQs, fDOFs_ );            // accumulate fDOFs from fREQs
+    //acumDerivs( atoms->natoms, atoms->atypes, dEw, fREQs, fDOFs_ );            // accumulate fDOFs from fREQs
+    acumDerivs( atoms->natoms, atoms->atypes, dEw, fREQs, fDOFs__ ); // before it was using fDOFs_
     if( bEpairs && bUpdateHostCharge ){
         AddedData * ad = (AddedData*)atoms->userData;
-        acumHostDerivs( ad->nep, ad->bs, atoms->atypes, dEw, fREQs, fDOFs_ );
+        //acumHostDerivs( ad->nep, ad->bs, atoms->atypes, dEw, fREQs, fDOFs_ );
+        acumHostDerivs( ad->nep, ad->bs, atoms->atypes, dEw, fREQs, fDOFs__ ); // before it was using fDOFs_
     }
     if( bUpdateDOFbounds  ){ updateDOFbounds( fDOFs__ ); }
     if( !bBroadcastFDOFs ){ 
