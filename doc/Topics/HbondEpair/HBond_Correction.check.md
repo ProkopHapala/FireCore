@@ -1073,8 +1073,8 @@ My recommendation is to address Phase A first, then optimize the surrounding GPU
 ### Scientific validation (Section 2 items — none done yet)
 - [ ] **A. Fitting-vs-intramolecular validation** — HCOOH alone is insufficient; test HCONH2, ethylene glycol, xylitol, peptides, nucleobases: relaxed monomers with/without SR3 and H2 separately, identical bonded parameters. Do NOT indiscriminately exclude all 1-4 interactions.
 - [ ] **B. UFF↔MMFFsp3 transferability** — three-tier comparison: rigid scan / dummy-relaxed scan / fully-relaxed scan, to quantify how much apparent H-bond attraction comes from artificial dummy flexibility.
-- [ ] **C. Periodic electrostatics convergence** — the explicit finite-image sum is not Ewald; check energy/force dependence on image extent for neutral cells before crystals/layers.
-- [ ] **C2. Position wrapping under PBC (new, found by validation matrix D)** — production never wraps positions into the home cell, so the finite-image sum is not lattice-translation invariant (measured 5.5 eV/A force change when one atom shifts by exactly +Lx — identical on CPU/GPU, confirming model-level not implementation-level). Consequence: finite-image evaluation is only well-defined while atoms stay within ~1 cell of home; any long PBC MD or large-relaxation workflow MUST implement wrapping (fractional coords via ilvec, wrap to [0,1)) in BOTH CPU evaluation and GPU kernels — coordinate with the performance agent since it touches canonical kernels.
+- [-] **C. Periodic electrostatics convergence — OMITTED by design decision (Prokop, 2026-06-25).** Not related to the H-bond correction itself — it is a general finite-image electrostatics question to be handled on a different path. Worth documenting, not worth measuring here.
+- [x] **C2. Position wrapping — DESIGN DECISION (Prokop, 2026-06-25): NO explicit atom wrapping.** Documented as intended behavior, not a defect to fix. The real physical requirement behind the concern is instead: **no systematic drift forces** — the forcefield must conserve linear and angular momentum (Newton's 3rd law incl. epair recoil and pi-vector torques) so atoms are not spuriously propelled. Verified separately in the momentum-conservation validation.
 - [x] **D. Finite-difference force validation matrix — DONE (2026-06-25) `test_uff_pn_force_validation.py` PASS.** FD central-difference consistency of the oracle: max|F_analytic - F_fd| = **9.6e-10** isolated / **6.1e-11** under PBC (covers real atoms AND epair dummies; transfers to production via the 1e-10 oracle parity). Isolated-system invariants on production forces: net force 0, net torque **2.2e-19** (CPU) / 4e-11 (GPU), translation invariance 1.3e-18, rotation equivariance 2.8e-18 (CPU machine precision; GPU at float32 noise ~5e-10). **New finding:** production does NOT wrap positions into the home cell — lattice-shift(+L) sensitivity is 5.5 eV/A identically on CPU and GPU (finite-image artifact, NOT a force bug — both backends implement the same finite-image model). Recorded as open issue below.
 
 ### Performance (Section 5/6 items — deliberately NOT in the correctness commit)
@@ -1082,7 +1082,13 @@ My recommendation is to address Phase A first, then optimize the surrounding GPU
 > **Ownership note (2026-06-25): a parallel agent works on the performance items. Do NOT duplicate P1-P7 here.**
 > This thread owns: scientific validation (A-D) and the small implementation gaps above.
 > Before prioritizing by arithmetic: measure first — the CPU exclusion item showed a predicted large win collapse to 1.05×.
-- [ ] *(perf agent)* **P1: GPU-side `cvf` reduction** — biggest expected win: replaces ~2 MB/chunk host round-trips with 4 KB summary download (factor ~257 less reduction traffic for 256x257-atom replicas); keeps chunked damped-MD design, no GPU FIRE needed.
+- [x] *(perf agent)* **P1: GPU-side `cvf` reduction — DONE with explicit caveats (2026-06-25).**
+  - **What/why:** added `reduceClearCVF` + `applyBrakes` to both canonical kernels (`relax_multi.cl`, `UFF.cl`) and wired them through `OCL_MM.h`/`OCL_UFF.h`/`MolWorld_sp3_multi.h`. At each chunk boundary the GPU now reduces the per-vector `cvf=(|f|^2,|v|^2,<f|v>)` accumulators, clears them in place, and downloads only one `float4` summary per replica; the host FIRE update itself (`nacc` normalization, adaptive dt/damping, one-shot boundary brake, MDpars ABI) is intentionally unchanged. Brakes upload a per-replica mask and zero velocities on GPU instead of doing a full velocity host round-trip. Purpose: remove PCIe transfer/synchronization overhead, not redesign the integrator.
+  - **Traffic actually removed in the xylitol benchmark** (256 replicas): MMFF `nvec=59` avoids a 483,328 B `cvf` download+zero-upload round-trip per chunk and downloads 4,096 B instead (**~118× less cvf traffic**); UFF `nvec=37` avoids 303,104 B and downloads 4,096 B (**~74× less**). If any replica brakes, the same full-array velocity round-trip is replaced by a 1,024 B mask upload. The earlier "~2 MB / 257×" statement was a larger-scale estimate, not this benchmark.
+  - **Measured end-to-end** (`bench_md_e2e.py xylitol on 256 1000 20`, RTX 3090, production PN split path): MMFF **51.2 → 42.0/40.5 µs/step** in two post-change runs (**~1.22–1.26×**); UFF **81.2 → 69.9/65.8 µs/step** (**~1.16–1.23×**). The baseline is only one recorded run, so treat these as measured estimates rather than tight error bars. End-to-end speedup is much smaller than traffic reduction because force evaluation, kernel launches, and the remaining chunk synchronization dominate.
+  - **Validation PASS:** opt-library rebuild; `test_mmff_chunk_remainder.py`; `test_uff_chunk_brake.py` strengthened to two replicas — braked replica exactly zero, zero-initial unbraked replica remains nonzero (`vmax0=0`, `vmax1=0.1809`), proving replica-selective `applyBrakes`; `test_mmff_gpu_nan_failoud.py`; `test_uff_gpu_nan_failoud.py`; `test_uff_first_call_distinct_poses.py`; `test_uff_pbc_e2e_relax.py` (300-step production `scan_relaxed` under PBC, final-pose CPU-vs-GPU `max|dF|=2.352e-6 eV/Å`).
+  - **Integration bug found and fixed during validation:** moving UFF reduction/brake setup out of `run_uff_ocl()` initially exposed `CL_INVALID_KERNEL_ARGS` in `scan_relaxed`, because `setup_kernels()` can leave non-null task pointers whose arguments were never bound. Update/reduction/brake arguments are now bound once in `setup_UFF_ocl()` (outside the MD loop); the PBC e2e scan validates this path.
+  - **Controversial/risky aspects, not hidden:** (i) GPU tree reduction changes floating-point addition order, so trajectories are **not bitwise identical** to the old CPU serial reduction even though the mathematics is equivalent; strict golden-trajectory tests may need tolerances. (ii) Host `avel` mirror arrays are no longer synchronized as a side effect of braking; correct velocities are available only after explicit download. `scan_relaxed` already zeroes/uploads velocities per batch and the brake regression explicitly downloads, but any caller assuming fresh host mirrors without download would be wrong. (iii) The reduction uses a fixed 128-lane workgroup even for 37–59-vector molecules; correct and small, but not yet tuned. (iv) No proof of bitwise trajectory equivalence exists — acceptance rests on semantic regression tests and production e2e validation, not bit parity.
 - [ ] *(perf agent)* **P2: eliminate proven-redundant force-clear kernels** (fused PN already overwrites `fapos`; verify with NaN-initialized buffers per dispatch combination).
 - [ ] *(perf agent)* **P3: exclusion cursor caching in registers** (split kernel already does it; fused does not). Optionally transpose exclusion layout `[system][16][atom]` for coalescing — benchmark cursor caching first.
 - [ ] *(perf agent)* **P4: class-specialized fused traversal** — skip dummy-dummy pairs entirely (33% of dense candidate pairs for water); keep traversal uniform per workgroup (local-memory barriers).
@@ -1093,3 +1099,44 @@ My recommendation is to address Phase A first, then optimize the surrounding GPU
 
 ### Benchmarking debt
 - [ ] The `fa71f043` kernel edits (padded lanes, barriers, image-aware exclusions) are **correctness-verified but never performance-benchmarked** — no zero-cost claim. **(belongs to the performance agent)**
+
+## Momentum/drift validation and design decisions C, C2 (2026-06-25)
+
+### Design decisions (user, 2026-06-25) — document only, do not implement
+- **C (periodic electrostatics convergence):** OMITTED. The finite-image periodic sum is not
+  converged Ewald — that is a design decision to be confronted on a different path, not a
+  defect of the H-bond correction. Documented here; not measured, not handled.
+- **C2 (no atom wrapping):** production never wraps positions into the home cell, and we do
+  NOT want explicit wrapping — design decision. Consequence: lattice-shift invariance does
+  not hold (measured: +Lx shift changes forces by 5.5 eV/Å, identical CPU/GPU — a model-level
+  finite-image artifact, not an implementation bug). Harmless for relaxations that stay
+  within ~1 cell; long PBC MD remains ill-defined in this respect by choice.
+- **In place of wrapping, the requirement is absence of drift:** no systematic forces that
+  erroneously propel atoms — Newton's 3rd law incl. epair recoil, linear and angular
+  momentum conservation. Validated in `test_drift_momentum.py`:
+
+### Momentum conservation results (HCONH2, full production forcefield, PN+epair+bonded)
+| check | UFF CPU | UFF OMP | UFF GPU | MMFF CPU | MMFF GPU |
+|---|---|---|---|---|---|
+| net force | 2.0e-15 | 1.8e-15 | 1.0e-6 (f32) | 5.9e-16 | 1.7e-7 (f32) |
+| net torque (atoms) | 2.4e-15 | 1.6e-15 | 6.9e-7 (f32) | 9.1e-4 | 9.1e-4 |
+
+- **Linear momentum: exactly conserved everywhere** — no linear drift forces. Newton's 3rd
+  law holds including epair recoil and the exclusion-corrected pair sums.
+- **UFF angular momentum: exact** — UFF has no pi system, atoms are the only DOFs.
+- **MMFF atomic torque 9.1e-4 ≠ 0 but identical CPU/GPU** — structural, not noise:
+  pi vectors are independent orientational pseudo-DOFs in the pseudo-dynamics, so angular
+  momentum is partitioned between atomic rotations and pi orientations. Instantaneous
+  atoms-only torque need not vanish; the partition is consistent across backends.
+  Regression enforces backend consistency (CPU≡GPU) rather than zero.
+
+### NEW OPEN ISSUE — MMFF CPU-vs-GPU bonded-energy mismatch on pi-conjugated systems
+- HCONH2: CPU E=+0.415 vs GPU E=-3.610 eV with nonbonded OFF (4.02 eV gap); forces match
+  exactly (max|dF|~1e-6), nonbonded energy accounting is consistent — the discrepancy is in
+  **bonded energy accounting, pi-systems only** (water/sp3 unaffected: parity test passes).
+- Not PiPiI (disabling it changes neither side); no accumulation across repeated evals;
+  all energy lands in atom slots (pi slots carry zero).
+- **Impact:** forces and relaxation unaffected (forces agree). But energy comparisons across
+  different pi-conjugated systems are unreliable on GPU until fixed. Relevant to validation
+  item B (UFF↔MMFF transferability) — energies must be compared CPU-vs-CPU or UFF-vs-UFF.
+- Needs per-term energy decomposition (Eb/Ea/Eps/EppT/EppI) CPU-vs-GPU on a pi system.
