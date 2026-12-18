@@ -862,7 +862,8 @@ void addAndReorderEpairs(Atoms*& atoms, FILE* fout=nullptr) {
     Vec2i* bs   =nullptr;    // electron pair bond { ia= Host_atom_index,  ja=Electron_Pair_Index }
     Vec3d* dirs =nullptr;    // direction of electron pair bond  (Builder will allocate bs,dirs internally )
     int nep_found = builder.listEpairBonds(bs, dirs);  // This uses builder's state from addEpairs
-    if(nep_found <= 0) { printf("Warning: No electron pairs found\n"); return;  }
+    //if(nep_found <= 0) { printf("Warning: No electron pairs found\n"); return;  }
+    if(nep_found <= 0) { printf("Warning: No electron pairs found\n"); } // return removed, as we still need to initialize stoms->userData
 
     //int ntypesTot = params->atypes.size();
     //bool fittedTypes[ ntypesTot ];
