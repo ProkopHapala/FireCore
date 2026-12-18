@@ -126,6 +126,8 @@ class MolWorld_sp3_multi : public MolWorld_sp3, public MultiSolverInterface { pu
     Quat4f* aforces    =0;
     Quat4f* avel       =0;
     Quat4f* cvfs       =0;
+    Quat4f* cvfSum     =0;
+    int*    brakeMask  =0;
 
     // ---- UFF GPU-computed auxiliary buffer (downloaded from OpenCL)
     Quat4f* hneigh_ocl =0; // [nSystems*nAtoms*4]
@@ -207,6 +209,8 @@ class MolWorld_sp3_multi : public MolWorld_sp3, public MultiSolverInterface { pu
     OCLtask* task_SurfAtoms=0;
     OCLtask* task_MMFF=0;
     OCLtask* task_move=0;
+    OCLtask* task_reduceCVF=0;
+    OCLtask* task_applyBrakes=0;
     OCLtask* task_print=0;
 
     OCLtask* task_GroupUpdate=0;
@@ -342,6 +346,8 @@ void realloc( int nSystems_ ){
     _realloc( MDpars,    nSystems  );
     Quat4f TDrive0{0.0,-1.0,0.0,0.0};
     _realloc0( TDrive,   nSystems, TDrive0 );
+    _realloc0( cvfSum,   nSystems, Quat4fZero );
+    _realloc0( brakeMask,nSystems, 0 );
     _realloc( fire,      nSystems  );
 }
 
@@ -1213,6 +1219,29 @@ bool evalVF_new( int n, Quat4f* cvfs, FIRE& fire, Quat4f& MDpar, bool bExploring
     return bBrake;
 }
 
+bool evalVF_summary( const Quat4f& sum, int nvec, FIRE& fire, Quat4f& MDpar, int nacc ){
+    if( !finite_f32(sum.w) || (sum.w!=0.0f) ){
+        const int ibad = finite_f32(sum.w) ? ((int)(sum.w+0.5f)-1) : -1;
+        printf("ERROR evalVF_summary(): nonfinite GPU reduction input in replica fire[%i] vector %i/%i sum=(%g,%g,%g,%g) — forces/velocities went NaN/Inf; refusing to continue => Exit()\n", fire.id, ibad, nvec, sum.x,sum.y,sum.z,sum.w );
+        exit(EXIT_FAILURE);
+    }
+    const float invn = 1.0f / _max(1,nacc);
+    fire.ff=sum.x*invn;
+    fire.vv=sum.y*invn;
+    fire.vf=sum.z*invn;
+    if( !finite_f32(fire.ff) || !finite_f32(fire.vv) || !finite_f32(fire.vf) ){
+        printf("ERROR evalVF_summary(): nonfinite reduction aggregate in replica fire[%i] ff=%g vv=%g vf=%g — refusing to treat NaN as converged => Exit()\n", fire.id, fire.ff, fire.vv, fire.vf );
+        exit(EXIT_FAILURE);
+    }
+    fire.update_params();
+    const bool bBrake = (fire.cos_vf < 0.0f);
+    if(bBrake){ fire.cv = 1.0f - fire.damping; }
+    MDpar.x = fire.dt;
+    MDpar.z = fire.cv;
+    MDpar.w = fire.cf;
+    return bBrake;
+}
+
 
 bool updateMultiExploring( double Fconv=1e-6, float fsc = 0.02, float tsc = 0.3 ){
     int err=0;
@@ -1285,9 +1314,9 @@ double evalVFs( double Fconv, int nacc ){
     double F2conv = Fconv*Fconv;
     //printf("MolWorld_sp3_multi::evalVFs()\n");
     int err=0;
-    //ocl.download( ocl.ibuff_aforces , aforces );
-    //ocl.download( ocl.ibuff_avel    , avel    );
-    ocl.download( ocl.ibuff_cvf    , cvfs  );
+    if(!task_reduceCVF || !task_applyBrakes){ printf("ERROR evalVFs(): GPU cvf reduction/brake tasks not initialized => Exit()\n"); exit(EXIT_FAILURE); }
+    err |= task_reduceCVF->enque_raw();
+    err |= ocl.download( ocl.ibuff_cvfsum, cvfSum );
     err |= ocl.finishRaw();  OCL_checkError(err, "evalVFs().1");
     //printf("MolWorld_sp3_multi::evalVFs(%i) \n", isys);
     double F2max = 0;
@@ -1297,9 +1326,8 @@ double evalVFs( double Fconv, int nacc ){
     std::vector<char> bBrakes( nSystems, 0 );
     for(int isys=0; isys<nSystems; isys++){
         nbEvaluation++;
-        int i0v = isys * ocl.nvecs;
-        //evalVF( ocl.nvecs, aforces+i0v, avel   +i0v, fire[isys], MDpars[isys] );
-        bBrakes[isys] = evalVF_new( ocl.nvecs, cvfs+i0v, fire[isys], MDpars[isys], gopts[isys].bExploring, nacc ) ? 1 : 0;
+        bBrakes[isys] = evalVF_summary( cvfSum[isys], ocl.nvecs, fire[isys], MDpars[isys], nacc ) ? 1 : 0;
+        brakeMask[isys] = bBrakes[isys];
         bAnyBrake    |= (bBrakes[isys]!=0);
         double f2 = fire[isys].ff;
         if(f2>F2max){ F2max=f2; iSysFMax=isys; }
@@ -1351,19 +1379,12 @@ double evalVFs( double Fconv, int nacc ){
         //F2max = fmax( F2max, fire[isys].ff );
     }
     if(bAnyBrake){
-        err |= ocl.download( ocl.ibuff_avel, avel );
-        err |= ocl.finishRaw();
-        for(int isys=0; isys<nSystems; isys++){
-            if(!bBrakes[isys]) continue;
-            const int i0v = isys * ocl.nvecs;
-            for(int i=0; i<ocl.nvecs; i++){ avel[i0v+i] = Quat4fZero; }  // one brake at the chunk boundary, not sustained cv=0
-        }
-        err |= ocl.upload( ocl.ibuff_avel, avel );
+        err |= ocl.upload( ocl.ibuff_brakemask, brakeMask );
+        err |= task_applyBrakes->enque_raw();
     }
     //printf( "MDpars{%g,%g,%g,%g}\n", MDpars[0].x,MDpars[0].y,MDpars[0].z,MDpars[0].w );
     err |= ocl.upload( ocl.ibuff_MDpars, MDpars );
     // err |= ocl.upload( ocl.ibuff_TDrive, TDrive );
-    err |= ocl.upload( ocl.ibuff_cvf   , cvfs   );
     // //printf("MolWorld_sp3_multi::evalVFs() bGroupUpdate=%i \n", bGroupUpdate );
     // if(bGroupUpdate){
     //     //printf("MolWorld_sp3_multi::evalVFs() bGroupUpdate=%i \n", bGroupUpdate );
@@ -1948,6 +1969,8 @@ void setup_MMFFf4_ocl(){
     ocl.nDOFs.y=ff.nnode;
     if(!task_cleanF)   task_cleanF = ocl.setup_cleanForceMMFFf4 ( ffl.natoms, ffl.nnode       );
     if(!task_move  )   task_move   = ocl.setup_updateAtomsMMFFf4( ffl.natoms, ffl.nnode       );
+    if(!task_reduceCVF  ) task_reduceCVF   = ocl.setup_reduceClearCVF( ffl.natoms, ffl.nnode );
+    if(!task_applyBrakes) task_applyBrakes = ocl.setup_applyBrakes   ( ffl.natoms, ffl.nnode );
     if(!task_print )   task_print  = ocl.setup_printOnGPU       ( ffl.natoms, ffl.nnode       );
     // PN active => getMMFFf4PN (linear-angle / epair Ksp); legacy getMMFFf4 otherwise. Matches pyOpenCL run_step_PN.
     if(!task_MMFF){
@@ -2213,6 +2236,7 @@ int eval_MMFFf4_ocl( int niter, double Fconv=1e-6, bool bForce=false ){
 // UFF.cl::updateAtomsMMFFf4 uses its original ABI MDpars=(dt,Flimit,velocity damping,cf).
 int run_uff_ocl( int niter, double dt, double damping, double Fconv, double Flim ){
     if(!bUFF){ printf("MolWorld_sp3_multi::run_uff_ocl(): bUFF=false\n"); return 0; }
+    if(ffu.sr_model!=0){ validatePNActiveForEval(); }
     if(!uff_ocl){ printf("MolWorld_sp3_multi::run_uff_ocl(): uff_ocl==nullptr\n"); return 0; }
     if(!uff_ocl->bSetUp){ setup_UFF_ocl(); }
     if(!cvfs){ printf("ERROR run_uff_ocl: cvfs host buffer null (FIRE) => Exit()\n"); exit(1); }
@@ -2237,6 +2261,8 @@ int run_uff_ocl( int niter, double dt, double damping, double Fconv, double Flim
     uff_ocl->upload( uff_ocl->ibuff_constr,  constr  );
     uff_ocl->upload( uff_ocl->ibuff_constrK, constrK );
     uff_ocl->setup_updateAtomsMMFFf4( uff_ocl->nAtoms, 0 );
+    uff_ocl->setup_reduceClearCVF  ( uff_ocl->nAtoms, 0 );
+    uff_ocl->setup_applyBrakes     ( uff_ocl->nAtoms, 0 );
     bBonding = ffu.bDoBond;
     const double F2conv = Fconv*Fconv;
     const int nPerVF = _max(1, _min(10, niter)); // FIRE param update cadence (same as MMFF nPerVFs)
@@ -2289,30 +2315,25 @@ int run_uff_ocl( int niter, double dt, double damping, double Fconv, double Flim
             }
         }
         uff_ocl->task_updateAtoms->enque();
-        // FIRE: download cvf accumulators, update per-system cv, upload MDpars (and zeroed cvf)
+        // FIRE: GPU-side cvf reduction, update per-system cv, upload MDpars
         if( ((i+1)%nPerVF)==0 || (i+1)==niter ){
-            uff_ocl->download( uff_ocl->ibuff_cvf, (float*)cvfs );
+            if(!uff_ocl->task_reduceCVF || !uff_ocl->task_applyBrakes){ printf("ERROR run_uff_ocl: GPU cvf reduction/brake tasks not initialized => Exit()\n"); exit(EXIT_FAILURE); }
+            uff_ocl->task_reduceCVF->enque();
+            uff_ocl->download( uff_ocl->ibuff_cvfsum, (float*)cvfSum );
             uff_ocl->finishRaw();
             const int nacc = ((i+1)%nPerVF==0) ? nPerVF : (i+1)%nPerVF;
             bool bAnyBrake=false;
             std::vector<char> bBrakes( nSystems, 0 );
             for(int isys=0; isys<nSystems; isys++){
-                const int i0a = isys * uff_ocl->nAtoms;
-                bBrakes[isys] = evalVF_new( uff_ocl->nAtoms, cvfs+i0a, fire[isys], MDpars[isys], false, nacc ) ? 1 : 0;
+                bBrakes[isys] = evalVF_summary( cvfSum[isys], uff_ocl->nAtoms, fire[isys], MDpars[isys], nacc ) ? 1 : 0;
+                brakeMask[isys] = bBrakes[isys];
                 bAnyBrake    |= (bBrakes[isys]!=0);
             }
             if(bAnyBrake){
-                uff_ocl->download( uff_ocl->ibuff_avel, (float*)avel );
-                uff_ocl->finishRaw();
-                for(int isys=0; isys<nSystems; isys++){
-                    if(!bBrakes[isys]) continue;
-                    const int i0a = isys * uff_ocl->nAtoms;
-                    for(int ia=0; ia<uff_ocl->nAtoms; ia++){ avel[i0a+ia] = Quat4fZero; }  // one brake at the chunk boundary, not sustained cv=0
-                }
-                uff_ocl->upload( uff_ocl->ibuff_avel, (float*)avel );
+                uff_ocl->upload( uff_ocl->ibuff_brakemask, (int*)brakeMask );
+                uff_ocl->task_applyBrakes->enque();
             }
             uff_ocl->upload( uff_ocl->ibuff_MDpars, MDpars );
-            uff_ocl->upload( uff_ocl->ibuff_cvf, cvfs ); // zeros written by evalVF_new
         }
         if((savePerNsteps>0) && (i%savePerNsteps==0) && (trj_fname)){
             download_uff( true, false ); // positions + forces

@@ -144,10 +144,20 @@ now fixed and regression-tested; the PN pair kernels were NOT modified.
    instead of legacy `setNonBond` (which forced `bSubtractAngleNonBond` on and double-counted 1-3 terms under
    exclusion2 — measured max|dF|≈10 eV/Å CPU-vs-GPU before the fix, 3.8e-6 after).
 
-**Regression suite (13/13 pass, RTX 3090):** `test_uff_multireplica_scan_parity`, `test_uff_chunk_brake`,
+**Regression suite (16/16 pass, RTX 3090):** `test_uff_multireplica_scan_parity`, `test_uff_chunk_brake`,
 `test_mmff_chunk_remainder`, `test_cpp_getmmff4pn_parity`, `test_mmff_mdpars_abi`,
 `test_mmff_cleanforce_padding`, `test_uff_pn_gpu_torsion`, `test_uff_bond_orders`, `test_topology_typed`,
-`test_uff_pn_build`, `test_uff_gpu_nan_failoud`, `test_uff_cpu_pbc_oracle`, `test_mmff_eval_force_parity`.
+`test_uff_pn_build`, `test_uff_gpu_nan_failoud`, `test_mmff_gpu_nan_failoud`, `test_uff_cpu_pbc_oracle`,
+`test_mmff_eval_force_parity`, `test_uff_pbc_e2e_relax` (end-to-end periodic GPU relaxation with bonded terms),
+`test_uff_pn_force_validation` (FD force-energy consistency + conservation/equivariance invariants).
+
+**Closure round 2 (2026-06-25):** end-to-end PBC GPU relaxation regression added; PN+surface/GridFF now
+hard-rejected in `validatePNActiveForEval` (extended to `bGridFF`, and `run_uff_ocl` validates at all);
+FD validation matrix confirms forces are exact energy derivatives (1e-10 level) and conservation laws hold
+at machine precision for isolated systems. **New open issue found by the matrix:** positions are never
+wrapped into the home cell under PBC — the finite-image model is not lattice-translation invariant
+(measured 5.5 eV/A shift sensitivity, identical CPU/GPU) — matters only if atoms drift across boundaries;
+wrapping must be implemented in both CPU eval and GPU kernels before long PBC MD.
 
 **Follow-up (2026-06-25):** MMFF `evalVFs()` nonfinite detection turned out to be already covered by the
 active `evalVF_new()` path (only dead legacy `evalVF` lacks it) — now regression-proven by

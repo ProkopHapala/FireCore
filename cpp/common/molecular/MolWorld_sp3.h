@@ -1905,7 +1905,7 @@ virtual void clear( bool bParams=true, bool bSurf=false ){
         if(!bUFF && !bMMFF){ printf("ERROR MolWorld_sp3::validatePNActiveForEval(): PN requires bMMFF or bUFF => Exit()\n"); exit(EXIT_FAILURE); }
         if(!bPNLayout){ printf("ERROR MolWorld_sp3::validatePNActiveForEval(): PN nonbonded evaluation requires bPNLayout=1 => Exit()\n"); exit(EXIT_FAILURE); }
         // if(bPBC){ printf("ERROR MolWorld_sp3::validatePNActiveForEval(): periodic PN evaluation is unsupported in v1 (D8 isolated molecules) => Exit()\n"); exit(EXIT_FAILURE); }  // lifted 2026-12-04: was stale v1 D8 gate; PBC production (#45–#47) + PNNonBond image loop
-        if(bSurfAtoms){ printf("ERROR MolWorld_sp3::validatePNActiveForEval(): surface/GridFF PN evaluation is unsupported => Exit()\n"); exit(EXIT_FAILURE); }
+        if(bSurfAtoms||bGridFF){ printf("ERROR MolWorld_sp3::validatePNActiveForEval(): surface/GridFF PN evaluation is unsupported (bSurfAtoms=%i bGridFF=%i) — molecule-surface interaction would be missing from the PN Hamiltonian => Exit()\n", (int)bSurfAtoms, (int)bGridFF); exit(EXIT_FAILURE); }
         if(!bNonBondNeighs){ printf("ERROR MolWorld_sp3::validatePNActiveForEval(): PN requires direct neighbor-driven evaluation bNonBondNeighs=1 => Exit()\n"); exit(EXIT_FAILURE); }
         if(!bExclusion2){ printf("ERROR MolWorld_sp3::validatePNActiveForEval(): PN requires direct 1-2/1-3 exclusions bExclusion2=1 => Exit()\n"); exit(EXIT_FAILURE); }
         if(bUFF){
