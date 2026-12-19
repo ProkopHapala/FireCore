@@ -1812,12 +1812,14 @@ class UFF : public NBFF { public:
             for(int ia=0; ia<natoms; ia++){
                 fapos[ia]=Vec3dZero;
                 Eb           +=evalAtomBonds        ( ia, R2damp, Fmax2 );
-                if(bExclusion2 && sr_model!=0){ Enb += evalPNNonBond_ex2_atom(ia); } // PN loops PBC images internally — must precede the bPBC legacy branch
-                else if(bPBC){ Enb+=evalLJQs_PBC_atom_omp( ia, Fmax2 ); }
-                else    {
-                    // #55: PN when sr_model!=0 (legacy LJ otherwise)
-                    if(bExclusion2){ Enb += evalLJQs_ex2_atom(ia); }
-                    else           { Enb+=evalLJQs_atom_omp( ia, Fmax2 ); }
+                if(bNonBonded){
+                    if(bExclusion2 && sr_model!=0){ Enb += evalPNNonBond_ex2_atom(ia); } // PN loops PBC images internally — must precede the bPBC legacy branch
+                    else if(bPBC){ Enb+=evalLJQs_PBC_atom_omp( ia, Fmax2 ); }
+                    else    {
+                        // #55: PN when sr_model!=0 (legacy LJ otherwise)
+                        if(bExclusion2){ Enb += evalLJQs_ex2_atom(ia); }
+                        else           { Enb+=evalLJQs_atom_omp( ia, Fmax2 ); }
+                    }
                 }
                 // // if(bPBC){ Enb+=ffl.evalLJQs_ng4_PBC_atom_omp( ia ); }
                 // // else    { Enb+=ffl.evalLJQs_ng4_atom_omp    ( ia ); }

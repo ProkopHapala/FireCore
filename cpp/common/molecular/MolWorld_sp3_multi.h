@@ -704,11 +704,14 @@ void pack_system( int isys, MMFFsp3_loc& ff, bool bParams=0, bool bForces=false,
             if( nPBC.x || nPBC.y || nPBC.z ){
                 const int nxim  = 2*nPBC.x+1;
                 const int nyim  = 2*nPBC.y+1;
+                const int nzim  = 2*nPBC.z+1;
+                const int npbc_ = nxim*nyim*nzim;
+                if( npbc_ > 254 ){ printf("ERROR pack_system(): npbc=%i exceeds 8-bit exclusion image range [1..254] => Exit()\n", npbc_); exit(EXIT_FAILURE); }
                 const int ipbc0 = nPBC.x + nxim*( nPBC.y + nyim*nPBC.z );
                 int* dstex = excl + i0a*EXCL_MAX;
                 for(int iv=0; iv<ff.natoms*EXCL_MAX; iv++){
                     const int v = dstex[iv];
-                    if( (v!=-1) && ((v & 0xFF000000)==0) ){ dstex[iv] = ((ipbc0+1)<<24) | v; }
+                    if( (v!=-1) && (((unsigned int)v & 0xFF000000u)==0u) ){ dstex[iv] = (int)((((unsigned int)(ipbc0+1))<<24) | ((unsigned int)v & 0x00FFFFFFu)); }
                 }
             }
         }else{
@@ -940,11 +943,14 @@ void pack_uff_system( int isys, const UFF& ff, bool bParams=false, bool bForces=
             if( nPBC.x || nPBC.y || nPBC.z ){
                 const int nxim  = 2*nPBC.x+1;
                 const int nyim  = 2*nPBC.y+1;
+                const int nzim  = 2*nPBC.z+1;
+                const int npbc_ = nxim*nyim*nzim;
+                if( npbc_ > 254 ){ printf("ERROR pack_system_UFF(): npbc=%i exceeds 8-bit exclusion image range [1..254] => Exit()\n", npbc_); exit(EXIT_FAILURE); }
                 const int ipbc0 = nPBC.x + nxim*( nPBC.y + nyim*nPBC.z );
                 int* dstex = excl + i0a*EXCL_MAX;
                 for(int iv=0; iv<ff.natoms*EXCL_MAX; iv++){
                     const int v = dstex[iv];
-                    if( (v!=-1) && ((v & 0xFF000000)==0) ){ dstex[iv] = ((ipbc0+1)<<24) | v; }
+                    if( (v!=-1) && (((unsigned int)v & 0xFF000000u)==0u) ){ dstex[iv] = (int)((((unsigned int)(ipbc0+1))<<24) | ((unsigned int)v & 0x00FFFFFFu)); }
                 }
             }
         }else if(excl){
@@ -1538,11 +1544,12 @@ double eval_UFF_ocl( int niter=1 ){
     // #55: ordered force eval = clear → nonbond/PN → bonded(ADD); bonded-only OCL_UFF::eval() is insufficient for PN.
     if(verbosity>0) printf("MolWorld_sp3_multi::eval_UFF_ocl()\n");
     if(!bUFF) return 0.0;
+    if(ffu.sr_model!=0){ validatePNActiveForEval(); }
     if(!uff_ocl){ printf("ERROR eval_UFF_ocl(): uff_ocl==nullptr => Exit()\n"); exit(EXIT_FAILURE); }
     if(!uff_ocl->bSetUp){ setup_UFF_ocl(); }
     for(int i=0; i<niter; i++){
-        if(uff_ocl->task_clear_fapos){ uff_ocl->task_clear_fapos->enque(); }
-        if(uff_ocl->task_clear_fint ){ uff_ocl->task_clear_fint ->enque(); }
+        const bool bNbOverwrite = bNonBonded && !(bGridFF && bSurfAtoms) && (ffu.sr_model!=0); // GridFF kernels accumulate (+=); only PN kernels overwrite all atom rows
+        if(!bNbOverwrite && uff_ocl->task_clear_fapos){ uff_ocl->task_clear_fapos->enque(); }
         if(bNonBonded){
             if(bGridFF && bSurfAtoms){
                 if(bExclusion2){ if(!uff_ocl->task_NBFF_Grid_Bspline_ex2){ printf("ERROR eval_UFF_ocl: GridFF ex2 task null => Exit()\n"); exit(EXIT_FAILURE); } uff_ocl->task_NBFF_Grid_Bspline_ex2->enque(); }
@@ -1626,7 +1633,10 @@ void setup_UFF_ocl(){
             uff_ocl->task_NBFF_ex2 = uff_ocl->setup_getNonBond_ex2(ffu.natoms, nPBC_, uff_ocl->task_NBFF_ex2);
         }
     }
-    if(!uff_ocl->task_updateAtoms) uff_ocl->setup_updateAtomsMMFFf4( ffu.natoms, 0 );
+    // setup_kernels() may already hold non-null task pointers whose kernel arguments were never bound; bind them here unconditionally (idempotent, outside the MD loop).
+    uff_ocl->setup_updateAtomsMMFFf4( ffu.natoms, 0 );
+    uff_ocl->setup_reduceClearCVF  ( ffu.natoms, 0 );
+    uff_ocl->setup_applyBrakes     ( ffu.natoms, 0 );
     uff_ocl->bSetUp = true;
 }
 
@@ -2162,7 +2172,7 @@ int eval_MMFFf4_ocl( int niter, double Fconv=1e-6, bool bForce=false ){
         //long T0 = getCPUticks();
         const int nj = _min( nPerVFs, niter-niterdone );
         for(int j=0; j<nj; j++){
-            err |= task_cleanF->enque_raw();      // this should be solved inside  task_move->enque_raw();   if we do not need to output force
+            // this should be solved inside  task_move->enque_raw();   if we do not need to output force
             if(bGridFF){ err |= task_NBFF_Grid ->enque_raw(); }
             else       { err |= task_NBFF      ->enque_raw(); }
             err |= task_MMFF->enque_raw();
@@ -2260,16 +2270,13 @@ int run_uff_ocl( int niter, double dt, double damping, double Fconv, double Flim
     uff_ocl->upload( uff_ocl->ibuff_cvf,    cvfs );
     uff_ocl->upload( uff_ocl->ibuff_constr,  constr  );
     uff_ocl->upload( uff_ocl->ibuff_constrK, constrK );
-    uff_ocl->setup_updateAtomsMMFFf4( uff_ocl->nAtoms, 0 );
-    uff_ocl->setup_reduceClearCVF  ( uff_ocl->nAtoms, 0 );
-    uff_ocl->setup_applyBrakes     ( uff_ocl->nAtoms, 0 );
     bBonding = ffu.bDoBond;
     const double F2conv = Fconv*Fconv;
     const int nPerVF = _max(1, _min(10, niter)); // FIRE param update cadence (same as MMFF nPerVFs)
     int niterdone=0;
     for(int i=0; i<niter; i++){
-        if(uff_ocl->task_clear_fapos){ uff_ocl->task_clear_fapos->enque(); }
-        if(uff_ocl->task_clear_fint ){ uff_ocl->task_clear_fint ->enque(); }
+        const bool bNbOverwrite = bNonBonded && !(bGridFF && bSurfAtoms) && (ffu.sr_model!=0); // GridFF kernels accumulate (+=); only PN kernels overwrite all atom rows
+        if(!bNbOverwrite && uff_ocl->task_clear_fapos){ uff_ocl->task_clear_fapos->enque(); }
         if(bNonBonded){
             if(bGridFF && bSurfAtoms){
                 if(bExclusion2){ uff_ocl->task_NBFF_Grid_Bspline_ex2->enque(); }

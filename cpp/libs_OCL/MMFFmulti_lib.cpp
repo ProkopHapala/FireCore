@@ -286,8 +286,7 @@ double eval_force_MMFF( int iParalel ){
         const std::vector<Quat4f> MDpars_save(W.MDpars, W.MDpars+W.nSystems);
         std::fill_n(W.MDpars, W.nSystems, Quat4f{0.0f, 0.0f, 0.0f, 0.0f});
         err |= W.ocl.upload( W.ocl.ibuff_MDpars, W.MDpars );
-        err |= W.task_cleanF->enque_raw();
-        if(W.bNonBonded) err |= W.enqueueMMFFNonbonded();
+        err |= W.enqueueMMFFNonbonded();
         err |= W.task_MMFF  ->enque_raw();
         err |= W.task_move  ->enque_raw();  // assembles recoil forces, exits before dynamics (dt=0)
         err |= W.ocl.finishRaw();

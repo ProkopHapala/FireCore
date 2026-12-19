@@ -2000,10 +2000,14 @@ class MolecularDynamics(OpenCLBase):
             nPBC = getattr(self, 'nPBC', (0, 0, 0))
             if any(int(v) != 0 for v in nPBC):
                 nx, ny, nz = (int(nPBC[0]), int(nPBC[1]), int(nPBC[2]))
+                npbc = (2 * nx + 1) * (2 * ny + 1) * (2 * nz + 1)
+                if npbc > 254:
+                    raise ValueError(f"pack_system(): npbc={npbc} exceeds 8-bit exclusion image range [1..254]")
                 ipbc0 = nx + (2 * nx + 1) * (ny + (2 * ny + 1) * nz)  # zero-shift image index, x-inner/z-outer
                 rows = excl_arr.reshape(-1, 16)
                 mask = (rows != -1) & ((rows.astype(np.uint32) & np.uint32(0xFF000000)) == 0)
-                rows[mask] = (np.int32((ipbc0 + 1) << 24) | rows[mask])
+                encoded = (np.uint32(ipbc0 + 1) << np.uint32(24)) | (rows[mask].astype(np.uint32) & np.uint32(0x00FFFFFF))
+                rows[mask] = encoded.astype(np.int32)
             offset_excl = iSys * natoms * 16 * np.int32().itemsize
             self.toGPU('excl', excl_arr, byte_offset=offset_excl)
         # PN SR records (atom stride float4); required when PN dispatch is configured — zero-filled otherwise

@@ -49,6 +49,7 @@ typedef struct __attribute__ ((packed)){
 #define  float2Zero  (float3){0.f,0.f,0.f}
 
 #define EXCL_MAX 16
+#define CVF_REDUCE_WG 128
 
 #define R2SAFE          1e-4f
 #define COULOMB_CONST   14.3996448915f       // [ eV*Ang/e^2 ]
@@ -444,27 +445,9 @@ __kernel void evalAngles_UFF(
         float4 REQk = REQs[i0a + ka];
         float4 REQik = mixREQ_arithmetic(REQi, REQk); // Use correct mixing rule
 
-        // Use C++ Prokop reconstruction: dp = ik = ji - jk
-        // Vec3d dp; dp.set_lincomb( (1./qij.w), qij.f, (-1./qkj.w), qkj.f );
-        // Note: C++ qij.f is vector ji. So this is (1/lij)*ji - (1/lkj)*kj = r_ji - r_jk = r_ji + r_jk = r_ik ? Needs verification.
-        // Let's assume this formula calculates the ik vector correctly *without* PBC initially.
-        float3 dp_ik = (qij.xyz / qij.w) - (qkj.xyz / qkj.w); // Vector ik = ji - ki ? No, kj. ji - kj = ik. Seems correct.
-
-        // Add PBC shift: shift(ik) = shift(jk) - shift(ji)
-        // Need neighbor slots for i and k relative to central atom j (ja)
-        // This still requires lookup if we don't pass slots/use apos.
-        // Let's assume slots are looked up here (suboptimal but matches C++ possibility).
-        int4 ngC_ja = neighCell[i0a + ja];
-        int4 nbor_ja= neighs   [i0a + ja];
-        int in_slot = -1, kn_slot = -1;
-        if(nbor_ja.x == ia) in_slot=0; else if(nbor_ja.y == ia) in_slot=1; else if(nbor_ja.z == ia) in_slot=2; else if(nbor_ja.w == ia) in_slot=3;
-        if(nbor_ja.x == ka) kn_slot=0; else if(nbor_ja.y == ka) kn_slot=1; else if(nbor_ja.z == ka) kn_slot=2; else if(nbor_ja.w == ka) kn_slot=3;
-
-        float3 shift_ji = (float3){0.0f,0.0f,0.0f};
-        float3 shift_jk = (float3){0.0f,0.0f,0.0f};
-        if(in_slot != -1) { int ipbc_ji = ((int*)&ngC_ja)[in_slot]; if(ipbc_ji>=0 && ipbc_ji<npbc) shift_ji = pbc_shifts[ipbc_ji].xyz; }
-        if(kn_slot != -1) { int ipbc_jk = ((int*)&ngC_ja)[kn_slot]; if(ipbc_jk>=0 && ipbc_jk<npbc) shift_jk = pbc_shifts[ipbc_jk].xyz; }
-        dp_ik += (shift_jk - shift_ji); // Apply combined shift
+        // hneigh vectors qij/qkj already include PBC shifts from evalBondsAndHNeigh_UFF (matches CPU UFF.h::evalAngle_Prokop)
+        float3 dp_ik = (qij.xyz / qij.w) - (qkj.xyz / qkj.w);
+        // NOTE: removed redundant (shift_jk - shift_ji) addition — qij/qkj already carry the PBC bond shifts, so adding them again double-shifted 1-3 PBC distances.
 
         float R2damp = Rdamp * Rdamp;
         float4 fnb = getLJQH(dp_ik, REQik, R2damp);
@@ -620,21 +603,8 @@ __kernel void evalDihedrals_UFF(
         float4 REQl = REQs[i0a + la];
         float4 REQil = mixREQ_arithmetic(REQi, REQl); // Use correct mixing rule
 
-        // Use C++ Prokop reconstruction: dp = il = -ji + jk - lk
-        // Vec3d dp; dp.set_lincomb( (1./q12.w), (-1./q43.w), (-1./q32.w), q12.f, q43.f, q32.f );
-        // Let's re-evaluate: (1/lji)*ji + (-1/llk)*lk + (-1/lkj)*kj
-        // = r_ji - r_lk - r_kj = r_ji + r_kl + r_jk = r_ik + r_kl = r_il. Seems correct.
+        // hneigh vectors q12/q32/q43 already include PBC shifts from evalBondsAndHNeigh_UFF (matches CPU UFF.h::evalDihedral_Prokop)
         float3 dp_il = (q12.xyz / q12.w) - (q43.xyz / q43.w) - (q32.xyz / q32.w);
-
-        // Add PBC shift: shift(il) = shift(ij) + shift(jk) + shift(kl) = -shift(ji) + shift(jk) - shift(lk)
-        // Need neighbor slots to find cell indices for ji, kj, lk bonds. Requires lookups.
-        // Look up slots for (i relative to j), (k relative to j), (l relative to k)
-        int4 ngC_ja = neighCell[i0a + ja]; int4 nbor_ja = neighs[i0a + ja];
-        int4 ngC_ka = neighCell[i0a + ka]; int4 nbor_ka = neighs[i0a + ka];
-        int in_slot_j = -1, kn_slot_j = -1, ln_slot_k = -1;
-        // Find slots... (lookup logic omitted for brevity - assume we get them)
-        // float3 shift_ji = ...; float3 shift_jk = ...; float3 shift_lk = ...;
-        // dp_il += (-shift_ji + shift_jk - shift_lk); // Apply combined shift
 
         float R2damp = Rdamp * Rdamp;
         float4 fnb = getLJQH(dp_il, REQil, R2damp);
@@ -957,7 +927,9 @@ __kernel void updateAtomsMMFFf4(
             cK = max( cK, (float4){0.0f,0.0f,0.0f,0.0f} );
             const float3 fc = (cons.xyz - pe.xyz)*cK.xyz;
             fe.xyz += fc; // add constraint force
-            if(iS==0){printf( "GPU::constr[ia=%i|iS=%i] (%g,%g,%g|K=%g) fc(%g,%g,%g) cK(%g,%g,%g)\n", iG, iS, cons.x,cons.y,cons.z,cons.w, fc.x,fc.y,fc.z , cK.x, cK.y, cK.z ); }
+            #if DBG_UFF > 1
+            if(iS==IDBG_SYS){printf( "GPU::constr[ia=%i|iS=%i] (%g,%g,%g|K=%g) fc(%g,%g,%g) cK(%g,%g,%g)\n", iG, iS, cons.x,cons.y,cons.z,cons.w, fc.x,fc.y,fc.z , cK.x, cK.y, cK.z ); }
+            #endif
         }
     }
 
@@ -997,6 +969,61 @@ __kernel void updateAtomsMMFFf4(
     avel[iaa] = ve;   // store velocity
     apos[iaa] = pe;   // store position
 
+}
+
+__kernel void reduceClearCVF(
+    const int         nvec,
+    __global float4*  cvfs,
+    __global float4*  cvfSum
+){
+    const int lid = get_local_id(0);
+    const int iS  = get_global_id(1);
+    const int i0  = iS*nvec;
+    __local float4 lsum[CVF_REDUCE_WG];
+    __local int    lbad[CVF_REDUCE_WG];
+    float4 acc = float4Zero;
+    int    ibad = 0;
+    for(int i=lid; i<nvec; i+=CVF_REDUCE_WG){
+        const int ia = i0+i;
+        const float4 q = cvfs[ia];
+        acc.x += q.x;
+        acc.y += q.y;
+        acc.z += q.z;
+        if( !( isfinite(q.x) && isfinite(q.y) && isfinite(q.z) ) ){
+            const int ib = i+1;
+            if( (ibad==0) || (ib<ibad) ) ibad=ib;
+        }
+        cvfs[ia] = float4Zero;
+    }
+    lsum[lid] = acc;
+    lbad[lid] = ibad;
+    barrier(CLK_LOCAL_MEM_FENCE);
+    for(int stride=CVF_REDUCE_WG/2; stride>0; stride>>=1){
+        if(lid<stride){
+            lsum[lid].x += lsum[lid+stride].x;
+            lsum[lid].y += lsum[lid+stride].y;
+            lsum[lid].z += lsum[lid+stride].z;
+            const int ba=lbad[lid], bb=lbad[lid+stride];
+            lbad[lid] = (ba==0) ? bb : ( (bb==0) ? ba : min(ba,bb) );
+        }
+        barrier(CLK_LOCAL_MEM_FENCE);
+    }
+    if(lid==0){
+        float4 out = lsum[0];
+        out.w = (float)lbad[0];
+        cvfSum[iS] = out;
+    }
+}
+
+__kernel void applyBrakes(
+    const int         nvec,
+    __global float4*  avel,
+    __global int*     brakeMask
+){
+    const int iG = get_global_id(0);
+    if(iG>=nvec) return;
+    const int iS = get_global_id(1);
+    if(brakeMask[iS]!=0) avel[iG+iS*nvec] = float4Zero;
 }
 
 
@@ -1359,11 +1386,11 @@ __kernel void getNonBond_ex2(
                     for(int iz=0; iz<nzim; iz++){
                         for(int iy=0; iy<nyim; iy++){
                             for(int ix=0; ix<nxim; ix++){
-                                const int jac = ((ipbc+1)<<24) | ja;  // host encodes central image as (ipbc0+1)<<24
-                                while( (jex!=-1) && ((jex&0xFFFFFF)==ja) && (jex<jac) ){
+                                const uint jac = (((uint)(ipbc+1))<<24) | (uint)ja;  // host encodes central image as (ipbc0+1)<<24
+                                while( (jex!=-1) && ((jex&0xFFFFFF)==ja) && (((uint)jex)<jac) ){
                                     if(iex<iex_end){ iex++; jex=excl[iex]; }else{ jex=-1; break; }
                                 }
-                                if((jex!=jac) && !((ja==iG) && (ipbc==ipbc0))){
+                                if((((uint)jex)!=jac) && !((ja==iG) && (ipbc==ipbc0))){
                                     float4 fij = getLJQH( dp, REQK, R2damp );  // calculate non-bonded force between atoms using LJQH potential
                                     fij.xyz = clampForce(fij.xyz, Fmax2);      // pair cap — same role as CPU bClampNonBonded
                                     fij.w  *= 0.5f;                            // half-share per directed visit; both endpoints sum to one pair energy
@@ -1862,11 +1889,11 @@ __kernel void getNonBond_GridFF_Bspline_ex2(
                     for(int iz=-nPBC.z; iz<=nPBC.z; iz++){
                         for(int iy=-nPBC.y; iy<=nPBC.y; iy++){
                             for(int ix=-nPBC.x; ix<=nPBC.x; ix++){
-                                const int jac = ((ipbc+1)<<24) | ja;
-                                while(jex!=-1 && (jex&0xFFFFFF)==ja && jex<jac){
+                                const uint jac = (((uint)(ipbc+1))<<24) | (uint)ja;
+                                while(jex!=-1 && (jex&0xFFFFFF)==ja && ((uint)jex)<jac){
                                     jex = (iex<iex_end) ? excl[++iex] : -1;
                                 }
-                                if(jex!=jac && !((ja==iG)&&(ipbc==ipbc0))){
+                                if(((uint)jex)!=jac && !((ja==iG)&&(ipbc==ipbc0))){
                                     float4 fij = getLJQH( dp, REQK, R2damp );  // calculate non-bonded force between atoms using LJQH potential
                                     fe += fij;
                                 }

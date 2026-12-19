@@ -87,6 +87,7 @@ typedef struct __attribute__ ((packed)){
 #define  float2Zero  (float3){0.f,0.f,0.f}
 
 #define EXCL_MAX 16
+#define CVF_REDUCE_WG 128
 
 #define R2SAFE          1e-4f
 #define COULOMB_CONST   14.3996448915f       // [ eV*Ang/e^2 ]
@@ -159,7 +160,8 @@ inline float evalPiAling( const float3 h1, const float3 h2,  float K, __private 
     hf1 = h2 - h1*c;       // component of h2 perpendicular to h1
     hf2 = h1 - h2*c;       // component of h1 perpendicular to h2
     bool sign = c<0; if(sign) c=-c; // if angle is > 90 deg we need to flip the sign of force
-    float E    = -K*c;     // energy is -K*cos(a)
+    //float E    = -K*c;   // BUG: missing +K offset vs CPU Forces.h::evalPiAling (E = K*(1-c))
+    float E    = K*(1.0f - c); // matches CPU Forces.h::evalPiAling: zero energy at parallel alignment c=1
     float fang =  K;       // force magnitude
     if(sign)fang=-fang;    // flip the sign of force if angle is > 90 deg
     hf1 *= fang;           // force on atom a
@@ -1317,7 +1319,8 @@ __kernel void updateAtomsMMFFf4(
     float Flimit = MDpars.y;      // unified ABI with UFF.cl: MDpars=(dt,Flimit,velocity damping,cf); .z is velocity damping only
     if(Flimit>0){
         float fr2 = dot(fe.xyz,fe.xyz);  // squared force
-        if( fr2 > (Flimit*Flimit) ){  fe.xyz*=(Flimit/sqrt(fr2)); }  // if force is too big, we scale it down to Flimit
+        // clamp only finite over-limit forces; NaN/Inf must propagate into cvf so host reduction fails loudly (matches UFF.cl)
+        if( isfinite(fr2) && (fr2 > (Flimit*Flimit)) ){  fe.xyz*=(Flimit/sqrt(fr2)); }  // if force is too big, we scale it down to Flimit
     }
 
     // =============== FORCE DONE
@@ -1541,6 +1544,61 @@ __kernel void getNonBond(
 
     //if(iG==0){ printf( "GPU::updateAtomsMMFFf4() END\n" ); }
 
+}
+
+__kernel void reduceClearCVF(
+    const int         nvec,
+    __global float4*  cvfs,
+    __global float4*  cvfSum
+){
+    const int lid = get_local_id(0);
+    const int iS  = get_global_id(1);
+    const int i0  = iS*nvec;
+    __local float4 lsum[CVF_REDUCE_WG];
+    __local int    lbad[CVF_REDUCE_WG];
+    float4 acc = float4Zero;
+    int    ibad = 0;
+    for(int i=lid; i<nvec; i+=CVF_REDUCE_WG){
+        const int ia = i0+i;
+        const float4 q = cvfs[ia];
+        acc.x += q.x;
+        acc.y += q.y;
+        acc.z += q.z;
+        if( !( isfinite(q.x) && isfinite(q.y) && isfinite(q.z) ) ){
+            const int ib = i+1;
+            if( (ibad==0) || (ib<ibad) ) ibad=ib;
+        }
+        cvfs[ia] = float4Zero;
+    }
+    lsum[lid] = acc;
+    lbad[lid] = ibad;
+    barrier(CLK_LOCAL_MEM_FENCE);
+    for(int stride=CVF_REDUCE_WG/2; stride>0; stride>>=1){
+        if(lid<stride){
+            lsum[lid].x += lsum[lid+stride].x;
+            lsum[lid].y += lsum[lid+stride].y;
+            lsum[lid].z += lsum[lid+stride].z;
+            const int ba=lbad[lid], bb=lbad[lid+stride];
+            lbad[lid] = (ba==0) ? bb : ( (bb==0) ? ba : min(ba,bb) );
+        }
+        barrier(CLK_LOCAL_MEM_FENCE);
+    }
+    if(lid==0){
+        float4 out = lsum[0];
+        out.w = (float)lbad[0];
+        cvfSum[iS] = out;
+    }
+}
+
+__kernel void applyBrakes(
+    const int         nvec,
+    __global float4*  avel,
+    __global int*     brakeMask
+){
+    const int iG = get_global_id(0);
+    if(iG>=nvec) return;
+    const int iS = get_global_id(1);
+    if(brakeMask[iS]!=0) avel[iG+iS*nvec] = float4Zero;
 }
 
 
@@ -2328,11 +2386,11 @@ __kernel void getNonBond_ex2(
                     for(int iz=-nPBC.z; iz<=nPBC.z; iz++){
                         for(int iy=-nPBC.y; iy<=nPBC.y; iy++){
                             for(int ix=-nPBC.x; ix<=nPBC.x; ix++){
-                                const int jac = ((ipbc+1)<<24) | ja;
-                                while(jex!=-1 && (jex&0xFFFFFF)==ja && jex<jac){
+                                const uint jac = (((uint)(ipbc+1))<<24) | (uint)ja;
+                                while(jex!=-1 && (jex&0xFFFFFF)==ja && ((uint)jex)<jac){
                                     jex = (iex<iex_end) ? excl[++iex] : -1;
                                 }
-                                if(jex!=jac && !((ja==iG)&&(ipbc==ipbc0))){
+                                if(((uint)jex)!=jac && !((ja==iG)&&(ipbc==ipbc0))){
                                 #if DBG_NB
                                     if( (iS==DBG_NB_IS) && (iG==DBG_NB_IG) ){
                                         float r2 = dot(dp,dp);
@@ -3513,11 +3571,11 @@ __kernel void getNonBond_GridFF_Bspline_ex2(
                     for(int iz=-nPBC.z; iz<=nPBC.z; iz++){
                         for(int iy=-nPBC.y; iy<=nPBC.y; iy++){
                             for(int ix=-nPBC.x; ix<=nPBC.x; ix++){
-                                const int jac = ((ipbc+1)<<24) | ja;
-                                while(jex!=-1 && (jex&0xFFFFFF)==ja && jex<jac){
+                                const uint jac = (((uint)(ipbc+1))<<24) | (uint)ja;
+                                while(jex!=-1 && (jex&0xFFFFFF)==ja && ((uint)jex)<jac){
                                     jex = (iex<iex_end) ? excl[++iex] : -1;
                                 }
-                                if(jex!=jac && !((ja==iG)&&(ipbc==ipbc0))){
+                                if(((uint)jex)!=jac && !((ja==iG)&&(ipbc==ipbc0))){
                                     float4 fij = getLJQH( dp, REQK, R2damp );  // calculate non-bonded force between atoms using LJQH potential
                                     fe += fij;
                                 }

@@ -83,7 +83,7 @@ class OCL_MM: public OCLsystem { public:
     // OpenCL buffers and textures ids
     int ibuff_atoms=-1,ibuff_aforces=-1,ibuff_neighs=-1,ibuff_neighCell=-1,ibuff_excl=-1;
     int ibuff_srParams=-1;   // PN short-range records xyz=(eAmp0,eAmp1,realWeight),w=0, atom-stride float4, resident like REQs
-    int ibuff_avel=-1,ibuff_cvf=-1, ibuff_neighForce=-1,  ibuff_bkNeighs=-1, ibuff_bkNeighs_new=-1;
+    int ibuff_avel=-1,ibuff_cvf=-1, ibuff_cvfsum=-1, ibuff_brakemask=-1, ibuff_neighForce=-1,  ibuff_bkNeighs=-1, ibuff_bkNeighs_new=-1;
     int ibuff_REQs=-1, ibuff_MMpars=-1, ibuff_BLs=-1,ibuff_BKs=-1,ibuff_Ksp=-1, ibuff_Kpp=-1;   // MMFFf4 params
     int ibuff_lvecs=-1, ibuff_ilvecs=-1,ibuff_MDpars=-1,ibuff_TDrive=-1, ibuff_pbcshifts=-1; 
     int ibuff_constr=-1;
@@ -187,6 +187,8 @@ class OCL_MM: public OCLsystem { public:
         newTask( "updateGroups"           ,program_relax, 1);
         newTask( "groupForce"             ,program_relax, 2);
         newTask( "updateAtomsMMFFf4"      ,program_relax, 2);
+        newTask( "reduceClearCVF"         ,program_relax, 2);
+        newTask( "applyBrakes"            ,program_relax, 2);
         newTask( "printOnGPU"             ,program_relax, 2);
 
         newTask( "getSurfMorse"           ,program_relax, 2);
@@ -413,6 +415,8 @@ class OCL_MM: public OCLsystem { public:
         ibuff_bkNeighs_new = newBuffer( "bkNeighs_new", nSystems*nvecs, sizeof(int4  ), 0, CL_MEM_READ_ONLY  );   
         ibuff_avel       = newBuffer( "avel",       nSystems*nvecs,     sizeof(float4), 0, CL_MEM_READ_WRITE );     // atoms velocities (x,y,z,m)
         ibuff_cvf        = newBuffer( "cvf",        nSystems*nvecs ,    sizeof(float4), 0, CL_MEM_READ_WRITE );
+        ibuff_cvfsum     = newBuffer( "cvfsum",     nSystems,           sizeof(float4), 0, CL_MEM_READ_WRITE );
+        ibuff_brakemask  = newBuffer( "brakemask",  nSystems,           sizeof(int   ), 0, CL_MEM_READ_ONLY  );
         ibuff_neighForce = newBuffer( "neighForce", nSystems*nbkng,     sizeof(float4), 0, CL_MEM_READ_WRITE );
 
         ibuff_MMpars     = newBuffer( "MMpars",     nSystems*nnode,  sizeof(int4),   0, CL_MEM_READ_ONLY  );
@@ -949,6 +953,39 @@ class OCL_MM: public OCLsystem { public:
         // __global float4*  MDparams,     // 10 // MD parameters (dt,damp,Flimit)
         // __global float4*  TDrives,       // 11 // Thermal driving (T,gamma_damp,seed,?)
         // __global cl_Mat3* bboxes        // 12 // bounding box (xmin,ymin,zmin)(xmax,ymax,zmax)(kx,ky,kz)
+    }
+
+    OCLtask* setup_reduceClearCVF( int na, int nNode, OCLtask* task=0 ){
+        if(task==0) task = getTask("reduceClearCVF");
+        if(!task){ printf("ERROR in OCL_MM::setup_reduceClearCVF(): task missing => Exit()\n"); exit(1); }
+        int nvec = na+nNode;
+        task->local.x  = 128;
+        task->global.x = 128;
+        task->global.y = nSystems;
+        useKernel( task->ikernel );
+        int err=0;
+        err |= _useArg   ( nvec          );
+        err |= useArgBuff( ibuff_cvf     );
+        err |= useArgBuff( ibuff_cvfsum  );
+        OCL_checkError(err, "setup_reduceClearCVF");
+        return task;
+    }
+
+    OCLtask* setup_applyBrakes( int na, int nNode, OCLtask* task=0 ){
+        if(task==0) task = getTask("applyBrakes");
+        if(!task){ printf("ERROR in OCL_MM::setup_applyBrakes(): task missing => Exit()\n"); exit(1); }
+        int nvec = na+nNode;
+        const int nloc=32;
+        task->local.x  = nloc;
+        task->global.x = ((nvec+nloc-1)/nloc)*nloc;
+        task->global.y = nSystems;
+        useKernel( task->ikernel );
+        int err=0;
+        err |= _useArg   ( nvec            );
+        err |= useArgBuff( ibuff_avel      );
+        err |= useArgBuff( ibuff_brakemask );
+        OCL_checkError(err, "setup_applyBrakes");
+        return task;
     }
 
     void printOnGPU( int isys, int4 mask=int4{1,1,1,1}, OCLtask* task=0 ){

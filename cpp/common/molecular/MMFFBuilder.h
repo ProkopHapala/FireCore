@@ -3727,11 +3727,11 @@ static inline int pn_ijk_to_ipbc( int ix, int iy, int iz, Vec3i nPBC ){
     const int nxim = 2*nPBC.x+1, nyim = 2*nPBC.y+1;
     return (ix + nPBC.x) + nxim*((iy + nPBC.y) + nyim*(iz + nPBC.z));
 }
-/// PN kernel exclusion key: ((ipbc+1)<<24)|atom. Signed int32 headroom requires npbc<=127.
+/// PN kernel exclusion key: ((uint)(ipbc+1)<<24)|atom. Unsigned byte keeps 0x00=plain and 0xFF=-1 sentinel, so npbc<=254.
 static inline int pn_encode_excl( int ja, int ipbc ){
     if(ja<0 || ja>=0x1000000){ printf("ERROR pn_encode_excl: atom %i out of 24-bit range => Exit()\n", ja); exit(1); }
-    if(ipbc<0 || ipbc>=127){ printf("ERROR pn_encode_excl: ipbc=%i outside signed-safe [0,126] => Exit()\n", ipbc); exit(1); }
-    return ((ipbc+1)<<24) | ja;
+    if(ipbc<0 || ipbc>=254){ printf("ERROR pn_encode_excl: ipbc=%i outside uint8-safe [0,253] => Exit()\n", ipbc); exit(1); }
+    return (int)((((unsigned int)(ipbc+1))<<24) | (unsigned int)ja);
 }
 /// Atom-major then image-minor (required by GPU merge walk in relax_nonbond_pn.cl).
 static inline bool pn_excl_less( int a, int b ){

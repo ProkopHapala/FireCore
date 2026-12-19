@@ -1,9 +1,7 @@
 // relax_epair.cl — split PN short-range epair gather. Compose after EpairSR.cl and build with -DSR_EVAL=getSR4_EF.
 // PBC: image traversal is generalized over nPBC extents (x-inner,y-mid,z-outer enumeration matching
-// relax_nonbond_pn.cl). Exclusion rows carry image-aware keys (ipbc<<24)|atom in PBC mode and plain
-// atom ids in non-PBC mode; rows are sorted atom-major then image-minor. Limitation: at most one
-// exclusion entry per (destination,source-atom) pair can match — multi-image exclusions of the same
-// atom pair (cells smaller than bond lengths) are not yet supported by the single-cursor comparison.
+// relax_nonbond_pn.cl). Exclusion rows carry image-aware keys ((uint)(ipbc+1)<<24)|atom in PBC mode and plain
+// atom ids in non-PBC mode; rows are sorted atom-major then image-minor (unsigned uint key order, npbc<=254).
 
 typedef struct __attribute__ ((packed)){
     float4 a;
@@ -132,14 +130,16 @@ __kernel void addEpairPN_ex2(
                         for(int iz=0; iz<nzim; iz++){
                             for(int iy=0; iy<nyim; iy++){
                                 for(int ix=0; ix<nxim; ix++){
-                                    const int jac = ((ipbc+1)<<24)|ja;
-                                    while((jex!=-1) && ((jex&0xFFFFFF)==ja) && (jex<jac)){
+                                    const uint jac = (((uint)(ipbc+1))<<24)|(uint)ja;
+                                    while((jex!=-1) && ((jex&0xFFFFFF)==ja) && (((uint)jex)<jac)){
                                         if(iex<iex_end){ iex++; jex=excl[iex]; }else{ jex=-1; break; }
                                     }
-                                    if(jex!=jac){
-                                        float4 fij  = SR_EVAL( dp, A, B, iSRcut2 );
-                                        fij.w      *= 0.5f;  // half per directed visit; force lanes remain full endpoint contributions
-                                        fe         += fij;
+                                    if(((uint)jex)!=jac){
+                                        if(dot(dp,dp)*iSRcut2 < 1.0f){  // squared-distance pre-filter, same test as the fused kernel and SR4 evaluator; saves sqrt+evaluator entry for out-of-cutoff pairs
+                                            float4 fij  = SR_EVAL( dp, A, B, iSRcut2 );
+                                            fij.w      *= 0.5f;  // half per directed visit; force lanes remain full endpoint contributions
+                                            fe         += fij;
+                                        }
                                     }
                                     ipbc++;
                                     dp += lvec.a.xyz;
@@ -150,9 +150,11 @@ __kernel void addEpairPN_ex2(
                         }
                     }else{
                         if(jex!=ja){
-                            float4 fij  = SR_EVAL( dp0, A, B, iSRcut2 );
-                            fij.w      *= 0.5f;  // half per directed visit; force lanes remain full endpoint contributions
-                            fe         += fij;
+                            if(dot(dp0,dp0)*iSRcut2 < 1.0f){  // squared-distance pre-filter, same test as the fused kernel and SR4 evaluator
+                                float4 fij  = SR_EVAL( dp0, A, B, iSRcut2 );
+                                fij.w      *= 0.5f;  // half per directed visit; force lanes remain full endpoint contributions
+                                fe         += fij;
+                            }
                         }
                     }
                 }

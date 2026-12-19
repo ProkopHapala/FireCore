@@ -129,6 +129,8 @@ public:
     // --- Buffers for atom updates (shared with MM path naming)
     int ibuff_avel      = -1; // velocities (x,y,z,m)
     int ibuff_cvf       = -1; // accumulators for FIRE damping { |f|^2, |v|^2, <f|v>, 0 }
+    int ibuff_cvfsum    = -1; // per-system reduced cvf summaries
+    int ibuff_brakemask = -1; // per-system velocity-brake mask
     int ibuff_constr    = -1; // constraints target positions (x,y,z,K)
     int ibuff_constrK   = -1; // constraint stiffness (kx,ky,kz,unused)
     int ibuff_MDpars    = -1; // per-system MD parameters (dt, damp, Flimit, reserved)
@@ -144,6 +146,8 @@ public:
     OCLtask* task_evalInversions= nullptr;
     OCLtask* task_assemble      = nullptr;
     OCLtask* task_updateAtoms   = nullptr;
+    OCLtask* task_reduceCVF     = nullptr;
+    OCLtask* task_applyBrakes   = nullptr;
     OCLtask* task_clear_fapos   = nullptr;
     OCLtask* task_clear_fint    = nullptr;
     OCLtask* task_NBFF = nullptr;
@@ -241,6 +245,8 @@ public:
         newTask("evalInversions_UFF",     program, 2, (size_t4){0,0,0,0}, (size_t4){32,1,1,1} );
         newTask("assembleForces_UFF",     program, 2, (size_t4){0,0,0,0}, (size_t4){32,1,1,1} );
         newTask("updateAtomsMMFFf4",      program, 2, (size_t4){0,0,0,0}, (size_t4){32,1,1,1} );
+        newTask("reduceClearCVF",         program, 2, (size_t4){0,0,0,0}, (size_t4){128,1,1,1} );
+        newTask("applyBrakes",            program, 2, (size_t4){0,0,0,0}, (size_t4){32,1,1,1} );
         newTask("getNonBond",             program, 2, (size_t4){0,0,0,0}, (size_t4){32,1,1,1});
         newTask("getNonBond_ex2",         program, 2, (size_t4){0,0,0,0}, (size_t4){32,1,1,1});
         newTask("getNonBond_GridFF_Bspline", program, 2, (size_t4){0,0,0,0}, (size_t4){32,1,1,1});
@@ -319,6 +325,8 @@ public:
         // Note: For UFF we do not use pi orbitals; vectors count equals atoms count per system
         ibuff_avel     = newBuffer("avel",      nAtomsTot, sizeof(cl_float4), 0, CL_MEM_READ_WRITE);
         ibuff_cvf      = newBuffer("cvf",       nAtomsTot, sizeof(cl_float4), 0, CL_MEM_READ_WRITE);
+        ibuff_cvfsum   = newBuffer("cvfsum",    nSystems,  sizeof(cl_float4), 0, CL_MEM_READ_WRITE);
+        ibuff_brakemask= newBuffer("brakemask", nSystems,  sizeof(cl_int),    0, CL_MEM_READ_ONLY );
         ibuff_constr   = newBuffer("constr",    nAtomsTot, sizeof(cl_float4), 0, CL_MEM_READ_WRITE);
         ibuff_constrK  = newBuffer("constrK",   nAtomsTot, sizeof(cl_float4), 0, CL_MEM_READ_WRITE);
         ibuff_MDpars   = newBuffer("MDpars",    nSystems,  sizeof(cl_float4), 0, CL_MEM_READ_ONLY );
@@ -713,6 +721,46 @@ public:
         return task_updateAtoms;
     }
 
+    OCLtask* setup_reduceClearCVF(int natoms, int nNode=0){
+        if(!task_reduceCVF){ task_reduceCVF = getTask("reduceClearCVF"); }
+        if(!task_reduceCVF){ printf("ERROR in OCL_UFF::setup_reduceClearCVF(): task missing => Exit()\n"); exit(1); }
+        int nvec = natoms+nNode;
+        task_reduceCVF->local.x  = 128;
+        task_reduceCVF->global.x = 128;
+        task_reduceCVF->global.y = nSystems;
+        useKernel( task_reduceCVF->ikernel );
+        int err=0;
+        err |= _useArg   ( nvec           ); OCL_checkError(err, "setup_reduceClearCVF.arg 0");
+        err |= useArgBuff( ibuff_cvf      ); OCL_checkError(err, "setup_reduceClearCVF.arg 1");
+        err |= useArgBuff( ibuff_cvfsum   ); OCL_checkError(err, "setup_reduceClearCVF.arg 2");
+        OCL_checkError(err, "OCL_UFF::setup_reduceClearCVF");
+        return task_reduceCVF;
+    }
+
+    OCLtask* setup_applyBrakes(int natoms, int nNode=0){
+        if(!task_applyBrakes){ task_applyBrakes = getTask("applyBrakes"); }
+        if(!task_applyBrakes){ printf("ERROR in OCL_UFF::setup_applyBrakes(): task missing => Exit()\n"); exit(1); }
+        int nvec = natoms+nNode;
+        const int nloc=32;
+        task_applyBrakes->local.x  = nloc;
+        task_applyBrakes->global.x = roundUpLocal(nvec, nloc);
+        task_applyBrakes->global.y = nSystems;
+        useKernel( task_applyBrakes->ikernel );
+        int err=0;
+        err |= _useArg   ( nvec            ); OCL_checkError(err, "setup_applyBrakes.arg 0");
+        err |= useArgBuff( ibuff_avel      ); OCL_checkError(err, "setup_applyBrakes.arg 1");
+        err |= useArgBuff( ibuff_brakemask ); OCL_checkError(err, "setup_applyBrakes.arg 2");
+        OCL_checkError(err, "OCL_UFF::setup_applyBrakes");
+        return task_applyBrakes;
+    }
+
+    bool needFintClear() const {
+        if(!bUFF_assemble) return false;
+        return ( (nAngles    >0) && !bUFF_angles     )
+             ||( (nDihedrals >0) && !bUFF_dihedrals  )
+             ||( (nInversions>0) && !bUFF_inversions );
+    }
+
     void eval(bool bClearForce = true) {
         // Hot path — mute by default (was dumping every step even at host verbosity 0).
         // bUFF_bonds      &= nBonds>0;
@@ -724,13 +772,13 @@ public:
         // This function enqueues all the kernels for a full UFF evaluation.
         if (bClearForce) {
             if(task_clear_fapos){ task_clear_fapos->enque(); }
-            if(task_clear_fint ){ task_clear_fint ->enque(); }
         }
-        if (bUFF_bonds      ){ task_evalBonds     ->enque(); }
-        if (bUFF_angles     ){ task_evalAngles    ->enque(); }
-        if (bUFF_dihedrals  ){ task_evalDihedrals ->enque(); }
-        if (bUFF_inversions ){ task_evalInversions->enque(); }
-        if (bUFF_assemble   ){ task_assemble      ->enque(); }
+        if (needFintClear() && task_clear_fint ){ task_clear_fint ->enque(); }
+        if (bUFF_bonds      && (nBonds     >0) ){ task_evalBonds     ->enque(); }
+        if (bUFF_angles     && (nAngles    >0) ){ task_evalAngles    ->enque(); }
+        if (bUFF_dihedrals  && (nDihedrals >0) ){ task_evalDihedrals ->enque(); }
+        if (bUFF_inversions && (nInversions>0) ){ task_evalInversions->enque(); }
+        if (bUFF_assemble   && (nAtoms     >0) ){ task_assemble      ->enque(); }
         //printf("OCL_UFF::eval() DONE\n");
     }
 
