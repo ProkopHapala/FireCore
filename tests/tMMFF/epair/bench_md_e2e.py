@@ -174,7 +174,7 @@ def run_one(system, mode, nSys, nsteps, nwarm, ff):
     fa = np.asarray(mmff.gpu_aforces)
     finite_pos = bool(np.isfinite(ap[:, :, :3]).all())
     finite_force = bool(np.isfinite(fa[:, :, :3]).all())
-    fmax = float(np.abs(fa[:, :, :3]).max())
+    fmax = float(np.linalg.norm(fa[:, :, :3].astype(np.float64), axis=2).max())   # P1.9: vector-norm max|F|, unified with trajectory scripts (was max abs component — up to sqrt(3)x smaller)
     print(f'post: finite_pos={finite_pos} finite_force={finite_force} Fmax={fmax:.6g}')
     if not finite_pos or not finite_force:
         print('FAIL: non-finite positions or forces after timed run'); return 1

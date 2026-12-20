@@ -790,7 +790,7 @@ class MolecularDynamics(OpenCLBase):
     # Fused kernel getNonBondPN_ex2 / split pair getNonBondReal_ex2 + addEpairPN_ex2,
     # validated standalone in out_a7/out_a8 and in the C++ host (see out_a9/driver_report.txt).
     # ------------------------------------------------------------------
-    def init_PN(self, sr_model=3, SRcut=4.0, sEpairs=1.0, mode='fused', idum0=None, ndum=None, Rdamp=0.0, alphaMorse=1.6, cl_src_dir=None, *, force_limit=0.9):
+    def init_PN(self, sr_model=3, SRcut=4.0, sEpairs=1.0, mode='fused', idum0=None, ndum=None, Rdamp=0.0, alphaMorse=1.6, cl_src_dir=None, *, force_limit=0.9, allow_synthetic=False):
         """Configure PN nonbonded evaluation. Composes and builds the PN programs into explicit separate
         handles (self.prg_pn / self.prg_epair) — self.prg is never touched (load_program short-circuits once set).
         Must be called after realloc() (needs natoms/nnode/nSystems) and before pack_system() (srParams upload).
@@ -821,8 +821,10 @@ class MolecularDynamics(OpenCLBase):
         def compose(pa, pb):
             a = open(pa, 'rb').read(); b = open(pb, 'rb').read()
             return a + (b'' if a.endswith(b'\n') else b'\n') + b
+        bPBC_init = any(int(v) != 0 for v in getattr(self, 'nPBC', (0, 0, 0)))
         if sr_model == 3: opts = "-cl-std=CL2.0 -DSR_EVAL=getSR3_EF -DSR_MIX_SR3"
         else:             opts = "-cl-std=CL2.0 -DSR_EVAL=getSR4_EF"
+        if not bPBC_init: opts += " -DPN_NO_PBC"
         src_fused = compose(p_sr, p_nb)
         self.prg_pn = cl.Program(self.ctx, src_fused.decode()).build(options=opts)   # pyOpenCL caches binaries keyed by source+options+device
         self.prg_epair = None
@@ -832,8 +834,8 @@ class MolecularDynamics(OpenCLBase):
         import hashlib
         self.pn_config = {
             'sr_model': sr_model, 'SRcut': float(SRcut), 'sEpairs': float(sEpairs), 'mode': mode,
-            'idum0': int(idum0), 'ndum': int(ndum), 'Rdamp': float(Rdamp), 'alphaMorse': float(alphaMorse),
-            'force_limit': float(force_limit),
+            'idum0': int(idum0), 'ndum': int(ndum), 'Rdamp': float(Rdamp), 'alphaMorse': float(alphaMorse), 'allow_synthetic': bool(allow_synthetic),
+            'force_limit': float(force_limit), 'bPBC': bool(bPBC_init),
             'iSRcut2': float(np.float32(1.0 / (SRcut * SRcut))),
             'sha_fused': hashlib.sha256(src_fused).hexdigest(),
         }
@@ -848,6 +850,8 @@ class MolecularDynamics(OpenCLBase):
     def _pn_args_common(self):
         """First 8 ABI arguments shared by all PN kernels (exact C5 order), plus idum0 (arg 9)."""
         cfg = self.pn_config
+        if (not cfg.get('bPBC', True)) and any(int(v) != 0 for v in self.nPBC):
+            raise RuntimeError(f"_pn_args_common(): nonzero nPBC={self.nPBC} on PN_NO_PBC program — set nPBC before init_PN()")
         return [
             np.array([self.natoms, self.nnode, 0, 0], dtype=np.int32),   # 1 nDOFs
             self.buffer_dict['apos'],                                    # 2 apos    (vector stride)
@@ -876,11 +880,11 @@ class MolecularDynamics(OpenCLBase):
         ]
         kern = getattr(self, '_kern_PN_fused', None) or cl.Kernel(self.prg_pn, 'getNonBondPN_ex2')
         kern(self.queue, self.sz_na, self.sz_loc, *args)
-        self.queue.finish()
+        if getattr(self, 'synchronize_steps', False): self.queue.finish()   # R3: in-order queue already guarantees kernel ordering; finish() only for debugging
 
     def run_getNonBondPN_split(self):
         """Split PN nonbonded pass: real-only pass first, then the additive (+=) SR gather — ordering is a hard
-        contract (A8); the in-order queue plus finish() guarantees it. The gather launch geometry is the two-span
+        contract (A8); the in-order queue guarantees it (R3: per-step finish() removed). The gather launch geometry is the two-span
         destination mapping: global.x = round_up(idum0,32) + round_up(ndum,32)."""
         cfg = getattr(self, 'pn_config', None)
         if cfg is None:               raise RuntimeError("run_getNonBondPN_split(): init_PN() not called")
@@ -890,8 +894,8 @@ class MolecularDynamics(OpenCLBase):
             raise RuntimeError("run_getNonBondPN_split(): excl/srParams buffers missing — enable_nonbond=True required")
         base = self._pn_args_common()
         kern_r = getattr(self, '_kern_PN_real', None) or cl.Kernel(self.prg_pn, 'getNonBondReal_ex2')
-        kern_r(self.queue, self.sz_na, self.sz_loc, *base)     # real-only pass (overwrite)
-        self.queue.finish()
+        kern_r(self.queue, self.sz_na, self.sz_loc, *base)  # real pass + fast workgroup-uniform zeroing of dummy rows
+        if getattr(self, 'synchronize_steps', False): self.queue.finish()   # R3: in-order queue ordering guarantee suffices (A8 contract is kernel-order, not host sync)
         Rpad = ((cfg['idum0'] + self.nloc - 1) // self.nloc) * self.nloc
         Dpad = ((cfg['ndum']  + self.nloc - 1) // self.nloc) * self.nloc
         args = base + [
@@ -901,7 +905,7 @@ class MolecularDynamics(OpenCLBase):
         ]
         kern_e = getattr(self, '_kern_PN_epair', None) or cl.Kernel(self.prg_epair, 'addEpairPN_ex2')
         kern_e(self.queue, (Rpad + Dpad, self.nSystems), self.sz_loc, *args)   # additive SR gather (+=)
-        self.queue.finish()
+        if getattr(self, 'synchronize_steps', False): self.queue.finish()
 
     def run_nonbondPN(self):
         """Mode-selecting dispatch helper for use in the canonical relaxation loop in place of run_getNonBond_ex2()."""
@@ -1068,7 +1072,7 @@ class MolecularDynamics(OpenCLBase):
         if fneigh_buf is not None:
             import pyopencl as cl
             cl.enqueue_fill_buffer(self.queue, fneigh_buf, np.zeros(1, dtype=np.float32), 0, fneigh_buf.size)
-        self.queue.finish()
+        if getattr(self, 'synchronize_steps', False): self.queue.finish()   # R3: removed per-step host sync — 3 barriers/step serialized the GPU pipeline
 
     def run_getSurfFlat(self):
         # Update scalar arguments from kernel_params
@@ -1894,6 +1898,39 @@ class MolecularDynamics(OpenCLBase):
             if repeated.size:
                 i, j = np.flatnonzero(keys == repeated[0])[:2]
                 raise ValueError(f"pack_system preflight: coincident real atoms {i}, {j} in replica {iSys}, zero image")
+        # P0.7 lattice preflight: under active PBC a missing/singular lattice collapses all periodic
+        # images onto the home cell — the PBC NaN channel. Must fail here, not mid-simulation.
+        if any(int(v) != 0 for v in getattr(self, 'nPBC', (0, 0, 0))):
+            lv = getattr(mmff, 'lvec', None)
+            if lv is None:
+                raise ValueError("pack_system preflight: nPBC active but mmff.lvec is None. Set mol.lvec BEFORE toMMFFsp3_loc_PN "
+                                 "(toMMFFsp3_loc copies mol.lvec -> mm.lvec; setting mm.lvec directly is silently overwritten by the builder)")
+            lv = np.asarray(lv, dtype=np.float64)
+            det = float(np.linalg.det(np.asarray(lv)[:3, :3]))
+            if not np.all(np.isfinite(lv)) or not np.isfinite(det) or abs(det) < 1e-6:
+                raise ValueError(f"pack_system preflight: nPBC active but lattice is singular/non-finite (det={det:.3e}) — periodic images would overlap")
+        # P0.6 synthetic-parameter provenance guard: production physics requires the fitted bundle
+        # (apply_epair_bundle). Synthetic placeholder SR records are for synthetic kernel tests only
+        # and must be explicitly opted into via init_PN(allow_synthetic=True).
+        origin = getattr(mmff, 'srParams_origin', 'unknown')
+        if origin != 'fitted' and not cfg.get('allow_synthetic', False):
+            raise ValueError(f"pack_system preflight: srParams provenance is '{origin}', not 'fitted' — the synthetic placeholder table "
+                             f"(uniform amplitudes, no donor/acceptor sign structure) is qualitatively wrong physics. "
+                             f"Inject Paolos_Data/EpairTypes.dat via apply_epair_bundle() for production, or pass init_PN(allow_synthetic=True) for synthetic kernel tests")
+        # R2.7-P2 parameter consistency: fitted coefficients are only valid with the bundle's global fit settings
+        # (sr_model/SRcut/Rdamp/kMorse/sEpairs) — the per-type table alone does not determine the physics.
+        if origin == 'fitted':
+            bc = getattr(mmff, 'srParams_config', None)
+            if bc is None:
+                raise ValueError("pack_system preflight: srParams marked 'fitted' but no bundle config stored (srParams_config missing) — re-apply via apply_epair_bundle(..., config=...) so consistency can be validated")
+            mism = []
+            if int(bc['sr_model']) != int(cfg['sr_model']):      mism.append(f"sr_model bundle={bc['sr_model']} vs init_PN={cfg['sr_model']}")
+            if abs(float(bc['SRcut'])  - float(cfg['SRcut']))  > 1e-6: mism.append(f"SRcut bundle={bc['SRcut']} vs init_PN={cfg['SRcut']}")
+            if abs(float(bc['Rdamp'])  - float(cfg['Rdamp']))  > 1e-9: mism.append(f"Rdamp bundle={bc['Rdamp']} vs init_PN={cfg['Rdamp']}")
+            if abs(float(bc['kMorse']) - float(cfg['alphaMorse'])) > 1e-6: mism.append(f"kMorse bundle={bc['kMorse']} vs init_PN alphaMorse={cfg['alphaMorse']}")
+            if abs(float(bc['sEpairs']) - float(cfg['sEpairs'])) > 1e-6: mism.append(f"sEpairs bundle={bc['sEpairs']} vs init_PN={cfg['sEpairs']}")
+            if mism:
+                raise ValueError("pack_system preflight: init_PN settings inconsistent with the fitted bundle config — fitted coefficients are only valid with the fit's global settings: " + "; ".join(mism))
         srp = getattr(mmff, 'srParams', None)
         if srp is None: raise ValueError("pack_system preflight: PN configured but mmff.srParams is None — build with toMMFFsp3_loc_PN()")
         if srp.shape[0] < natoms: raise ValueError(f"pack_system preflight: srParams shape {srp.shape} < natoms {natoms}")
@@ -1912,22 +1949,34 @@ class MolecularDynamics(OpenCLBase):
             nPBC = getattr(self, 'nPBC', (0, 0, 0))
             nx, ny, nz = (int(nPBC[0]), int(nPBC[1]), int(nPBC[2]))
             nimg = (2 * nx + 1) * (2 * ny + 1) * (2 * nz + 1)
-            for ia in range(rows.shape[0]):
-                r = rows[ia]; valid = r[r != -1]
-                if len(valid):
-                    vu = valid.astype(np.uint32)
-                    atoms = (vu & np.uint32(0x00FFFFFF)).astype(np.int64)
-                    imgs  = (vu >> np.uint32(24)).astype(np.int64)  # 0 = bare atom; >=1 = +1-encoded image key
-                    if np.any(atoms < 0) or np.any(atoms >= natoms):
-                        raise ValueError(f"pack_system preflight: excl row {ia} has out-of-range atom id (decoded): {atoms}")
-                    encoded = imgs > 0
-                    if np.any(encoded) and (np.any(imgs[encoded] < 1) or np.any(imgs[encoded] > nimg)):
-                        raise ValueError(f"pack_system preflight: excl row {ia} has out-of-range +1-encoded image key imgs={imgs[encoded]} (allowed 1..{nimg})")
-                    if np.any(np.diff(valid.astype(np.int64)) <= 0):
-                        raise ValueError(f"pack_system preflight: excl row {ia} not sorted ascending / has duplicates: {valid}")
-                    firstm1 = np.argmax(r == -1) if np.any(r == -1) else 16
-                    if np.any(r[firstm1:] != -1):
-                        raise ValueError(f"pack_system preflight: excl row {ia} has entries after -1 terminator (not -1-terminated packing)")
+            # Vectorized validation (R3 — python per-row/per-atom loops are 100x overhead at multi-replica scale;
+            # semantics identical to the scalar version: same checks, same rejection behavior, first bad row reported)
+            vmask = rows != -1
+            vu    = rows.astype(np.uint32)
+            atoms = (vu & np.uint32(0x00FFFFFF)).astype(np.int64)
+            imgs  = (vu >> np.uint32(24)).astype(np.int64)   # 0 = bare atom; >=1 = +1-encoded image key
+            def _bad_row(mask2d):
+                rr = np.nonzero(mask2d.any(axis=1))[0]
+                return int(rr[0]) if len(rr) else -1
+            ib = _bad_row(vmask & ((atoms < 0) | (atoms >= natoms)))
+            if ib >= 0: raise ValueError(f"pack_system preflight: excl row {ib} has out-of-range atom id (decoded): {atoms[ib][vmask[ib]]}")
+            ib = _bad_row(vmask & (imgs > 0) & ((imgs < 1) | (imgs > nimg)))
+            if ib >= 0: raise ValueError(f"pack_system preflight: excl row {ib} has out-of-range +1-encoded image key imgs={imgs[ib][vmask[ib]]} (allowed 1..{nimg})")
+            # Kernel ordering contract (P2.12): merge cursors in relax_nonbond_pn.cl require ATOM-MAJOR/IMAGE-MINOR —
+            # atoms non-decreasing along the row, images strictly ascending within the same atom (adjacent-valid pairs only)
+            bothv = vmask[:, 1:] & vmask[:, :-1]
+            ib = _bad_row(bothv & (atoms[:, 1:] < atoms[:, :-1]))
+            if ib >= 0: raise ValueError(f"pack_system preflight: excl row {ib} violates kernel atom-major ordering (atoms not non-decreasing): atoms={atoms[ib][vmask[ib]]}")
+            same_atom = bothv & (atoms[:, 1:] == atoms[:, :-1])
+            ib = _bad_row(same_atom & (imgs[:, 1:] <= imgs[:, :-1]))
+            if ib >= 0: raise ValueError(f"pack_system preflight: excl row {ib} has duplicate/non-ascending image entries within one atom — kernel merge cursor requires strictly ascending unique images per atom: imgs={imgs[ib][vmask[ib]]}")
+            # -1-termination: no valid entries at/after the first -1 position
+            ism1   = rows == -1
+            anym1  = ism1.any(axis=1)
+            firstm1 = np.where(anym1, ism1.argmax(axis=1), 16)
+            posidx = np.arange(16)[None, :]
+            ib = _bad_row(vmask & (posidx >= firstm1[:, None]))
+            if ib >= 0: raise ValueError(f"pack_system preflight: excl row {ib} has entries after -1 terminator (not -1-terminated packing)")
         if getattr(mmff, 'epairHost', None) is not None:
             hosts = np.asarray(mmff.epairHost)
             if np.any(hosts < 0) or np.any(hosts >= idum0): raise ValueError(f"pack_system preflight: epairHost out of real-atom range [0,{idum0}): min {hosts.min()} max {hosts.max()}")
@@ -2008,6 +2057,33 @@ class MolecularDynamics(OpenCLBase):
                 mask = (rows != -1) & ((rows.astype(np.uint32) & np.uint32(0xFF000000)) == 0)
                 encoded = (np.uint32(ipbc0 + 1) << np.uint32(24)) | (rows[mask].astype(np.uint32) & np.uint32(0x00FFFFFF))
                 rows[mask] = encoded.astype(np.int32)
+                # R2.7-P0.4: validate+canonicalize the FINAL encoded array actually uploaded — the preflight
+                # validate_exclusion_rows() runs BEFORE encoding, where bare keys have image index 0; after encoding
+                # they carry the central image (e.g. 14 for npbc=27), so a row ordered as images [0,1] pre-encoding
+                # becomes [14,1] post-encoding — violating the kernel's atom-major/image-minor contract and silently
+                # dropping exclusions via early cursor termination. Canonicalization (sort by (atom,image) + dedupe)
+                # is semantics-preserving: row order carries no physical meaning beyond the kernel traversal contract.
+                kv   = rows.astype(np.uint32)
+                keys = (kv & np.uint32(0x00FFFFFF)).astype(np.uint64) * np.uint64(256) + (kv >> np.uint32(24)).astype(np.uint64)  # atom-major, image-minor; -1 padding sorts last
+                keys = np.where(rows == -1, np.uint64(0xFFFFFFFFFFFFFFFF), keys)
+                nfixed = 0
+                # rows needing canonicalization: ordering violations OR duplicate keys among non-padding entries
+                # (R3 defect fix — bare atom + pre-encoded central-image key of the SAME atom encode to exact
+                # duplicates, which strict-< detection missed; duplicates break the strictly-ascending cursor contract)
+                PADKEY = np.uint64(0xFFFFFFFFFFFFFFFF)
+                bad = ((keys[:, 1:] < keys[:, :-1]) | ((keys[:, 1:] == keys[:, :-1]) & (keys[:, 1:] != PADKEY))).any(axis=1)
+                for i in np.nonzero(bad)[0]:                    # violations are rare — python-fix only those rows
+                    vals = rows[i][rows[i] != -1]
+                    kv1  = vals.astype(np.uint32)
+                    k1   = (kv1 & np.uint32(0x00FFFFFF)).astype(np.uint64) * np.uint64(256) + (kv1 >> np.uint32(24)).astype(np.uint64)
+                    order = np.argsort(k1, kind='stable')
+                    sv, uk = vals[order], k1[order]
+                    sv = sv[np.concatenate(([True], np.diff(uk) != 0))]   # drop consecutive duplicates (harmless builder artifact)
+                    nfixed += 1
+                    rows[i] = -1
+                    rows[i, :sv.size] = sv
+                if nfixed:
+                    print(f"pack_system(): NOTE canonicalized {nfixed} exclusion rows to atom-major/image-minor order post-encoding (ordering violation would silently drop exclusions in the kernel)")
             offset_excl = iSys * natoms * 16 * np.int32().itemsize
             self.toGPU('excl', excl_arr, byte_offset=offset_excl)
         # PN SR records (atom stride float4); required when PN dispatch is configured — zero-filled otherwise

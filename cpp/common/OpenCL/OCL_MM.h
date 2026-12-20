@@ -264,20 +264,23 @@ class OCL_MM: public OCLsystem { public:
     }
 
     /// Build the composed PN programs and create kernel tasks. sr_model is compile-time bound (3=SR3+MIX, 4=SR4).
-    void makeKernels_PN( const char* cl_src_dir, int sr_model=4 ){
-        printf( "OCL_MM::makeKernels_PN(sr_model=%i)\n", sr_model );
+    /// When bPBC==false, compiles with -DPN_NO_PBC (drops ~17-23 live registers for isolated scans).
+    bool pn_bPBC_built = true;
+    void makeKernels_PN( const char* cl_src_dir, int sr_model=4, bool bPBC=true ){
+        printf( "OCL_MM::makeKernels_PN(sr_model=%i,bPBC=%i)\n", sr_model, (int)bPBC );
         if( sr_model!=3 && sr_model!=4 ){ printf("ERROR in OCL_MM::makeKernels_PN(): unsupported sr_model=%i (supported: 3=SR3,4=SR4) => Exit()\n", sr_model); exit(0); }
-        if( pn_sr_model_built!=0 && pn_sr_model_built!=sr_model ){
-            printf("ERROR in OCL_MM::makeKernels_PN(): programs already built for sr_model=%i, cannot rebuild as %i in same context => Exit()\n", pn_sr_model_built, sr_model); exit(0);
+        if( pn_sr_model_built!=0 && (pn_sr_model_built!=sr_model || pn_bPBC_built!=bPBC) ){
+            printf("ERROR in OCL_MM::makeKernels_PN(): programs already built for sr_model=%i bPBC=%i, cannot rebuild as %i/%i in same context => Exit()\n", pn_sr_model_built, (int)pn_bPBC_built, sr_model, (int)bPBC); exit(1);
         }
         char srcEpair[1024], srcNonbond[1024], srcEpSR[1024];
         sprintf( srcEpair,  "%s/EpairSR.cl",          cl_src_dir );
         sprintf( srcNonbond,"%s/relax_nonbond_pn.cl", cl_src_dir );
         sprintf( srcEpSR,   "%s/relax_epair.cl",      cl_src_dir );
         // Mirror pyBall/OCL/MolecularDynamics.py::init_PN build options exactly.
-        const char* build_options = (sr_model==3)
-            ? "-cl-std=CL2.0 -DSR_EVAL=getSR3_EF -DSR_MIX_SR3"
-            : "-cl-std=CL2.0 -DSR_EVAL=getSR4_EF";
+        char build_options[256];
+        sprintf( build_options, "%s%s",
+            (sr_model==3) ? "-cl-std=CL2.0 -DSR_EVAL=getSR3_EF -DSR_MIX_SR3" : "-cl-std=CL2.0 -DSR_EVAL=getSR4_EF",
+            bPBC ? "" : " -DPN_NO_PBC" );
         if( program_nonbond_pn==0 ){
             buildProgramComposed2( srcEpair, srcNonbond, build_options, program_nonbond_pn, "nonbond_pn" );
         }
@@ -289,6 +292,7 @@ class OCL_MM: public OCLsystem { public:
             newTask( "getNonBondReal_ex2", program_nonbond_pn, 2 );
             newTask( "addEpairPN_ex2",     program_epair_sr,   2 );
             pn_sr_model_built = sr_model;
+            pn_bPBC_built     = bPBC;
         }
         printf( "... OCL_MM::makeKernels_PN() DONE build_options(%s)\n", build_options );
     }
@@ -296,6 +300,7 @@ class OCL_MM: public OCLsystem { public:
     /// Fused PN kernel setup. Arguments in the exact C5 order; first 8 identical to setup_getNonBond_ex2.
     /// Launch geometry: local (32,1), global x round_up(natoms,32), y=nSystems — validated by Agent_7.
     OCLtask* setup_getNonBondPN_ex2( int na, int nNode, Vec3i nPBC_, int idum0, float iSRcut2, float sEpairs, OCLtask* task=0 ){
+        if(!pn_bPBC_built && (nPBC_.x || nPBC_.y || nPBC_.z)){ printf("ERROR setup_getNonBondPN_ex2(): nonzero nPBC on PN_NO_PBC program => Exit()\n"); exit(1); }
         printf("setup_getNonBondPN_ex2(na=%i,nnode=%i,idum0=%i,iSRcut2=%g,sEpairs=%g)\n", na, nNode, idum0, iSRcut2, sEpairs );
         if(task==0) task = getTask("getNonBondPN_ex2");
         const int nloc = 32;
@@ -326,10 +331,12 @@ class OCL_MM: public OCLsystem { public:
     /// Real-only pass setup. 9-argument ABI: common 8 + idum0. Launch geometry identical to fused kernel.
     /// Writes (overwrites) aforce of real atoms; must run before addEpairPN_ex2 in split mode.
     OCLtask* setup_getNonBondReal_ex2( int na, int nNode, Vec3i nPBC_, int idum0, OCLtask* task=0 ){
+        if(!pn_bPBC_built && (nPBC_.x || nPBC_.y || nPBC_.z)){ printf("ERROR setup_getNonBondReal_ex2(): nonzero nPBC on PN_NO_PBC program => Exit()\n"); exit(1); }
         printf("setup_getNonBondReal_ex2(na=%i,nnode=%i,idum0=%i)\n", na, nNode, idum0 );
         if(task==0) task = getTask("getNonBondReal_ex2");
         const int nloc = 32;
         task->local.x  = nloc;
+        // Launch over all natoms so dummy workgroups zero their aforce rows via the workgroup-uniform fast exit (preserves additive addEpairPN_ex2 contract)
         task->global.x = na + ((na % nloc) ? (nloc - (na % nloc)) : 0);
         task->global.y = nSystems;
         useKernel( task->ikernel );
@@ -354,6 +361,7 @@ class OCL_MM: public OCLsystem { public:
     /// Launch geometry per Agent_8: global x = Rpad+Dpad where Rpad=round_up(idum0,32), Dpad=round_up(natoms-idum0,32);
     /// local (32,1); y=nSystems. Two padded spans: real destinations [0,Rpad), dummy destinations [Rpad,Rpad+Dpad).
     OCLtask* setup_addEpairPN_ex2( int na, int nNode, Vec3i nPBC_, int idum0, float iSRcut2, float sEpairs, OCLtask* task=0 ){
+        if(!pn_bPBC_built && (nPBC_.x || nPBC_.y || nPBC_.z)){ printf("ERROR setup_addEpairPN_ex2(): nonzero nPBC on PN_NO_PBC program => Exit()\n"); exit(1); }
         const int nloc = 32;
         int ndum = na - idum0;
         int Rpad = idum0 + ((idum0 % nloc) ? (nloc - (idum0 % nloc)) : 0);
@@ -415,7 +423,7 @@ class OCL_MM: public OCLsystem { public:
         ibuff_bkNeighs_new = newBuffer( "bkNeighs_new", nSystems*nvecs, sizeof(int4  ), 0, CL_MEM_READ_ONLY  );   
         ibuff_avel       = newBuffer( "avel",       nSystems*nvecs,     sizeof(float4), 0, CL_MEM_READ_WRITE );     // atoms velocities (x,y,z,m)
         ibuff_cvf        = newBuffer( "cvf",        nSystems*nvecs ,    sizeof(float4), 0, CL_MEM_READ_WRITE );
-        ibuff_cvfsum     = newBuffer( "cvfsum",     nSystems,           sizeof(float4), 0, CL_MEM_READ_WRITE );
+        ibuff_cvfsum     = newBuffer( "cvfsum",     2*nSystems,         sizeof(float4), 0, CL_MEM_READ_WRITE );
         ibuff_brakemask  = newBuffer( "brakemask",  nSystems,           sizeof(int   ), 0, CL_MEM_READ_ONLY  );
         ibuff_neighForce = newBuffer( "neighForce", nSystems*nbkng,     sizeof(float4), 0, CL_MEM_READ_WRITE );
 
@@ -959,8 +967,9 @@ class OCL_MM: public OCLsystem { public:
         if(task==0) task = getTask("reduceClearCVF");
         if(!task){ printf("ERROR in OCL_MM::setup_reduceClearCVF(): task missing => Exit()\n"); exit(1); }
         int nvec = na+nNode;
-        task->local.x  = 128;
-        task->global.x = 128;
+        const int wg = (nvec <= 64) ? 32 : 128; // OPT-10: 1 warp for small molecules (zero idle warps)
+        task->local.x  = wg;
+        task->global.x = wg;
         task->global.y = nSystems;
         useKernel( task->ikernel );
         int err=0;

@@ -325,7 +325,7 @@ public:
         // Note: For UFF we do not use pi orbitals; vectors count equals atoms count per system
         ibuff_avel     = newBuffer("avel",      nAtomsTot, sizeof(cl_float4), 0, CL_MEM_READ_WRITE);
         ibuff_cvf      = newBuffer("cvf",       nAtomsTot, sizeof(cl_float4), 0, CL_MEM_READ_WRITE);
-        ibuff_cvfsum   = newBuffer("cvfsum",    nSystems,  sizeof(cl_float4), 0, CL_MEM_READ_WRITE);
+        ibuff_cvfsum   = newBuffer("cvfsum",    2*nSystems,sizeof(cl_float4), 0, CL_MEM_READ_WRITE);
         ibuff_brakemask= newBuffer("brakemask", nSystems,  sizeof(cl_int),    0, CL_MEM_READ_ONLY );
         ibuff_constr   = newBuffer("constr",    nAtomsTot, sizeof(cl_float4), 0, CL_MEM_READ_WRITE);
         ibuff_constrK  = newBuffer("constrK",   nAtomsTot, sizeof(cl_float4), 0, CL_MEM_READ_WRITE);
@@ -725,8 +725,9 @@ public:
         if(!task_reduceCVF){ task_reduceCVF = getTask("reduceClearCVF"); }
         if(!task_reduceCVF){ printf("ERROR in OCL_UFF::setup_reduceClearCVF(): task missing => Exit()\n"); exit(1); }
         int nvec = natoms+nNode;
-        task_reduceCVF->local.x  = 128;
-        task_reduceCVF->global.x = 128;
+        const int wg = (nvec <= 64) ? 32 : 128; // OPT-10: 1 warp for small molecules
+        task_reduceCVF->local.x  = wg;
+        task_reduceCVF->global.x = wg;
         task_reduceCVF->global.y = nSystems;
         useKernel( task_reduceCVF->ikernel );
         int err=0;
@@ -831,19 +832,21 @@ public:
         if(err!=CL_SUCCESS){ printf("ERROR in OCL_UFF::buildProgramComposed2_pn(%s): build failed => Exit()\n", tag); exit(1); }
         return err;
     }
-    void makeKernels_PN( const char* cl_src_dir, int sr_model=4 ){
-        printf( "OCL_UFF::makeKernels_PN(sr_model=%i)\n", sr_model );
+    bool pn_bPBC_built = true;
+    void makeKernels_PN( const char* cl_src_dir, int sr_model=4, bool bPBC=true ){
+        printf( "OCL_UFF::makeKernels_PN(sr_model=%i,bPBC=%i)\n", sr_model, (int)bPBC );
         if( sr_model!=3 && sr_model!=4 ){ printf("ERROR in OCL_UFF::makeKernels_PN(): unsupported sr_model=%i => Exit()\n", sr_model); exit(1); }
-        if( pn_sr_model_built!=0 && pn_sr_model_built!=sr_model ){
-            printf("ERROR in OCL_UFF::makeKernels_PN(): already built for sr_model=%i, cannot rebuild as %i => Exit()\n", pn_sr_model_built, sr_model); exit(1);
+        if( pn_sr_model_built!=0 && (pn_sr_model_built!=sr_model || pn_bPBC_built!=bPBC) ){
+            printf("ERROR in OCL_UFF::makeKernels_PN(): already built for sr_model=%i bPBC=%i, cannot rebuild as %i/%i => Exit()\n", pn_sr_model_built, (int)pn_bPBC_built, sr_model, (int)bPBC); exit(1);
         }
         char srcEpair[1024], srcNonbond[1024], srcEpSR[1024];
         sprintf( srcEpair,  "%s/EpairSR.cl",          cl_src_dir );
         sprintf( srcNonbond,"%s/relax_nonbond_pn.cl", cl_src_dir );
         sprintf( srcEpSR,   "%s/relax_epair.cl",      cl_src_dir );
-        const char* build_options = (sr_model==3)
-            ? "-cl-std=CL2.0 -DSR_EVAL=getSR3_EF -DSR_MIX_SR3"
-            : "-cl-std=CL2.0 -DSR_EVAL=getSR4_EF";
+        char build_options[256];
+        sprintf( build_options, "%s%s",
+            (sr_model==3) ? "-cl-std=CL2.0 -DSR_EVAL=getSR3_EF -DSR_MIX_SR3" : "-cl-std=CL2.0 -DSR_EVAL=getSR4_EF",
+            bPBC ? "" : " -DPN_NO_PBC" );
         if( program_nonbond_pn==0 ){ buildProgramComposed2_pn( srcEpair, srcNonbond, build_options, program_nonbond_pn, "nonbond_pn" ); }
         if( program_epair_sr==0 ){ buildProgramComposed2_pn( srcEpair, srcEpSR,    build_options, program_epair_sr,   "epair_sr"   ); }
         if( pn_sr_model_built==0 ){
@@ -851,10 +854,12 @@ public:
             newTask( "getNonBondReal_ex2", program_nonbond_pn, 2 );
             newTask( "addEpairPN_ex2",     program_epair_sr,   2 );
             pn_sr_model_built = sr_model;
+            pn_bPBC_built     = bPBC;
         }
         printf( "... OCL_UFF::makeKernels_PN() DONE\n" );
     }
     OCLtask* setup_getNonBondPN_ex2( int na, int idum0, float iSRcut2, float sEpairs, Vec3i nPBC_, OCLtask* task=0 ){
+        if(!pn_bPBC_built && (nPBC_.x || nPBC_.y || nPBC_.z)){ printf("ERROR OCL_UFF::setup_getNonBondPN_ex2(): nonzero nPBC on PN_NO_PBC program => Exit()\n"); exit(1); }
         printf("OCL_UFF::setup_getNonBondPN_ex2(na=%i,idum0=%i,iSRcut2=%g,sEpairs=%g)\n", na, idum0, iSRcut2, sEpairs );
         if(task==0) task = getTask("getNonBondPN_ex2");
         const int nloc = 32;
@@ -881,10 +886,12 @@ public:
         return task;
     }
     OCLtask* setup_getNonBondReal_ex2( int na, int idum0, Vec3i nPBC_, OCLtask* task=0 ){
+        if(!pn_bPBC_built && (nPBC_.x || nPBC_.y || nPBC_.z)){ printf("ERROR OCL_UFF::setup_getNonBondReal_ex2(): nonzero nPBC on PN_NO_PBC program => Exit()\n"); exit(1); }
         printf("OCL_UFF::setup_getNonBondReal_ex2(na=%i,idum0=%i)\n", na, idum0 );
         if(task==0) task = getTask("getNonBondReal_ex2");
         const int nloc = 32;
         task->local.x  = nloc; task->local.y = 1;
+        // Launch over all natoms so dummy workgroups zero their aforce rows via the workgroup-uniform fast exit (preserves additive addEpairPN_ex2 contract)
         task->global.x = na + ((na % nloc) ? (nloc - (na % nloc)) : 0);
         task->global.y = nSystems;
         useKernel( task->ikernel );
@@ -904,6 +911,7 @@ public:
         return task;
     }
     OCLtask* setup_addEpairPN_ex2( int na, int idum0, float iSRcut2, float sEpairs, Vec3i nPBC_, OCLtask* task=0 ){
+        if(!pn_bPBC_built && (nPBC_.x || nPBC_.y || nPBC_.z)){ printf("ERROR OCL_UFF::setup_addEpairPN_ex2(): nonzero nPBC on PN_NO_PBC program => Exit()\n"); exit(1); }
         const int nloc = 32;
         int ndum = na - idum0;
         int Rpad = idum0 + ((idum0 % nloc) ? (nloc - (idum0 % nloc)) : 0);

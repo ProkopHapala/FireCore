@@ -480,6 +480,11 @@ lib.setPnGpuMode.restype  = None
 def setPnGpuMode(mode=1):
     return lib.setPnGpuMode(mode)
 
+lib.setNPerVFs.argtypes = [c_int]
+lib.setNPerVFs.restype  = None
+def setNPerVFs(n=10):
+    return lib.setNPerVFs(n)
+
 lib.setExclusion2.argtypes = [c_int]
 lib.setExclusion2.restype  = None
 def setExclusion2(i=1):

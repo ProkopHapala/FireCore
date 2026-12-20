@@ -211,9 +211,9 @@ __kernel void evalBondsAndHNeigh_UFF(
     int4   ng = neighs[i0a + ia];
     int4   ngC= neighCell[i0a + ia];
     int4   nB = neighBs[i0a + ia];   // Precomputed bond indices for neighbors (per-system)
-    int*   ings = (int*)&ng;
-    int*   ingC = (int*)&ngC;
-    int*   inbs = (int*)&nB;   // Bond indices ibx, iby, ibz, ibw
+    //int*   ings = (int*)&ng;       // taking address of int4 forced 48-byte local stack frame; use unrolled vector select below
+    //int*   ingC = (int*)&ngC;
+    //int*   inbs = (int*)&nB;
 
     const float4 REQi = (bSubtractBondNonBond != 0) ? REQs[i0a + ia] : (float4)(0.0f); // Load only if needed
     const float R2damp = Rdamp * Rdamp;
@@ -222,8 +222,11 @@ __kernel void evalBondsAndHNeigh_UFF(
     int i4_h = (i0a + ia) * 4; // Base index for hneigh output for this atom
     float3 ftot = (float3){0.0f,0.0f,0.0f};
 
+    #pragma unroll
     for (int in = 0; in < 4; ++in) { // Loop over neighbor slots 0..3
-        int ing = ings[in]; // Neighbor atom index
+        const int ing      = (in==0) ? ng.x  : (in==1) ? ng.y  : (in==2) ? ng.z  : ng.w; // Neighbor atom index
+        const int ipbc_idx = (in==0) ? ngC.x : (in==1) ? ngC.y : (in==2) ? ngC.z : ngC.w;
+        const int ib       = (in==0) ? nB.x  : (in==1) ? nB.y  : (in==2) ? nB.z  : nB.w;
         if (ing < 0) {
             hneigh[i4_h + in] = (float4)(0.0f, 0.0f, 0.0f, 1e+6f); // Mark as invalid/unused hneigh
             continue;
@@ -235,7 +238,6 @@ __kernel void evalBondsAndHNeigh_UFF(
         float3 dp = png - pa;
 
         // Apply PBC shift
-        int ipbc_idx = ingC[in];
         if (ipbc_idx >= 0 && ipbc_idx < npbc) {
              dp += pbc_shifts[ipbc_idx].xyz;
         }
@@ -248,7 +250,6 @@ __kernel void evalBondsAndHNeigh_UFF(
         hneigh[hneigh_idx] = (float4)(h, inv_l); // Store {nx,ny,nz, 1/L}
 
         // --- Bond Energy & Force ---
-        int ib = inbs[in];    // Precomputed bond index
         if (ib < 0) continue; // Should not happen for valid neighbor
 
         float2 param = bonParams[ib]; // { K, l0 } (ib is already per-system via neighBs packing)
@@ -285,11 +286,10 @@ __kernel void evalBondsAndHNeigh_UFF(
 
         // Per-DOF concise, aligned debug print: only for selected bond index
         if ((DBG_UFF>2) && (isys==IDBG_SYS)){
-            int ib_dbg = inbs[in];
-            if (ib_dbg == IDBG_BOND){
-                int2 aij = bonAtoms[ib_dbg];
+            if (ib == IDBG_BOND){
+                int2 aij = bonAtoms[ib];
                 printf("GPU BOND %3i : ia=%3i ja=%3i  k=% .4e l0=% .4e  l=% .4e dl=% .4e  fr=% .4e  Enb=% .4e  fi=(% .4e % .4e % .4e)  fj=(% .4e % .4e % .4e)  E=% .4e isys=%d\n",
-                       ib_dbg, aij.x, aij.y, k, l0, l, dl, fr, Enb, fi.x,fi.y,fi.z, fj.x,fj.y,fj.z, (E-Enb), isys);
+                       ib, aij.x, aij.y, k, l0, l, dl, fr, Enb, fi.x,fi.y,fi.z, fj.x,fj.y,fj.z, (E-Enb), isys);
             }
         }
 
@@ -898,16 +898,14 @@ __kernel void updateAtomsMMFFf4(
 
     //aforce[iav] = float4Zero;
 
-    float4 fe      = aforce[iaa]; // force on atom or pi-orbital
+    float4 fe      = aforce[iaa]; // raw pre-clamp force on atom (already resident in aforce; no redundant writeback)
+    const float raw_f2 = dot(fe.xyz,fe.xyz); // pre-clamp raw |f|^2 for GPU Fconv reduction in reduceClearCVF
 
-    // Store RAW force before MD force-limit (honest residual readout). Clamp affects integration only.
-    aforce[iaa] = fe;
     // ---- Limit Forces for MD step (MDpars = dt, Flim, vel_damp). Must survive Inf from LJ singularities.
     float Flimit = MDpars.y;
     if( Flimit > 0.f ){
-        float fr2 = dot(fe.xyz,fe.xyz);
         // clamp only finite over-limit forces; NaN/Inf must propagate into cvf/velocity so the host reduction can fail loudly instead of silently freezing the atom
-        if( isfinite(fr2) && (fr2 > (Flimit*Flimit)) ){ fe.xyz *= (Flimit/sqrt(fr2)); }
+        if( isfinite(raw_f2) && (raw_f2 > (Flimit*Flimit)) ){ fe.xyz *= (Flimit/sqrt(raw_f2)); }
     }
 
     // =============== DYNAMICS
@@ -933,11 +931,16 @@ __kernel void updateAtomsMMFFf4(
         }
     }
 
+    // |f|^2 of the COMPLETE constrained objective (R2.7-P0.1): force-field + constraints, EXCLUDING Langevin
+    // thermal noise — convergence must measure the gradient the optimizer actually follows, not the bare
+    // force-field force (FF part is Flimit-clamped far from equilibrium; inactive near convergence, so exact where it matters)
+    const float obj_f2 = dot(fe.xyz,fe.xyz);
+
     // Thermal driving  - Langevin thermostat, see C++ MMFFsp3_loc::move_atom_Langevin()
     if( TDrive.y > 0.0f ){ // if gamma>0
         fe.xyz    += ve.xyz * -TDrive.y ;  // damping,  check the untis  ... cdamp/dt = gamma
         //const float3 rnd = (float3){ hashf_wang(ve.x+TDrive.w,-1.0,1.0),hashf_wang(ve.y+TDrive.w,-1.0,1.0),hashf_wang(ve.z+TDrive.w,-1.0,1.0)};
-        __private float3 ix;
+        //__private float3 ix;
         // + (float3){TDrive.w,TDrive.w,TDrive.w}
         //const float4 rnd = fract( (ve*541547.1547987f + TDrive.wwww), &ix )*2.f - (float4){1.0,1.0,1.0,1.0};  // changes every frame
         const float3 rvec = (float3){  // random vector depending on the index
@@ -951,13 +954,18 @@ __kernel void updateAtomsMMFFf4(
         fe.xyz    += rnd.xyz * sqrt( 2*const_kB*TDrive.x*TDrive.y/MDpars.x );
     }
 
-    float4 cvf = (float4){ dot(fe.xyz,fe.xyz),dot(ve.xyz,ve.xyz),dot(fe.xyz,ve.xyz), 0.0f };    // accumulate |f|^2 , |v|^2  and  <f|v>  to calculate damping coefficients for FIRE algorithm outside of this kernel
-    cvfs[iaa] += cvf;
+    float4 cvf_acc = cvfs[iaa];
+    float3 cvf_step = (float3){ dot(fe.xyz,fe.xyz), dot(ve.xyz,ve.xyz), dot(fe.xyz,ve.xyz) };
+    cvf_acc.xyz += cvf_step; // accumulate |f|^2, |v|^2, <f|v> over chunk
+    cvf_acc.w    = obj_f2;   // latest step's |f|^2 of the complete constrained objective (overwrite) for GPU Fconv max-reduction
+    cvfs[iaa]    = cvf_acc;
     //if(!bDrive){ ve.xyz *= MDpars.z; } // friction, velocity damping
 
-    if ((DBG_UFF>1) && (iS==IDBG_SYS) && (iG==IDBG_ATOM)){
-        printf( "GPU isys=%i iG=%i pos(%10.4e,%10.4e,%10.4e) vel(%10.4e,%10.4e,%10.4e) fe(%10.4e,%10.4e,%10.4e) cvf(%10.4e,%10.4e,%10.4e) \n", iS, iG, pe.x,pe.y,pe.z, ve.x,ve.y,ve.z, fe.x,fe.y,fe.z, cvf.x,cvf.y,cvf.z );
+    #if DBG_UFF > 1
+    if ((iS==IDBG_SYS) && (iG==IDBG_ATOM)){
+        printf( "GPU isys=%i iG=%i pos(%10.4e,%10.4e,%10.4e) vel(%10.4e,%10.4e,%10.4e) fe(%10.4e,%10.4e,%10.4e) cvf(%10.4e,%10.4e,%10.4e) \n", iS, iG, pe.x,pe.y,pe.z, ve.x,ve.y,ve.z, fe.x,fe.y,fe.z, cvf_step.x,cvf_step.y,cvf_step.z );
     }
+    #endif
 
     ve.xyz *=        MDpars.z;      // friction, velocity damping
     ve.xyz += fe.xyz*MDpars.x;      // acceleration
@@ -974,22 +982,24 @@ __kernel void updateAtomsMMFFf4(
 __kernel void reduceClearCVF(
     const int         nvec,
     __global float4*  cvfs,
-    __global float4*  cvfSum
+    __global float4*  cvfSum  // 2 float4/system: [2*iS]=(sum_ff,sum_vv,sum_vf,ibad), [2*iS+1]=(max_raw_f2,0,0,0)
 ){
     const int lid = get_local_id(0);
+    const int wg  = get_local_size(0); // power of 2 <= CVF_REDUCE_WG (32 for small systems, 128 for large)
     const int iS  = get_global_id(1);
     const int i0  = iS*nvec;
     __local float4 lsum[CVF_REDUCE_WG];
     __local int    lbad[CVF_REDUCE_WG];
     float4 acc = float4Zero;
     int    ibad = 0;
-    for(int i=lid; i<nvec; i+=CVF_REDUCE_WG){
+    for(int i=lid; i<nvec; i+=wg){
         const int ia = i0+i;
         const float4 q = cvfs[ia];
         acc.x += q.x;
         acc.y += q.y;
         acc.z += q.z;
-        if( !( isfinite(q.x) && isfinite(q.y) && isfinite(q.z) ) ){
+        if(q.w > acc.w) acc.w = q.w; // max pre-clamp raw |f|^2
+        if( !( isfinite(q.x) && isfinite(q.y) && isfinite(q.z) && isfinite(q.w) ) ){
             const int ib = i+1;
             if( (ibad==0) || (ib<ibad) ) ibad=ib;
         }
@@ -998,20 +1008,21 @@ __kernel void reduceClearCVF(
     lsum[lid] = acc;
     lbad[lid] = ibad;
     barrier(CLK_LOCAL_MEM_FENCE);
-    for(int stride=CVF_REDUCE_WG/2; stride>0; stride>>=1){
+    for(int stride=wg>>1; stride>0; stride>>=1){
         if(lid<stride){
             lsum[lid].x += lsum[lid+stride].x;
             lsum[lid].y += lsum[lid+stride].y;
             lsum[lid].z += lsum[lid+stride].z;
+            if(lsum[lid+stride].w > lsum[lid].w) lsum[lid].w = lsum[lid+stride].w;
             const int ba=lbad[lid], bb=lbad[lid+stride];
             lbad[lid] = (ba==0) ? bb : ( (bb==0) ? ba : min(ba,bb) );
         }
         barrier(CLK_LOCAL_MEM_FENCE);
     }
     if(lid==0){
-        float4 out = lsum[0];
-        out.w = (float)lbad[0];
-        cvfSum[iS] = out;
+        const float4 s0 = lsum[0];
+        cvfSum[2*iS+0] = (float4)(s0.x, s0.y, s0.z, (float)lbad[0]);
+        cvfSum[2*iS+1] = (float4)(s0.w, 0.0f, 0.0f, 0.0f);
     }
 }
 

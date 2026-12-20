@@ -158,11 +158,13 @@ class NBFF: public ForceField{ public:
 
     // make PBC-shift vectors
     int makePBCshifts( Vec3i nPBC_, bool bRealloc=true ){
-        bPBC=true;
-        nPBC=nPBC_;
+        //bPBC=true; // BUG: unconditionally set bPBC=true even for nPBC=(0,0,0), causing shifts[-1] OOB read in MMFFsp3_loc::eval_atom
+        bPBC = (nPBC_.x>0 || nPBC_.y>0 || nPBC_.z>0);
+        nPBC = nPBC_;
         if(bRealloc){ if(bOwnShifts){ _dealloc(shifts); }else{ shifts=0; } }
         bOwnShifts=true;
-        return makePBCshifts_(nPBC,lvec,shifts);
+        npbc = makePBCshifts_(nPBC,lvec,shifts);
+        return npbc;
         /*
         npbc = (nPBC.x*2+1)*(nPBC.y*2+1)*(nPBC.z*2+1);
         if(bRealloc) _realloc(shifts,npbc);

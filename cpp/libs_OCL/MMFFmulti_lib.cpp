@@ -204,6 +204,7 @@ void setPNConfig( int sr_model, double SRcut, double sEpairs, double Rdamp, doub
 void loadEpairTypes( const char* fname ){ W.loadEpairTypes(fname); }
 void useSyntheticSRFixtures(){ W.useSyntheticSRFixtures(); }
 void setPnGpuMode( int mode ){ if( (mode!=1)&&(mode!=2) ){ printf("ERROR MMFFmulti_lib::setPnGpuMode(%i): unsupported mode (1=fused,2=split) => Exit()\n", mode); exit(1); } W.iPnGpuMode=mode; printf("MMFFmulti_lib::setPnGpuMode(%i)\n", mode); }
+void setNPerVFs( int n ){ if(n<1){ printf("ERROR MMFFmulti_lib::setNPerVFs(%i): must be >=1 => Exit()\n", n); exit(1); } W.nPerVFs=n; printf("MMFFmulti_lib::setNPerVFs(%i)\n", n); }   // R3: host-sync chunk cadence configurable — GPU launch/sync cost vs integrator adaptation freshness tradeoff
 
 void* init( int nSys, char* xyz_name, char* surf_name, char* smile_name, bool bMMFF, bool bEpairs, bool bUFF, bool b141, bool bSimple, bool bConj, bool bCumulene, int* nPBC, double gridStep, char* sElementTypes, char* sAtomTypes, char* sBondTypes, char* sAngleTypes, char* sDihedralTypes ){
     printf( "MMFFmulti_lib::init() nSys=%i xyz_name(%s) surf_name(%s) bMMFF=%i bEpairs=%i bUFF=%i \n", nSys, xyz_name, surf_name, bMMFF, bEpairs, bUFF );

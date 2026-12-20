@@ -10,7 +10,9 @@ typedef struct __attribute__ ((packed)){
 } cl_Mat3;
 
 #define EXCL_MAX 16
+#ifndef PN_TILE_WIDTH
 #define PN_TILE_WIDTH 32
+#endif
 #define float4Zero  (float4){0.f,0.f,0.f,0.f}
 #define float3Zero  (float3){0.f,0.f,0.f}
 
@@ -64,15 +66,31 @@ __kernel void addEpairPN_ex2(
     const bool bValidDest = bRealSpan ? (x<idum0) : (xoff<ndum);
     const int jmin   = bRealSpan ? idum0 : 0;
     const int jend   = bRealSpan ? natoms : idum0;
-    const bool bPBC  = (nPBC.x+nPBC.y+nPBC.z)>0;
     const bool bBadConfig = (nL!=PN_TILE_WIDTH) || (idum0<0) || (idum0>natoms);
+#ifndef PN_NO_PBC
+    const bool bPBC  = (nPBC.x+nPBC.y+nPBC.z)>0;
     const cl_Mat3 lvec = lvecs[iS];
-    const float3 shift0  = lvec.a.xyz*-nPBC.x + lvec.b.xyz*-nPBC.y + lvec.c.xyz*-nPBC.z;
-    const float3 shift_a = lvec.b.xyz + lvec.a.xyz*(nPBC.x*-2.f-1.f);
-    const float3 shift_b = lvec.c.xyz + lvec.b.xyz*(nPBC.y*-2.f-1.f);
     const int nxim = nPBC.x*2+1;
     const int nyim = nPBC.y*2+1;
-    const int nzim = nPBC.z*2+1;
+    // Exact triclinic fractional-box image culling: for r = dp0 + ix*a + iy*b + iz*c to satisfy |r|<SRcut,
+    // Cauchy-Schwarz requires |inv_k . r| = |inv_k . dp0 + i_k| < |inv_k|*SRcut. Zero ABI change, exact for any cell.
+    float3 inv_a = float3Zero, inv_b = float3Zero, inv_c = float3Zero;
+    float3 fpad  = (float3)(1e9f, 1e9f, 1e9f);
+    bool bHaveInv = false;
+    if(bPBC && (iSRcut2 > 0.0f)){
+        const float3 bc = cross(lvec.b.xyz, lvec.c.xyz);
+        const float det = dot(lvec.a.xyz, bc);
+        if(fabs(det) > 1e-12f){
+            const float idet = 1.0f / det;
+            inv_a = bc * idet;
+            inv_b = cross(lvec.c.xyz, lvec.a.xyz) * idet;
+            inv_c = cross(lvec.a.xyz, lvec.b.xyz) * idet;
+            const float SRcut = rsqrt(iSRcut2);
+            fpad = (float3)(length(inv_a), length(inv_b), length(inv_c)) * SRcut + 1e-4f;
+            bHaveInv = true;
+        }
+    }
+#endif
 
     float3 posi = float3Zero;
     float4 srpi = float4Zero;
@@ -107,56 +125,112 @@ __kernel void addEpairPN_ex2(
             for(int jl=0; jl<nL; jl++){
                 const int ja=j0+jl;
                 if(bValidDest && ja<jend){
-                    while(jex!=-1 && (jex&0xFFFFFF)<ja){
-                        if(iex<iex_end){ iex++; jex=excl[iex]; }
-                        else           { jex=-1; }
-                    }
-                    const float4 aj  = LATOMS[jl];
-                    const float4 srj = LSR   [jl];
-                    const float wreal = bRealSpan ? srpi.z : srj.z;
-                    const float e0    = bRealSpan ? srj.x  : srpi.x;
-                    const float e1    = bRealSpan ? srj.y  : srpi.y;
+                    const float3 dp0 = LATOMS[jl].xyz - posi;
+#ifdef PN_NO_PBC
+                    // Distance pre-filter FIRST: skip excl cursor, LSR load, and A/B mixing for >90% out-of-cutoff pairs; surviving ja stay strictly monotonic.
+                    if(dot(dp0,dp0)*iSRcut2 < 1.0f){
+                        while(jex!=-1 && (jex&0xFFFFFF)<ja){
+                            if(iex<iex_end){ iex++; jex=excl[iex]; }
+                            else           { jex=-1; }
+                        }
+                        if(jex!=ja){
+                            const float4 srj  = LSR[jl];
+                            const float wreal = bRealSpan ? srpi.z : srj.z;
+                            const float e0    = bRealSpan ? srj.x  : srpi.x;
+                            const float e1    = bRealSpan ? srj.y  : srpi.y;
 #ifdef SR_MIX_SR3
-                    const float A     = sEpairs*e1*wreal;   // SR3: H  = w_epair*w_real (first evaluator arg)
-                    const float B     = e0;                 // SR3: R0 = x_epair only, no mixing, no scaling
+                            const float A     = sEpairs*e1*wreal;
+                            const float B     = e0;
 #else
-                    const float A     = sEpairs*e0*wreal;   // SR4: eps1 = x_epair*w_real
-                    const float B     = sEpairs*e1*wreal;   // SR4: eps2 = w_epair*w_real
+                            const float A     = sEpairs*e0*wreal;
+                            const float B     = sEpairs*e1*wreal;
 #endif
-                    float3 dp0        = aj.xyz-posi;
+                            float4 fij  = SR_EVAL( dp0, A, B, iSRcut2 );
+                            fij.w      *= 0.5f;
+                            fe         += fij;
+                        }
+                    }
+#else
                     if(bPBC){
-                        int ipbc=0;
-                        float3 dp = dp0 + shift0;
-                        for(int iz=0; iz<nzim; iz++){
-                            for(int iy=0; iy<nyim; iy++){
-                                for(int ix=0; ix<nxim; ix++){
-                                    const uint jac = (((uint)(ipbc+1))<<24)|(uint)ja;
-                                    while((jex!=-1) && ((jex&0xFFFFFF)==ja) && (((uint)jex)<jac)){
-                                        if(iex<iex_end){ iex++; jex=excl[iex]; }else{ jex=-1; break; }
-                                    }
-                                    if(((uint)jex)!=jac){
-                                        if(dot(dp,dp)*iSRcut2 < 1.0f){  // squared-distance pre-filter, same test as the fused kernel and SR4 evaluator; saves sqrt+evaluator entry for out-of-cutoff pairs
-                                            float4 fij  = SR_EVAL( dp, A, B, iSRcut2 );
-                                            fij.w      *= 0.5f;  // half per directed visit; force lanes remain full endpoint contributions
-                                            fe         += fij;
+                        int ix0 = -nPBC.x, ix1 = nPBC.x;
+                        int iy0 = -nPBC.y, iy1 = nPBC.y;
+                        int iz0 = -nPBC.z, iz1 = nPBC.z;
+                        if(bHaveInv){
+                            const float fx = -dot(inv_a, dp0);
+                            const float fy = -dot(inv_b, dp0);
+                            const float fz = -dot(inv_c, dp0);
+                            ix0 = max(ix0, (int)ceil (fx - fpad.x));
+                            ix1 = min(ix1, (int)floor(fx + fpad.x));
+                            iy0 = max(iy0, (int)ceil (fy - fpad.y));
+                            iy1 = min(iy1, (int)floor(fy + fpad.y));
+                            iz0 = max(iz0, (int)ceil (fz - fpad.z));
+                            iz1 = min(iz1, (int)floor(fz + fpad.z));
+                        }
+                        if((ix0 <= ix1) && (iy0 <= iy1) && (iz0 <= iz1)){
+                            for(int iz=iz0; iz<=iz1; iz++){
+                                const float3 dp_z = dp0 + lvec.c.xyz*(float)iz;
+                                const int iz_off = (iz + nPBC.z)*nyim;
+                                for(int iy=iy0; iy<=iy1; iy++){
+                                    const float3 dp_zy = dp_z + lvec.b.xyz*(float)iy;
+                                    const int iy_off = ((iy + nPBC.y) + iz_off)*nxim;
+                                    for(int ix=ix0; ix<=ix1; ix++){
+                                        const float3 dp = dp_zy + lvec.a.xyz*(float)ix;
+                                        if(dot(dp,dp)*iSRcut2 < 1.0f){
+                                            while(jex!=-1 && (jex&0xFFFFFF)<ja){
+                                                if(iex<iex_end){ iex++; jex=excl[iex]; }
+                                                else           { jex=-1; }
+                                            }
+                                            const int ipbc = (ix + nPBC.x) + iy_off;
+                                            const uint jac = (((uint)(ipbc+1))<<24)|(uint)ja;
+                                            while((jex!=-1) && ((jex&0xFFFFFF)==ja) && (((uint)jex)<jac)){
+                                                if(iex<iex_end){ iex++; jex=excl[iex]; }else{ jex=-1; break; }
+                                            }
+                                            if(((uint)jex)!=jac){
+                                                const float4 srj  = LSR[jl];
+                                                const float wreal = bRealSpan ? srpi.z : srj.z;
+                                                const float e0    = bRealSpan ? srj.x  : srpi.x;
+                                                const float e1    = bRealSpan ? srj.y  : srpi.y;
+#ifdef SR_MIX_SR3
+                                                const float A     = sEpairs*e1*wreal;
+                                                const float B     = e0;
+#else
+                                                const float A     = sEpairs*e0*wreal;
+                                                const float B     = sEpairs*e1*wreal;
+#endif
+                                                float4 fij  = SR_EVAL( dp, A, B, iSRcut2 );
+                                                fij.w      *= 0.5f;
+                                                fe         += fij;
+                                            }
                                         }
                                     }
-                                    ipbc++;
-                                    dp += lvec.a.xyz;
                                 }
-                                dp += shift_a;
                             }
-                            dp += shift_b;
                         }
                     }else{
-                        if(jex!=ja){
-                            if(dot(dp0,dp0)*iSRcut2 < 1.0f){  // squared-distance pre-filter, same test as the fused kernel and SR4 evaluator
+                        if(dot(dp0,dp0)*iSRcut2 < 1.0f){
+                            while(jex!=-1 && (jex&0xFFFFFF)<ja){
+                                if(iex<iex_end){ iex++; jex=excl[iex]; }
+                                else           { jex=-1; }
+                            }
+                            if(jex!=ja){
+                                const float4 srj  = LSR[jl];
+                                const float wreal = bRealSpan ? srpi.z : srj.z;
+                                const float e0    = bRealSpan ? srj.x  : srpi.x;
+                                const float e1    = bRealSpan ? srj.y  : srpi.y;
+#ifdef SR_MIX_SR3
+                                const float A     = sEpairs*e1*wreal;
+                                const float B     = e0;
+#else
+                                const float A     = sEpairs*e0*wreal;
+                                const float B     = sEpairs*e1*wreal;
+#endif
                                 float4 fij  = SR_EVAL( dp0, A, B, iSRcut2 );
-                                fij.w      *= 0.5f;  // half per directed visit; force lanes remain full endpoint contributions
+                                fij.w      *= 0.5f;
                                 fe         += fij;
                             }
                         }
                     }
+#endif
                 }
             }
             barrier(CLK_LOCAL_MEM_FENCE);

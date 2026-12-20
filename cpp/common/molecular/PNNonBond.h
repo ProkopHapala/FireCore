@@ -60,7 +60,7 @@ inline double evalPNNonBond_ex2_atom_shared(
         bool bPlainSelf = false;
         for(int k=0; k<EXCL_MAX; k++){
             const int jx=exclRow[k];
-            if(jx<0) break;
+            if(jx==-1) break;   // exact-terminator: valid image-encoded keys ((ipbc+1)<<24)|atom are negative as signed int32 for image bytes >=128 (npbc>=128), only -1 (0xFFFFFFFF, reserved) terminates the row
             const int jax = jx & 0xFFFFFF;
             if(jax!=ja) continue;
             const int imgbits = (int)(((unsigned int)jx)>>24);

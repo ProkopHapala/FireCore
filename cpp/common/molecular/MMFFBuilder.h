@@ -3768,7 +3768,7 @@ static inline void fillNeighCellGaps( int natoms, Quat4i* neighs, Quat4i* neighC
 void packSecondNeighs( int natoms, const Quat4i* neighs, const Quat4i* neighCell, int* excl, Vec3i nPBC, bool strictImageRange ){
     const int npbc = (2*nPBC.x+1)*(2*nPBC.y+1)*(2*nPBC.z+1);
     const bool bImg = npbc>1;
-    if(npbc>127 || (bImg && !neighCell)){ printf("ERROR packSecondNeighs: invalid PBC exclusion inputs npbc=%i neighCell=%p\n", npbc, (const void*)neighCell); exit(1); }
+    if(npbc>254 || (bImg && !neighCell)){ printf("ERROR packSecondNeighs: invalid PBC exclusion inputs npbc=%i (>254, uint8-safe image range) neighCell=%p\n", npbc, (const void*)neighCell); exit(1); }
     for(int ia=0; ia<natoms; ia++){
         int* row = excl + ia*EXCL_MAX;
         for(int k=0;k<EXCL_MAX;k++) row[k]=-1;
@@ -3838,7 +3838,7 @@ void makeSecondNeighsPN( MMFFsp3_loc& ff, Vec3i nPBC=Vec3i{0,0,0} ){
     const bool bImg = (nPBC.x>0)||(nPBC.y>0)||(nPBC.z>0);
     if(bImg){
         const int npbc = (2*nPBC.x+1)*(2*nPBC.y+1)*(2*nPBC.z+1);
-        if(npbc>127){ printf("ERROR makeSecondNeighsPN: npbc=%i >127 (signed excl encoding) nPBC(%i,%i,%i) => Exit()\n", npbc, nPBC.x,nPBC.y,nPBC.z); exit(1); }
+        if(npbc>254){ printf("ERROR makeSecondNeighsPN: npbc=%i >254 (uint8-safe excl image range, keys are unsigned ((ipbc+1)<<24)|atom) nPBC(%i,%i,%i) => Exit()\n", npbc, nPBC.x,nPBC.y,nPBC.z); exit(1); }
         if(!ff.neighCell){ printf("ERROR makeSecondNeighsPN: neighCell null under nPBC(%i,%i,%i) => Exit()\n", nPBC.x,nPBC.y,nPBC.z); exit(1); }
         fillNeighCellGaps(ff.natoms, ff.neighs, ff.neighCell, nPBC);
     }
@@ -4103,7 +4103,7 @@ void makeSecondNeighsPN_UFF( UFF& ff, Vec3i nPBC=Vec3i{0,0,0} ){
     const bool bImg = (nPBC.x>0)||(nPBC.y>0)||(nPBC.z>0);
     if(bImg){
         const int npbc = (2*nPBC.x+1)*(2*nPBC.y+1)*(2*nPBC.z+1);
-        if(npbc>127){ printf("ERROR makeSecondNeighsPN_UFF: npbc=%i >127 => Exit()\n", npbc); exit(1); }
+        if(npbc>254){ printf("ERROR makeSecondNeighsPN_UFF: npbc=%i >254 (uint8-safe excl image range) => Exit()\n", npbc); exit(1); }
         if(!ff.neighCell){ printf("ERROR makeSecondNeighsPN_UFF: neighCell null under PBC => Exit()\n"); exit(1); }
         fillNeighCellGaps(ff.natoms, ff.neighs, ff.neighCell, nPBC);
     }

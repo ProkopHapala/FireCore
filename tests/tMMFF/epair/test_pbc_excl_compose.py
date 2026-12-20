@@ -158,7 +158,7 @@ def parity_builder_excl_vs_oracle_gpu(xyz_name, sr_model=4, use_fitted=False):
         md = MolecularDynamics(nloc=32, enable_nonbond=True)
         md.realloc(mm, nSystems=1)
         md.setup_kernels()
-        md.init_PN(sr_model=sr_model, SRcut=SRcut, sEpairs=sEpairs, mode='fused', idum0=idum0, ndum=natoms-idum0, Rdamp=Rdamp, alphaMorse=alpha)
+        md.init_PN(sr_model=sr_model, SRcut=SRcut, sEpairs=sEpairs, mode='fused', idum0=idum0, ndum=natoms-idum0, Rdamp=Rdamp, alphaMorse=alpha, allow_synthetic=True)
         md.pack_system(0, mm)
         md.run_cleanForceMMFFf4()
         md.run_nonbondPN()

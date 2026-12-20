@@ -136,13 +136,13 @@ def scenario_py_fixture(fixture_file, mode):
     md.setup_kernels()
 
     # --- scale=1.0 evaluation
-    md.init_PN(sr_model=4, SRcut=fx.SRcut, sEpairs=fx.sEpairs, mode=mode, idum0=fx.idum0, ndum=mm.ndum, Rdamp=fx.Rdamp, alphaMorse=fx.alpha)
+    md.init_PN(sr_model=4, SRcut=fx.SRcut, sEpairs=fx.sEpairs, mode=mode, idum0=fx.idum0, ndum=mm.ndum, Rdamp=fx.Rdamp, alphaMorse=fx.alpha, allow_synthetic=True)
     md.pack_system(0, mm)
     E1, F1 = eval_kernel(md, mm, fx, n)
     print(f"    kernel scale=1: Esum={E1:.10e}")
 
     # --- scale=0.0 evaluation (same program? sEpairs is a runtime scalar arg — re-init to change it)
-    md.init_PN(sr_model=4, SRcut=fx.SRcut, sEpairs=0.0, mode=mode, idum0=fx.idum0, ndum=mm.ndum, Rdamp=fx.Rdamp, alphaMorse=fx.alpha)
+    md.init_PN(sr_model=4, SRcut=fx.SRcut, sEpairs=0.0, mode=mode, idum0=fx.idum0, ndum=mm.ndum, Rdamp=fx.Rdamp, alphaMorse=fx.alpha, allow_synthetic=True)
     md.pack_system(0, mm)
     E0, F0 = eval_kernel(md, mm, fx, n)
     print(f"    kernel scale=0: Esum={E0:.10e}")
@@ -192,7 +192,7 @@ def scenario_py_fd(fixture_file, mode):
     md = MolecularDynamics(nloc=32, enable_nonbond=True)
     md.realloc(mm, nSystems=1)
     md.setup_kernels()
-    md.init_PN(sr_model=4, SRcut=fx.SRcut, sEpairs=fx.sEpairs, mode=mode, idum0=fx.idum0, ndum=mm.ndum, Rdamp=fx.Rdamp, alphaMorse=fx.alpha)
+    md.init_PN(sr_model=4, SRcut=fx.SRcut, sEpairs=fx.sEpairs, mode=mode, idum0=fx.idum0, ndum=mm.ndum, Rdamp=fx.Rdamp, alphaMorse=fx.alpha, allow_synthetic=True)
     md.pack_system(0, mm)
     E_base, F_ana = eval_kernel(md, mm, fx, n)
     print(f"    base E={E_base:.8e}, analytic Fmax={np.abs(F_ana).max():.6e}")
@@ -269,7 +269,7 @@ def scenario_py_widths(fixture_file, mode):
         md = MolecularDynamics(nloc=32, enable_nonbond=True)
         md.realloc(mm, nSystems=1)
         md.setup_kernels()
-        md.init_PN(sr_model=4, SRcut=p.SRcut, sEpairs=p.sEpairs, mode=mode, idum0=p.idum0, ndum=mm.ndum, Rdamp=p.Rdamp, alphaMorse=p.alpha)
+        md.init_PN(sr_model=4, SRcut=p.SRcut, sEpairs=p.sEpairs, mode=mode, idum0=p.idum0, ndum=mm.ndum, Rdamp=p.Rdamp, alphaMorse=p.alpha, allow_synthetic=True)
         md.pack_system(0, mm)
         E1, F1 = eval_kernel(md, mm, p, p.n)
         # NOTE: kernel energy sums over ALL padded atoms rows [0:n]; inert rows contribute exactly 0

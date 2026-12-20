@@ -28,6 +28,10 @@ of the bonded model** (UFF vs MMFFsp3) — see design axiom 1 in the design docu
 | [design_axioms_and_architecture.md](../Tasks/HbondEpair/design_axioms_and_architecture.md) | **MAIN DESIGN DOCUMENT** — axioms, architecture inventory, mandatory fixes D1–D7 |
 | [scale_campaign_2026-12-04.md](../Tasks/HbondEpair/done/scale_campaign_2026-12-04.md) | #48 scale systems, benches, movies, CG/AT break scan |
 | **[gpu_relax_fire_campaign_2026-12-09.md](../Tasks/HbondEpair/done/gpu_relax_fire_campaign_2026-12-09.md)** | **GPU FIRE / Flim / e2e** — UFF+MMFF ± PN xylitol/AT/CG; test validity map |
+| **[UFF_MMFFsp3_Hbond_GPU_Performance_Report.md](../Topics/HbondEpair/UFF_MMFFsp3_Hbond_GPU_Performance_Report.md)** | **PERFORMANCE REPORT** — kernel optimization campaign, nSys scaling to 16k, methodology, saturation analysis |
+| [review_response_plan_2026-12-20.md](../Tasks/HbondEpair/review_response_plan_2026-12-20.md) | **External review rounds 1–4** — implementation correctness campaign, CLOSED |
+| **[deferred_scientific_questions.md](../Tasks/HbondEpair/deferred_scientific_questions.md)** | **OPEN science questions** — ice density, xylitol RESP, fp32 floor, dummy-site strain |
+| [PN_OpenCL_Audit_and_Design.md](../Topics/HbondEpair/PN_OpenCL_Audit_and_Design.md) | OpenCL correctness/perf audit — ptxas register table, BUG-1..8, OPT-1..13 plan/results |
 | [scale_systems_and_pbc_status.md](../Tasks/HbondEpair/done/scale_systems_and_pbc_status.md) | PBC full-step status (host gates lifted) |
 | [scale_systems_prep.md](../Tasks/HbondEpair/done/scale_systems_prep.md) | #48 system prep SSOT |
 | [generalization_plan.md](../Tasks/HbondEpair/generalization_plan.md) | living campaign status — scan-matrix validation, converged HCOOH results, reproduction recipes |
@@ -81,6 +85,51 @@ of the bonded model** (UFF vs MMFFsp3) — see design axiom 1 in the design docu
 - Scale timer is full `run_step_PN` wall (no extra NB before the timed step); NB events profiled separately after.
 - CG/AT restrained break scan: ΔE(R0→R0+4Å) ≈ +0.85 eV (CG), +0.45 eV (AT); diagnostic only.
 - Details: [scale_campaign_2026-12-04.md](../Tasks/HbondEpair/done/scale_campaign_2026-12-04.md).
+
+## GPU kernel performance status (2026-12-20)
+
+- **Scan throughput (xylitol, production split PN path, RTX 3090): peak UFF+PN 11.9M / MMFF+PN 13.7M
+  replica-steps/s at saturation ~8k replicas** (0.084/0.073 µs per replica-step) — within the GridFF
+  paper's 7-16M band while carrying the PN correction; epair costs ~2.2× vs legacy (part intrinsic:
+  37 vs 22 sites). Legacy ceiling MMFF 29.3M / UFF 20.7M.
+- Kernel-level (waterbox_4x4x4 PBC(1,1,1), interleaved A/B): split total **2.02×**, SR epair kernel
+  **7.10×** (per-pair triclinic image culling), split real 1.35×; isolated/xylitol kernels 1.07-1.08×.
+  Split mode is the production default; fused PBC unchanged.
+- Methodology warnings: batch-step is launch-bound flat ~20-50 µs below nSys~512 — always report
+  replica-steps/s at nSys >= 4096; few-percent kernel comparisons require in-process interleaved A/B.
+- Full data, register/occupancy analysis, cvf-cadence experiment, remaining OPT-8/9/12:
+  [UFF_MMFFsp3_Hbond_GPU_Performance_Report.md](../Topics/HbondEpair/UFF_MMFFsp3_Hbond_GPU_Performance_Report.md).
+
+## External-review implementation campaign (2026-12-20) — CLOSED, production-ready
+
+Four rounds of external peer review of the PN GPU implementation (UFF + MMFFsp3) — all implementation
+defects fixed and regression-verified; the reviewer declared the acceptance checkpoint met. Full
+round-by-round log: [review_response_plan_2026-12-20.md](../Tasks/HbondEpair/review_response_plan_2026-12-20.md).
+Key corrections:
+
+- **Convergence contracts (all production GPU paths):** worst-atom force metric captured post-constraints/
+  pi-projection; same-geometry final state (dt=0 force-only pass before convergence exit — positions and
+  forces now correspond to the SAME geometry, bit-exact verified); final-geometry verification
+  `verifyFinalForces()` **decides** convergence — failure means honest NOT-CONVERGED, NaN hard-errors.
+- **Path rejection:** `eval_MMFFf4_ocl` uses unified PN dispatch; `run_ocl_loc`/`run_omp_ocl` hard-error
+  for PN (were silently wrong physics); `run_ocl_loc` false-convergence (fused kernels write no cvf/aforce)
+  documented and guarded.
+- **PBC exclusions:** post-encoding atom-major/image-minor ordering validated + canonicalized in
+  `pack_system` (vectorized — no python-per-atom loops); duplicate-key detection fixed.
+- **Harness overhead:** 3x `queue.finish()` per step removed (in-order queue guarantees ordering;
+  558→465 µs/step measured even single-water); chunk cadence `nPerVFs` configurable via `setNPerVFs()`.
+- **Regressions (all PASS):** `test_gpu_convergence_contract.py` (MMFF/UFF monomer+H-bonded dimer,
+  subprocess isolation, bit-exact same-geometry), `test_pack_preflight.py` (7 guards),
+  `test_uff_chunk_brake.py`, `test_pn_overwrite_nan.py`.
+- **Ice validation artifacts:** relax movies + `validation_summary.png` in `tests/tMMFF/epair/out_viz/`;
+  H-bond geometry of final frames independently reproduces reviewer's measurements (117/128 ideal,
+  114/128 perturbed H-bonds >150°, H···O clustered 1.9-1.95 Å).
+
+**OPEN — deferred scientific questions (NOT implementation defects, do not lose track):**
+[deferred_scientific_questions.md](../Tasks/HbondEpair/deferred_scientific_questions.md) — ice equilibrium
+density (E(V) monotonic, inconclusive), xylitol RESP provenance, fp32 convergence floor below 1e-4 eV/Å,
+dummy-site angular strain in idealized water. Production calculations can proceed with validated
+parameter sets while these are investigated.
 
 ## GPU FIRE / e2e status (2026-12-09)
 

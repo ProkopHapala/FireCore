@@ -51,22 +51,24 @@ def assemble(fragments, placements=None):
     return types, np.vstack(poss), np.array(qs), bonds, frag_of
 
 
-def build_system(types, pos, qs, bonds, atom_types, frag_of=None, verbosity=0):
+def build_system(types, pos, qs, bonds, atom_types, frag_of=None, verbosity=0, nPBC=(0, 0, 0), lvec=None):
     """Build the PN production layout for an assembled typed system and inject the bundle.
-    Returns (mm, info) with info carrying identity/eligibility/site metadata for validation and output."""
+    Returns (mm, info) with info carrying identity/eligibility/site metadata for validation and output.
+    nPBC/lvec: periodic cell for PBC relaxation (nPBC must be set before toMMFFsp3_loc_PN realloc; lvec is uploaded at pack time)."""
     enames = [atom_types[t].element_name for t in types]
     mol = AtomicSystem(apos=pos.copy(), atypes=np.zeros(len(types), dtype=np.int32), enames=enames, qs=qs.copy())
     mol.atom_types_mmff = list(types)
     mol.bonds = np.array(bonds, dtype=np.int32)
+    if lvec is not None: mol.lvec = np.asarray(lvec, dtype=np.float32)   # toMMFFsp3_loc copies mol.lvec -> mm.lvec (setting mm.lvec directly is overwritten)
     bconfig, eptypes = load_epair_bundle()   # load+validate BEFORE any topology construction (review: bundle is the source of Lepairs/model settings)
     mm = MMFF_pyocl(bTorsion=False, verbosity=verbosity)
-    mm.nPBC = (0, 0, 0)
+    mm.nPBC = tuple(int(v) for v in nPBC)
     # NO capping_atoms hack: default {'H'} + epair_node_exemption inside toMMFFsp3_loc_PN (G2.1)
     mm.toMMFFsp3_loc_PN(mol=mol, atom_types=atom_types, Lepair=float(bconfig['Lepairs']))
     mm.make_back_neighs(b_cap_neighs=False)
     type_of_atom       = lambda ia:   types[int(mm.atom2orig[ia])]
     epair_type_of_host = lambda host: types[int(mm.atom2orig[host])]
-    apply_epair_bundle(mm, type_of_atom, epair_type_of_host, eptypes, atom_types)
+    apply_epair_bundle(mm, type_of_atom, epair_type_of_host, eptypes, atom_types, config=bconfig)
 
     natoms = int(mm.natoms); idum0 = int(mm.idum0); ndum = int(mm.ndum)
     sites = []

@@ -34,6 +34,7 @@ def main():
     md.realloc(mm, nSystems=1)
     md.setup_kernels()
     md.init_PN(sr_model=4, SRcut=fx.SRcut, sEpairs=fx.sEpairs, mode='fused',
+        allow_synthetic=True,  # synthetic kernel fixture — explicit opt-in (pack preflight guard)
                idum0=fx.idum0, ndum=mm.ndum, Rdamp=fx.Rdamp, alphaMorse=fx.alpha)
 
     # Warmup

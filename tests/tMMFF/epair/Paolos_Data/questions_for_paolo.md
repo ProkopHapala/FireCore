@@ -54,7 +54,14 @@ H7    x y z   Qresp
 
 (exact type names as they appear in the big AtomTypes.dat — i.e. the numbered types like `H7`, `O1`, not generic `H`/`O`). Molecules we most care about — the training/test set:
 
-**H2O, NH3, HCOOH, HCONH2, CH2O (formaldehyde), pyridine, pyrrole, maleic anhydride**, plus whatever else was in the fit set (we saw scan names for **C4H3NO2, C4H5N, CH2NH, HCN, HF, HCl, HBr** — include any you have).
+**H2O, NH3, HCOOH, HCONH2, CH2O (formaldehyde), pyridine, pyrrole, maleic anhydride**, plus whatever else was in the fit set
+
+**2026-12-20 addition — xylitol:** we currently use a locally generated `xylitol_paolo.xyz` (heuristic types
+O2/H8, heuristic charges neutralized to zero net) — explicitly **not** Paolo RESP. Hydroxyl-rich
+polyols are the exact chemistry where intramolecular vs intermolecular H-bond competition matters,
+so heuristic charges are not good enough for quantitative validation. Please include **xylitol**
+(or any polyol you fitted) in the per-molecule typed+charged files above. Same question applies to
+the H1–H8 chemical mapping: our guess assigns H8 to hydroxyl H — confirm or correct. (we saw scan names for **C4H3NO2, C4H5N, CH2NH, HCN, HF, HCl, HBr** — include any you have).
 
 These files answer typing + charges in one shot, unambiguously, and serve directly as our validation fixtures.
 

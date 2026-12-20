@@ -35,6 +35,7 @@ def measure(nSys, nwarm=5, nsteps=30):
     md.setup_kernels()
     md.queue = cl.CommandQueue(md.ctx, properties=cl.command_queue_properties.PROFILING_ENABLE)
     md.init_PN(sr_model=4, SRcut=fx.SRcut, sEpairs=fx.sEpairs, mode='fused',
+        allow_synthetic=True,  # synthetic kernel fixture — explicit opt-in (pack preflight guard)
                idum0=fx.idum0, ndum=mm.ndum, Rdamp=fx.Rdamp, alphaMorse=fx.alpha)
     for iS in range(nSys):
         md.pack_system(iS, mm, bParams=True)

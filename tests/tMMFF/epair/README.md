@@ -14,6 +14,8 @@ CPU and GPU, with and without PBC.
 | [Scale campaign 2026-12-04](../../../doc/Tasks/HbondEpair/done/scale_campaign_2026-12-04.md) | Systems, benches, movies, break scan |
 | [GPU FIRE campaign 2026-12-09](../../../doc/Tasks/HbondEpair/done/gpu_relax_fire_campaign_2026-12-09.md) | UFF/MMFF ± PN FIRE movies, Flim policy, test validity |
 | [Topical audit](../../../doc/topical_audit/hbond_epair_correction.md) | Implementations / parity / open issues |
+| [Review response plan 2026-12-20](../../../doc/Tasks/HbondEpair/review_response_plan_2026-12-20.md) | External review rounds 1–4 — implementation CLOSED |
+| [Deferred scientific questions](../../../doc/Tasks/HbondEpair/deferred_scientific_questions.md) | OPEN science: ice density, xylitol RESP, fp32 floor, dummy strain |
 | [Design axioms](../../../doc/Tasks/HbondEpair/design_axioms_and_architecture.md) | Binding physics + architecture |
 | [Validation report](../../../doc/DevNotes/Hbond_epair_validation_report.md) | Scan acceptance postmortem |
 
@@ -83,6 +85,15 @@ documented in [scale_campaign §6](../../../doc/Tasks/HbondEpair/done/scale_camp
 - **`test_uff_oute_parity.py`** — UFF GPU energy channel ↔ CPU + FD
 - **`probe_sigma_angle_force.py`** — angular restraint / pin forces
 
+### Convergence / correctness contract (external-review campaign 2026-12-20, CLOSED)
+- **`test_gpu_convergence_contract.py`** — production GPU paths must satisfy the convergence contract: subprocess-per-system (MMFF monomer, MMFF H-bonded water dimer, UFF H-bonded dimer); tight-Fconv must NOT converge; loose-Fconv convergence must return same-geometry positions+forces (independent re-evaluation at returned geometry, bit-exact); final-geometry verification live in output
+- **`test_pack_preflight.py`** — 7 pack_system guards: synthetic-params, missing/singular lattice, atom-major exclusion ordering, bundle-config consistency, post-encoding canonicalization, positive control
+- **`test_uff_chunk_brake.py`** — UFF chunked damped-MD brake semantics
+- **`test_pn_overwrite_nan.py`** — PN kernels overwrite (not accumulate) atom rows incl. NaN lanes, fused+split
+- **`ice_initial_force_decomp.py`** — force decomposition at initial ice geometry (intramolecular strain evidence)
+- **`ice_ev_curve.py`** — ice E(V) scan (status INCONCLUSIVE — see deferred questions)
+- **`viz_relax_epair_correct.py`** / **`viz_relax_trajectories.py`** — corrected-physics relax movies + convergence CSVs → `out_viz/`
+
 ### Scale / perf
 - **`bench_kernels.py`** — `scale_smoke` / `scale_matrix` / pack / overhead
 - **`epair_system.py`** — shared builder: fragments, diacid/xylitol/CG/AT, `frag_builder_sets`
@@ -104,6 +115,7 @@ documented in [scale_campaign §6](../../../doc/Tasks/HbondEpair/done/scale_camp
 | `out_relax/break_scan/` | CG/AT break CSV/PNG/XYZ |
 | `out_bench/` | `scale_matrix.csv`, `SCALE_MATRIX_SUMMARY.md`, plots |
 | `out_scan/` | Rigid-scan comparisons |
+| `out_viz/` | Corrected-physics validation artifacts: ice64/xylitol relax movies (201-frame xyz, with/without epair `X` sites — `*_realonly.xyz`), convergence CSVs, `validation_summary.png` (6-panel: convergence, energy, E(V), H-bond geometry histograms, force decomposition) |
 
 ## Shared modules (import, don’t treat as CLI)
 

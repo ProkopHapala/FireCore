@@ -162,13 +162,14 @@ def check_type_eligibility(type_names, atom_types, bundle_types):
     return eligibility
 
 
-def apply_epair_bundle(mm, type_of_atom, epair_type_of_host, bundle_types, atom_types):
+def apply_epair_bundle(mm, type_of_atom, epair_type_of_host, bundle_types, atom_types, config=None):
     """Inject bundle SR parameters into mm.srParams/REQs in-place (G1.3 three-way semantics).
 
     mm: built MMFF object after toMMFFsp3_loc_PN (needs .srParams, .idum0, .natoms, .epairHost)
     type_of_atom(ia) -> type name for real atom ia (e.g. 'O1', 'C_1')   [builder order]
     epair_type_of_host(host_builder_index) -> parent type name whose epair params the dummy carries
     bundle_types: types dict from load_epair_bundle; atom_types: resolved type table (eligibility source)
+    config: global fit scalars from load_epair_bundle — stored on mm for the pack_system consistency check (R2.7-P2)
     """
     natoms = int(mm.natoms); idum0 = int(mm.idum0)
     if mm.srParams is None or mm.srParams.shape[0] < natoms:
@@ -193,4 +194,9 @@ def apply_epair_bundle(mm, type_of_atom, epair_type_of_host, bundle_types, atom_
             raise KeyError(f"no bundle epair params for host type '{t}' (host {host}) — a site-creating host type must be correction-active; inactive types must not create sites (builder bug if reached)")
         mm.srParams[idum0 + idum, 0] = bundle_types[t]['R_epair']   # dummies: x = R_SR
         mm.srParams[idum0 + idum, 1] = bundle_types[t]['H_epair']   # dummies: y = H_SR
+    # provenance flags set only AFTER all parameter assignment completes (R2.7-P2 — a partially-applied
+    # bundle must never carry the 'fitted' flag)
+    mm.srParams_origin = 'fitted'   # provenance flag checked by pack_system preflight (synthetic placeholder table is wrong physics for production)
+    if config is not None:
+        mm.srParams_config = dict(config)   # global fit scalars — pack_system validates init_PN settings against these
     return mm.srParams

@@ -960,6 +960,11 @@ class MMFF:
         self.orig2atom = orig2atom
 
         self.srParams = np.zeros((natoms1,4), dtype=np.float32)
+        # Provenance flag: these are SYNTHETIC placeholder records (uniform per-element amplitudes, no
+        # donor/acceptor sign structure) — valid for synthetic kernel tests only. apply_epair_bundle()
+        # overwrites them with the fitted production parameters and flips srParams_origin to 'fitted'.
+        # pack_system refuses synthetic provenance unless init_PN(allow_synthetic=True).
+        self.srParams_origin = 'synthetic'
         for ia in range(natom0):
             rec = self._pn_sr_record(self._pn_atom_type_name(mol, ia, atom_types), atom_types)
             self.srParams[ia,:3] = rec

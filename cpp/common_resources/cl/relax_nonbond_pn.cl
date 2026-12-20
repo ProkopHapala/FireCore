@@ -9,7 +9,9 @@ typedef struct __attribute__ ((packed)){
 } cl_Mat3;
 
 #define EXCL_MAX 16
+#ifndef PN_TILE_WIDTH
 #define PN_TILE_WIDTH 32
+#endif
 #define COULOMB_CONST 14.3996448915f       // [ eV*Ang/e^2 ]
 #define float4Zero  (float4){0.f,0.f,0.f,0.f}
 #define float3Zero  (float3){0.f,0.f,0.f}
@@ -35,21 +37,46 @@ inline float4 getLJQH_legacy_pn( float3 dp, float4 REQ, float4 GFFParams ){
 // Algebraically the correction is exactly an amplification of the attractive Morse branch by sH=(1-min(H,0)); dummies carry Hb=0 => sH=1 => no correction.
 inline float4 getRealRealD5_pn( float3 dp, float4 REQ, float4 GFFParams ){
     const float r2     = dot(dp,dp);
-    const float r      = sqrt(r2);
     const float Rdamp2 = GFFParams.x*GFFParams.x;
     const float alpha  = GFFParams.y;
-    const float u      = exp( -alpha*(r-REQ.x) );
-    const float ir2d   = 1.f/(r2+Rdamp2);
-    const float Ec     = COULOMB_CONST*REQ.z*sqrt(ir2d);
     const float sH     = 1.f - min(REQ.w, 0.f);   // attractive-branch amplification: 1+|H| for donor-acceptor pairs, exactly 1 otherwise
-    const float EMorse = REQ.y*(u*u - 2.f*u*sH);
-    const float fr     = -2.f*alpha*REQ.y*u*(u - sH)/r - Ec*ir2d;
+    float r, Ec, fr, EMorse;
+    if(Rdamp2 == 0.f){                             // warp-uniform: production PN (Rdamp==0) uses 1 rsqrt, 0 sqrt, 0 div
+        const float ir = rsqrt(r2);
+        r              = r2*ir;
+        const float u  = exp( -alpha*(r-REQ.x) );
+        EMorse         = REQ.y*(u*u - 2.f*u*sH);
+        Ec             = COULOMB_CONST*REQ.z*ir;
+        fr             = (-2.f*alpha*REQ.y*u*(u - sH) - Ec*ir)*ir;
+    }else{                                         // Rdamp>0: bitwise-identical to 65a1c078 baseline
+        r              = sqrt(r2);
+        const float u  = exp( -alpha*(r-REQ.x) );
+        const float ir2d = 1.f/(r2+Rdamp2);
+        EMorse         = REQ.y*(u*u - 2.f*u*sH);
+        Ec             = COULOMB_CONST*REQ.z*sqrt(ir2d);
+        fr             = -2.f*alpha*REQ.y*u*(u - sH)/r - Ec*ir2d;
+    }
     return (float4){ dp*fr, EMorse+Ec };
 }
 
 // Shared corrected tiled traversal. All lanes, including padded and inactive destination lanes, execute every tile iteration and both barriers.
 // The launch contract is local x=32, y=1; global x is rounded up to 32 and global y is the system count. jlimit is uniform within each workgroup.
 // Exclusion rows are sorted by atom id. Entries outside the source range cannot be candidates in a range-limited pass and are skipped before comparison.
+#ifdef PN_NO_PBC
+#define PN_EX2_PBC_INIT
+#else
+#define PN_EX2_PBC_INIT \
+    const bool bPBC = (nPBC.x+nPBC.y+nPBC.z)>0; \
+    const cl_Mat3 lvec = lvecs[iS]; \
+    const float3 shift0  = lvec.a.xyz*-nPBC.x + lvec.b.xyz*-nPBC.y + lvec.c.xyz*-nPBC.z; \
+    const float3 shift_a = lvec.b.xyz + lvec.a.xyz*(nPBC.x*-2.f-1.f); \
+    const float3 shift_b = lvec.c.xyz + lvec.b.xyz*(nPBC.y*-2.f-1.f); \
+    const int nxim = nPBC.x*2+1; \
+    const int nyim = nPBC.y*2+1; \
+    const int nzim = nPBC.z*2+1; \
+    const int ipbc0 = nPBC.x + nxim*(nPBC.y + nyim*nPBC.z)
+#endif
+
 #define PN_EX2_PROLOGUE \
     const int iG = get_global_id  (0); \
     const int iS = get_global_id  (1); \
@@ -63,7 +90,6 @@ inline float4 getRealRealD5_pn( float3 dp, float4 REQ, float4 GFFParams ){
     const int iaa = iG+i0a; \
     const int iav = iG+i0v; \
     const bool bActiveDest = iG<natoms; \
-    const bool bPBC = (nPBC.x+nPBC.y+nPBC.z)>0; \
     float4 REQKi = float4Zero; \
     float3 posi  = float3Zero; \
     int iex     = 0; \
@@ -76,39 +102,18 @@ inline float4 getRealRealD5_pn( float3 dp, float4 REQ, float4 GFFParams ){
         iex_end = iex+EXCL_MAX-1; \
         jex     = excl[iex]; \
     } \
-    const cl_Mat3 lvec = lvecs[iS]; \
-    const float3 shift0  = lvec.a.xyz*-nPBC.x + lvec.b.xyz*-nPBC.y + lvec.c.xyz*-nPBC.z; \
-    const float3 shift_a = lvec.b.xyz + lvec.a.xyz*(nPBC.x*-2.f-1.f); \
-    const float3 shift_b = lvec.c.xyz + lvec.b.xyz*(nPBC.y*-2.f-1.f); \
-    const int nxim = nPBC.x*2+1; \
-    const int nyim = nPBC.y*2+1; \
-    const int nzim = nPBC.z*2+1; \
-    const int ipbc0 = nPBC.x + nxim*(nPBC.y + nyim*nPBC.z); \
+    PN_EX2_PBC_INIT; \
     float4 fe = float4Zero
 
-#define PN_EX2_TILE_TRAVERSE(jlimit, bEvaluate, PAIR_EVAL, energyScale) \
-    for(int j0=0; j0<(jlimit); j0+=nL){ \
-        const int i=j0+iL; \
-        if(i<(jlimit)){ \
-            LATOMS[iL] = apos[i+i0v]; \
-            LCLJS [iL] = REQs[i+i0a]; \
-        } \
-        barrier(CLK_LOCAL_MEM_FENCE); \
-        for(int jl=0; jl<nL; jl++){ \
-            const int ja=j0+jl; \
-            if((bEvaluate) && (ja<(jlimit))){ \
-                const float4 aj = LATOMS[jl]; \
-                float4 REQK     = LCLJS [jl]; \
-                float3 dp       = aj.xyz-posi; \
-                REQK.x  += REQKi.x; \
-                REQK.yz *= REQKi.yz; \
-                REQK.w  *= REQKi.w; \
-                while(jex!=-1){ \
-                    const int jax = jex&0xFFFFFF; \
-                    if((jax<ja) || (jax>=(jlimit))){ \
-                        if(iex<iex_end){ iex++; jex=excl[iex]; }else{ jex=-1; break; } \
-                    }else{ break; } \
-                } \
+#ifdef PN_NO_PBC
+#define PN_EX2_EVAL_PAIR(PAIR_EVAL, energyScale) \
+                if((jex!=ja) && (ja!=iG)){ \
+                    float4 fij = PAIR_EVAL( dp, REQK, GFFParams ); \
+                    fij.w *= energyScale; \
+                    fe += fij; \
+                }
+#else
+#define PN_EX2_EVAL_PAIR(PAIR_EVAL, energyScale) \
                 if(bPBC){ \
                     int ipbc=0; \
                     dp += shift0; \
@@ -137,7 +142,33 @@ inline float4 getRealRealD5_pn( float3 dp, float4 REQ, float4 GFFParams ){
                         fij.w *= energyScale; \
                         fe += fij; \
                     } \
+                }
+#endif
+
+#define PN_EX2_TILE_TRAVERSE(jlimit, bEvaluate, PAIR_EVAL, energyScale) \
+    for(int j0=0; j0<(jlimit); j0+=nL){ \
+        const int i=j0+iL; \
+        if(i<(jlimit)){ \
+            LATOMS[iL] = apos[i+i0v]; \
+            LCLJS [iL] = REQs[i+i0a]; \
+        } \
+        barrier(CLK_LOCAL_MEM_FENCE); \
+        for(int jl=0; jl<nL; jl++){ \
+            const int ja=j0+jl; \
+            if((bEvaluate) && (ja<(jlimit))){ \
+                const float4 aj = LATOMS[jl]; \
+                float4 REQK     = LCLJS [jl]; \
+                float3 dp       = aj.xyz-posi; \
+                REQK.x  += REQKi.x; \
+                REQK.yz *= REQKi.yz; \
+                REQK.w  *= REQKi.w; \
+                while(jex!=-1){ \
+                    const int jax = jex&0xFFFFFF; \
+                    if((jax<ja) || (jax>=(jlimit))){ \
+                        if(iex<iex_end){ iex++; jex=excl[iex]; }else{ jex=-1; break; } \
+                    }else{ break; } \
                 } \
+                PN_EX2_EVAL_PAIR(PAIR_EVAL, energyScale) \
             } \
         } \
         barrier(CLK_LOCAL_MEM_FENCE); \
@@ -176,6 +207,11 @@ __kernel void getNonBondReal_ex2(
     __local float4 LATOMS[PN_TILE_WIDTH];
     __local float4 LCLJS [PN_TILE_WIDTH];
     PN_EX2_PROLOGUE;
+    // Workgroup-uniform skip: pure-dummy workgroups (when launched over natoms) skip all tile loads & barriers.
+    if((get_group_id(0)*nL) >= idum0){
+        if(bActiveDest){ aforce[iav] = float4Zero; }
+        return;
+    }
     PN_EX2_TILE_TRAVERSE(idum0, (bActiveDest && (iG<idum0)), getRealRealD5_pn, 0.5f);
     if(bActiveDest){
         if(iG<idum0){ aforce[iav] = fe; }
@@ -281,6 +317,11 @@ __kernel void getNonBondPN_ex2(
                     }else{ break; }
                 }
                 const int jaa = ja+i0a;
+#ifdef PN_NO_PBC
+                if((jex!=ja) && (ja!=iG)){
+                    fe += evalPNPairImage_pn( dp, REQj, REQKi, srDest, bDestDummy, bSrcDummy, srParams, jaa, GFFParams, iSRcut2, sEpairs );
+                }
+#else
                 if(bPBC){
                     int ipbc=0;
                     dp += shift0;
@@ -306,6 +347,7 @@ __kernel void getNonBondPN_ex2(
                         fe += evalPNPairImage_pn( dp, REQj, REQKi, srDest, bDestDummy, bSrcDummy, srParams, jaa, GFFParams, iSRcut2, sEpairs );
                     }
                 }
+#endif
             }
         }
         barrier(CLK_LOCAL_MEM_FENCE);

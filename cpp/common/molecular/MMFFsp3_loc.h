@@ -211,6 +211,7 @@ void clone( MMFFsp3_loc& from, bool bRealloc, bool bREQsDeep=true ){
     lvec   =from.lvec;
     invLvec=from.invLvec;
     nPBC   =from.nPBC; // PN evaluator loops periodic images using nPBC — replicas must inherit it
+    bPBC   =from.bPBC;
     for(int i=0; i<nDOFs; i++){
         DOFs[i]=from. DOFs[i];
      //fDOFs[i]=from.fDOFs[i];
@@ -386,6 +387,7 @@ double eval_atom(const int ia){
         if(bPBC) [[likely]]  {   
             if(shifts) [[likely]] {   // if we have bond shifts vectors we use them
                 int ipbc = ingC[i]; 
+                if( ipbc<0 || ipbc>=npbc ){ printf("ERROR MMFFsp3_loc::eval_atom(ia=%i,i=%i,ing=%i): invalid neighCell ipbc=%i (npbc=%i) => Exit()\n", ia, i, ing, ipbc, npbc); exit(EXIT_FAILURE); }
                 //Vec3d sh = shifts[ipbc]; //apbc[i]  = pi + sh;
                 h.f.add( shifts[ipbc] );
                 //if( (ia==0) ){ printf("ffls[%i] atom[%i,%i=%i] ipbc %i shifts(%g,%g,%g)\n", id, ia,i,ing, ipbc, shifts[ipbc].x,shifts[ipbc].y,shifts[ipbc].z); };

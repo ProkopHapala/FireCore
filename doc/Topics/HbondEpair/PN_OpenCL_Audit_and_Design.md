@@ -189,3 +189,55 @@ The previous agent rightly moved `cvf` reduction to GPU, cutting PCIe volume by 
 4. **Workload-driven decision gate:**
    - If **small-molecule scans** (`xylitol`, nucleobases, dimers, `nSys = 256–5000`) dominate production → invest in **OPT-9** (single-workgroup multi-step local-memory kernel).
    - If **large periodic boxes** (`waterbox 4x4x4..8x8x8`, molecular crystals) dominate production → invest in **OPT-11** (minimum-image PBC SR3 culling) + **OPT-12** (tile bounding-box rejection), before considering full P7 neighbor lists.
+
+---
+
+## 7. Implementation & Measured Results (Post-`65a1c078`)
+
+### 7.1 Pre-Optimization Baseline Checkpoint (`65a1c078`)
+
+All 7 audit bugs (**BUG-1..BUG-7**) were fixed, validated (15/15 regression tests + `HCONH2` energy parity `4.025 eV → 1.62e-6 eV` + `ipbc=140 >= 128` PBC exclusion test), and committed together with P1–P3/P6 as commit `65a1c078`.
+
+### 7.2 Implemented Optimizations & Bonus Bugfix
+
+| ID | Status | Implementation Summary | Files |
+|---|---|---|---|
+| **OPT-1** | **Kept** (workgroup-uniform fast exit) | Pure-dummy workgroups in `getNonBondReal_ex2` (`get_group_id(0)*nL >= idum0`) skip all tile loads, barriers, and pair loops, writing only `aforce[iav]=0` and returning. Preserves both overwrite-NaN (`test_pn_overwrite_nan.py`) and strictly-additive `addEpairPN_ex2` (`test_gpu_split.py`) contracts. | `relax_nonbond_pn.cl` |
+| **OPT-2** | **Rejected** (measured regression) | `tile=64/128` starved 34–50 of 82 SMs on RTX 3090 for `wb_iso` (`0.128/0.125 ms` vs `0.106 ms` for `tile=32`); `ly=4` starved 18 SMs on `xyl_256` (`256→64` blocks) and added `lyOff` indexing overhead. Reverted cleanly to `tile=32, ly=1`. | — |
+| **OPT-3** | **Kept** | Moved `dot(dp,dp)*iSRcut2 < 1.0f` **first** in `addEpairPN_ex2` (before `while(jex...)`, `LSR[jl]`, and `A/B` mixing) in both non-PBC and PBC loops; monotonic cursor invariant preserved. | `relax_epair.cl` |
+| **OPT-4** | **Kept** | Compile-time `-DPN_NO_PBC` strips `lvec`, `shift0/a/b`, `nxim/nyim/nzim`, `ipbc0`, and the PBC branch for isolated runs, with fail-loud nonzero-`nPBC` host guards. `ptxas -v`: `getNonBondPN_ex2` `63→40` regs, `getNonBondReal_ex2` `55→38` regs, `addEpairPN_ex2` `53→39` regs (0 spills). | `relax_nonbond_pn.cl`, `relax_epair.cl`, `OCL_MM.h`, `OCL_UFF.h`, `MolWorld_sp3_multi.h`, `MolecularDynamics.py` |
+| **OPT-5** | **Kept** | `getRealRealD5_pn`: warp-uniform `if(Rdamp2 == 0.f)` uses 1 `rsqrt` + 0 `sqrt` + 0 `div` for production PN (`Rdamp=0`), while `Rdamp>0` executes the exact `65a1c078` formula (bitwise-identical). `getSR3_EF`: upfront `r2*iSRcut2 >= 1.0f` exit, exact `sqrt(r2)` for cutoff boundary `x>=1`, `iR0=1/R0`, `inv1=1/(1+v2)`, `T*iR0*ir`, dead `u<=233` removed. | `relax_nonbond_pn.cl`, `EpairSR.cl` |
+| **OPT-6** | **Kept** | Replaced `(int*)&ng/ngC/nB` casts in `evalBondsAndHNeigh_UFF` with `#pragma unroll` selects (`48 B → 0 B` stack frame, 40 regs). Removed dead `aforce[iaa]=fe` writeback and unused `float3 ix` in `UFF.cl::updateAtomsMMFFf4`. | `UFF.cl` |
+| **OPT-7** | **Kept** | Folded pre-clamp `max(raw_f2)` into `cvfs[iaa].w` and `reduceClearCVF` (`cvfSum[2*iS+1].x`, plus `isfinite(q.w)`). Eliminated the per-chunk full `aforces` PCIe download and 1st `finishRaw()` stall in `MolWorld_sp3_multi::run_uff_ocl()`, and replaced CPU zero+upload of `cvfs` with `clEnqueueFillBuffer`. | `UFF.cl`, `relax_multi.cl`, `OCL_MM.h`, `OCL_UFF.h`, `MolWorld_sp3_multi.h` |
+| **OPT-10** | **Kept** | Dynamic workgroup size `wg = (nvec <= 64) ? 32 : 128` in `reduceClearCVF` (eliminates 3 idle warps on small molecules like xylitol). | `UFF.cl`, `relax_multi.cl`, `OCL_MM.h`, `OCL_UFF.h` |
+| **OPT-11** | **Kept** (generalized to **arbitrary triclinic cells**) | Inverts `lvec` once in `addEpairPN_ex2` prologue (zero ABI change) and computes exact Cauchy-Schwarz fractional box bounds `[ix0..ix1] × [iy0..iy1] × [iz0..iz1]` per pair clamped to `[-nPBC, +nPBC]`. Works for any orthogonal or sheared cell and any `L` vs `2*SRcut` (no fallback needed). Direct `dp + ix*a + iy*b + iz*c` also eliminates incremental-shift float32 drift (**118× more accurate** vs float64 oracle on sheared `nPBC=(2,2,2)`: `1.51e-7` vs `1.77e-5`). | `relax_epair.cl` |
+| **Bonus BUG-8** | **Fixed** | Root-caused intermittent `Ec=inf`/`nan` in `test_mmff_eval_force_parity.py`: `NBFF::makePBCshifts()` unconditionally set `bPBC=true` even for `nPBC=(0,0,0)` (and never assigned `this->npbc`), causing `MMFFsp3_loc::eval_atom` to read `shifts[ingC[i]] = shifts[-1]` (24 B heap OOB). Fixed `makePBCshifts`, propagated `bPBC` in `MMFFsp3_loc::clone()`, and added a fail-loud `ipbc` bounds guard in `eval_atom()`. | `NBFF.h`, `MMFFsp3_loc.h` |
+
+### 7.3 Measured Kernel Speedups (RTX 3090, Reversed-Order AB + BA Device Events vs `65a1c078`)
+
+Measured in-process with alternating A/B and B/A passes (SR3, `SRcut=4.0`, `Rdamp=0.0`, `tile=32, ly=1`):
+
+| Workload | Mode | Baseline (`65a1c078`) | Optimized | Speedup | Parity (`max\|dF\|`) |
+|---|---|---:|---:|---:|---:|
+| `waterbox_4x4x4` (`448` sites, `nSys=16`, `nPBC=(1,1,1)`) | split real | `0.9748 ms` | `0.7229 ms` | **1.35×** | `3.58e-7` |
+| `waterbox_4x4x4` (`448` sites, `nSys=16`, `nPBC=(1,1,1)`) | split SR | `0.6758 ms` | `0.0952 ms` | **7.10×** | `3.58e-7` |
+| `waterbox_4x4x4` (`448` sites, `nSys=16`, `nPBC=(1,1,1)`) | **split TOT** | **`1.6507 ms`** | **`0.8182 ms`** | **2.02×** | `3.58e-7` |
+| `waterbox_4x4x4` (`448` sites, `nSys=16`, `nPBC=(1,1,1)`) | fused | `1.7838 ms` | `1.7889 ms` | `1.00×` | `3.58e-7` |
+| `waterbox_4x4x4` (`448` sites, `nSys=16`, non-PBC) | split real / SR / **TOT** | `0.0481 / 0.0657 / 0.1139 ms` | `0.0471 / 0.0584 / 0.1055 ms` | `1.02× / 1.13×` / **1.08×** | `2.68e-7` |
+| `waterbox_4x4x4` (`448` sites, `nSys=16`, non-PBC) | fused | `0.1421 ms` | `0.1331 ms` | **1.07×** | `2.38e-7` |
+| `xylitol` (`44` sites, `nSys=256`, non-PBC) | split real / SR / **TOT** | `0.0154 / 0.0154 / 0.0307 ms` | `0.0143 / 0.0143 / 0.0287 ms` | `1.07× / 1.07×` / **1.07×** | `1.79e-7` |
+| `xylitol` (`44` sites, `nSys=256`, non-PBC) | fused | `0.0338 ms` | `0.0313 ms` | **1.08×** | `1.94e-7` |
+
+End-to-end C++ xylitol (`nSys=256`, `1000` steps, `bench_md_e2e.py`, warm GPU clock): MMFF **`36.45 µs/step`** (`7.02M` replica-steps/s, down from ~42–51 µs), UFF **`50.57 µs/step`** (`5.06M` replica-steps/s, down from ~70–81 µs — single-sync OPT-7 eliminated the extra PCIe download + `finishRaw()` stall). Note: inter-process GPU clock P-state ramping causes ~2× variance across cold runs in `bench_md_e2e.py`.
+
+### 7.4 Validation Status
+
+- **22/22 active regression tests PASS** (`test_sr_ocl.py`, `test_gpu_split.py`, `test_gpu_fused_vs_split.py`, `test_pn_overwrite_nan.py`, `test_pn_eval_contract.py`, `test_pbc_excl_compose.py`, `test_uff_pbc_excl.py`, `test_uff_cpu_pbc_oracle.py`, `test_uff_pbc_e2e_relax.py`, `test_uff_multireplica_scan_parity.py`, `test_uff_chunk_brake.py`, `test_uff_gpu_nan_failoud.py`, `test_uff_pn_gpu_smoke.py`, `test_uff_pn_gpu_torsion.py`, `test_mmff_cleanforce_padding.py`, `test_mmff_mdpars_abi.py`, `test_mmff_chunk_remainder.py`, `test_mmff_gpu_nan_failoud.py`, `test_mmff_eval_force_parity.py` [25/25 stress runs], `test_cpp_getmmff4pn_parity.py`, `test_cpp_production_relax.py`, `tUFF/test_uff_clear_redundancy.py`).
+- **OPT-11 triclinic stress test PASS** across 4 sheared cells × `nPBC=(1,1,1),(2,2,2),(2,1,0)` × `SRcut=4,6 Å` (`max|dF| = 1.51e-7` vs float64 oracle).
+- **`test_gpu_fused.py` note:** all numerical parity, edge-case, and repeatability checks pass; `getNonBondReal_ex2` is **bit-for-bit identical** to `65a1c078` (`sha256 = 334ef07d21...`), failing only against the pre-`a47004ca` archived hash (`8dc80459...` from before H2 `sH` was introduced).
+
+### 7.5 Remaining High-Impact Opportunities (Not Yet Implemented)
+
+- **OPT-8** (fuse `assembleForces_UFF` into `updateAtomsMMFFf4`) — ~10–15% UFF small-molecule launch-overhead win.
+- **OPT-9** (single-workgroup local-memory fused MD chunk kernel for `natoms <= 64`) — **2×–4×** e2e speedup on xylitol / small-molecule scans (biggest remaining win for isolated scan workloads).
+- **OPT-12** (per-tile bounding-box rejection in `addEpairPN_ex2`) — further 2×–5× on large dense boxes (`waterbox 4x4x4..8x8x8`).

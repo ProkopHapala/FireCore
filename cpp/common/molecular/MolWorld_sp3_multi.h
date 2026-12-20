@@ -346,7 +346,7 @@ void realloc( int nSystems_ ){
     _realloc( MDpars,    nSystems  );
     Quat4f TDrive0{0.0,-1.0,0.0,0.0};
     _realloc0( TDrive,   nSystems, TDrive0 );
-    _realloc0( cvfSum,   nSystems, Quat4fZero );
+    _realloc0( cvfSum,   2*nSystems, Quat4fZero );
     _realloc0( brakeMask,nSystems, 0 );
     _realloc( fire,      nSystems  );
 }
@@ -1259,7 +1259,7 @@ bool updateMultiExploring( double Fconv=1e-6, float fsc = 0.02, float tsc = 0.3 
 
     for(int isys=0; isys<nSystems; isys++){
         int i0v = isys * ocl.nvecs;
-        double f2 = fire[isys].ff;
+        double f2 = (double)cvfSum[2*isys+1].x;   // worst-atom raw pre-clamp |f|^2 (unified convergence metric, see evalVFs) — fire[isys].ff is chunk-averaged sum, FIRE adaptation only
         // -------- Global Optimization
         if( ( f2 < F2conv ) && (!gopts[isys].bExploring) ){            // Start Exploring
             nbConverged++;
@@ -1332,10 +1332,18 @@ double evalVFs( double Fconv, int nacc ){
     std::vector<char> bBrakes( nSystems, 0 );
     for(int isys=0; isys<nSystems; isys++){
         nbEvaluation++;
-        bBrakes[isys] = evalVF_summary( cvfSum[isys], ocl.nvecs, fire[isys], MDpars[isys], nacc ) ? 1 : 0;
+        bBrakes[isys] = evalVF_summary( cvfSum[2*isys], ocl.nvecs, fire[isys], MDpars[isys], nacc ) ? 1 : 0;
         brakeMask[isys] = bBrakes[isys];
         bAnyBrake    |= (bBrakes[isys]!=0);
-        double f2 = fire[isys].ff;
+        // Convergence metric: max over atoms of the last step's raw pre-clamp |f|^2 (written to cvf.w by updateAtomsMMFFf4,
+        // max-reduced by reduceClearCVF) — same worst-atom criterion as run_uff_ocl. fire[isys].ff (chunk-averaged sum, system-size
+        // dependent) is kept for FIRE adaptation only, NOT for convergence.
+        const float rf2 = cvfSum[2*isys+1].x;
+        if( !finite_f32(rf2) ){
+            printf("ERROR evalVFs(): nonfinite max raw |f|^2 in replica %i rf2=%g — forces went NaN/Inf; refusing to treat as converged => Exit()\n", isys, rf2 );
+            exit(EXIT_FAILURE);
+        }
+        double f2 = (double)rf2;
         if(f2>F2max){ F2max=f2; iSysFMax=isys; }
         // -------- Global Optimization
         if( ( f2 < F2conv ) && (!gopts[isys].bExploring) ){            // Start Exploring
@@ -1615,7 +1623,8 @@ void setup_UFF_ocl(){
         if( ffu.sr_model!=0 ){
             validatePNActiveForEval();
             printf("MolWorld_sp3_multi::setup_UFF_ocl() PN nonbond sr_model=%i iPnGpuMode=%i idum0=%i\n", ffu.sr_model, iPnGpuMode, ffu.idum0 );
-            if( uff_ocl->program_nonbond_pn==0 ){ uff_ocl->makeKernels_PN( "common_resources/cl", ffu.sr_model ); }
+            const bool bPBC_pn = (nPBC_.x!=0) || (nPBC_.y!=0) || (nPBC_.z!=0);
+            if( uff_ocl->program_nonbond_pn==0 ){ uff_ocl->makeKernels_PN( "common_resources/cl", ffu.sr_model, bPBC_pn ); }
             uff_ocl->GFFparams_pn = (float4){ (float)ffu.Rdamp, (float)ffu.alphaMorse, 0.f, 0.f };
             float iSRcut2 = (float)( 1.0/(ffu.SRcut*ffu.SRcut) );
             if( iPnGpuMode==2 ){
@@ -2029,7 +2038,8 @@ void setup_MMFFf4_ocl(){
                 exit(0);
             }
         }
-        if( ocl.program_nonbond_pn==0 ){ ocl.makeKernels_PN( "common_resources/cl", ffl.sr_model ); }
+        const bool bPBC_pn = (nPBC_.x!=0) || (nPBC_.y!=0) || (nPBC_.z!=0);
+        if( ocl.program_nonbond_pn==0 ){ ocl.makeKernels_PN( "common_resources/cl", ffl.sr_model, bPBC_pn ); }
         // Bind D5 damping/exponent from the same configuration as CPU (ffl), never a divergent hardcoded constant
         ocl.GFFparams_pn = (float4){ (float)ffl.Rdamp, (float)ffl.alphaMorse, 0.f, 0.f };
         float iSRcut2 = (float)( 1.0/(ffl.SRcut*ffl.SRcut) );
@@ -2144,7 +2154,7 @@ int eval_MMFFf4_ocl( int niter, double Fconv=1e-6, bool bForce=false ){
 
     //niter=10;
 
-    int nPerVFs = _min(10,niter);
+    int nPerVFs = _min(this->nPerVFs,niter);   // member-configurable chunk cadence (R3) — was hardcoded 10
     int nVFs    = (niter+nPerVFs-1)/nPerVFs;
 
     long T0 = getCPUticks();
@@ -2173,8 +2183,7 @@ int eval_MMFFf4_ocl( int niter, double Fconv=1e-6, bool bForce=false ){
         const int nj = _min( nPerVFs, niter-niterdone );
         for(int j=0; j<nj; j++){
             // this should be solved inside  task_move->enque_raw();   if we do not need to output force
-            if(bGridFF){ err |= task_NBFF_Grid ->enque_raw(); }
-            else       { err |= task_NBFF      ->enque_raw(); }
+            err |= enqueueMMFFNonbonded();   // R2.7-P0.3: unified dispatch (PN split real+SR / exclusion2 / surf / legacy) — was legacy task_NBFF only, wrong physics for PN systems
             err |= task_MMFF->enque_raw();
             //ocl.printOnGPU( iSystemCur, int4{1,1,0,0}  );
             //OCL_checkError(err, "eval_MMFFf4_ocl.task_NBFF_Grid");
@@ -2210,17 +2219,31 @@ int eval_MMFFf4_ocl( int niter, double Fconv=1e-6, bool bForce=false ){
         }
         double F2 = evalVFs( Fconv, nj );
         //saveDebugXYZreplicas( niterdone, sqrt(F2) );
-        // if( F2<F2conv  ){
-        //     printf( "eval_MMFFf4_ocl() all %i replicas relaxed in %i steps, |F|(%g)<%g \n", nSystems, niterdone, sqrt(F2), Fconv );
-        //     return niterdone;
-        // }
+        if( F2<F2conv  ){
+            // R2.7-P0.2 same-geometry final state: re-evaluate forces at the final positions with dt=0 pass
+            // (positions of the last mover step are one step beyond the last force evaluation) — see run_ocl_opt
+            std::vector<float> dt_bak( nSystems );
+            for(int isys=0; isys<nSystems; isys++){ dt_bak[isys]=MDpars[isys].x; MDpars[isys].x=0.0f; }
+            err |= ocl.upload( ocl.ibuff_MDpars, MDpars );
+            err |= enqueueMMFFNonbonded();
+            err |= task_MMFF->enque_raw();
+            err |= task_move->enque_raw();
+            for(int isys=0; isys<nSystems; isys++) MDpars[isys].x = dt_bak[isys];
+            err |= ocl.upload( ocl.ibuff_MDpars, MDpars );
+            this->download(true,false);   // positions + raw forces: host must receive the final converged state, not stale data (R2.6)
+            err |= ocl.finishRaw(); OCL_checkError(err, "eval_MMFFf4_ocl.converged.finish");
+            if( verifyFinalForces( F2conv, "eval_MMFFf4_ocl" ) ){   // R4: verification verdict decides — false means overshoot, keep integrating while budget remains
+                printf( "eval_MMFFf4_ocl() all %i replicas relaxed in %i steps, |F|(%g)<%g \n", nSystems, niterdone, sqrt(F2), Fconv );
+                return niterdone;
+            }
+        }
 
         //long T2 =  getCPUticks();
         //printf("eval_MMFFf4_ocl(),evalVFs() time.tot=%g[ms] time.download=%g[ms] niter=%i \n", ( T2-T0 )*tick2second*1000, ( T2-T1)*tick2second*1000, niter );
         //printf("eval_MMFFf4_ocl(),evalVFs() time=%g[ms] niter=%i \n", ( getCPUticks()-T0 )*tick2second*1000 , niter );
         //fire[iSystemCur].print();
     }
-    this->download(false,false);
+    this->download(true,false);   // positions + raw forces (R2.6): callers expect the final force-field state after relaxation
     err |= ocl.finishRaw(); OCL_checkError(err, "eval_MMFFf4_ocl.finish");
     printf("eval_MMFFf4_ocl() time=%7.3f[ms] niter=%i \n", ( getCPUticks()-T0 )*tick2second*1000 , niterdone );
     }
@@ -2240,6 +2263,62 @@ int eval_MMFFf4_ocl( int niter, double Fconv=1e-6, bool bForce=false ){
     // ===============================================================================================================================================================================
 
     return niterdone;
+}
+
+// R3 final-geometry verification: forces freshly re-evaluated at the returned positions must actually satisfy
+// the convergence criterion — the convergence DECISION was made at the pre-move state of the last step, so
+// without this check the returned geometry is never verified. One integration step of overshoot is legitimate,
+// hence the x2 (force units) tolerance; larger violations indicate dt/damping too aggressive for the basin.
+// Returns true only if the fresh same-geometry forces satisfy the convergence criterion (within 2x tolerance for
+// one-step overshoot). NaN is a hard error: NaN comparisons are always false, so without an explicit check a NaN
+// force would silently pass the maximum reduction. Callers MUST NOT declare convergence when this returns false.
+bool verifyFinalForces( double F2conv, const char* caller, int nvec_stride=-1 ){
+    if( nvec_stride<0 ) nvec_stride = ocl.nvecs;   // MMFF layout: nvecs/replica; UFF layout: nAtoms/replica (pass explicitly)
+    double worst = 0.0;
+    for(int isys=0; isys<nSystems; isys++){
+        const Quat4f* fa = aforces + isys*nvec_stride;
+        for(int i=0; i<nvec_stride; i++){
+            const double fx=(double)fa[i].x, fy=(double)fa[i].y, fz=(double)fa[i].z;
+            const double f2 = fx*fx + fy*fy + fz*fz;
+            if( !(f2==f2) ){ printf( "ERROR %s: NaN force in final-geometry verification (replica %i atom %i) — NaN must never pass as converged => Exit()\n", caller, isys, i ); exit(EXIT_FAILURE); }
+            if( f2>worst ) worst = f2;
+        }
+    }
+    if( worst > F2conv*4.0 ){
+        printf( "WARNING %s: final-geometry verification FAILED — max|F|=%g at returned positions vs Fconv=%g (%.1fx over). NOT declaring convergence; continuing integration while iteration budget remains.\n", caller, sqrt(worst), sqrt(F2conv), sqrt(worst/F2conv)/2.0 );
+        return false;
+    }
+    printf( "%s: final-geometry verification OK — max|F|=%g at returned positions (Fconv=%g)\n", caller, sqrt(worst), sqrt(F2conv) );
+    return true;
+}
+
+// UFF force-evaluation sequence for one relaxation step (nonbonded dispatch incl. PN split/fused, then bonded assembly).
+// Extracted so the R2.7-P0.2 same-geometry dt=0 final pass replicates the exact step semantics.
+void enqueueUFFForces(){
+    const bool bNbOverwrite = bNonBonded && !(bGridFF && bSurfAtoms) && (ffu.sr_model!=0); // GridFF kernels accumulate (+=); only PN kernels overwrite all atom rows
+    if(!bNbOverwrite && uff_ocl->task_clear_fapos){ uff_ocl->task_clear_fapos->enque(); }
+    if(bNonBonded){
+        if(bGridFF && bSurfAtoms){
+            if(bExclusion2){ uff_ocl->task_NBFF_Grid_Bspline_ex2->enque(); }
+            else           { uff_ocl->task_NBFF_Grid_Bspline->enque(); }
+        }else{
+            if( ffu.sr_model!=0 ){
+                if( iPnGpuMode==2 ){
+                    if(!uff_ocl->task_NBFF_real || !uff_ocl->task_epair_sr){ printf("ERROR enqueueUFFForces: PN split tasks null => Exit()\n"); exit(1); }
+                    uff_ocl->task_NBFF_real->enque();
+                    uff_ocl->task_epair_sr ->enque();
+                }else{
+                    if(!uff_ocl->task_NBFF_pn){ printf("ERROR enqueueUFFForces: PN fused task null => Exit()\n"); exit(1); }
+                    uff_ocl->task_NBFF_pn->enque();
+                }
+            }else if(bExclusion2){
+                uff_ocl->task_NBFF_ex2->enque();
+            }else{
+                uff_ocl->task_NBFF->enque();
+            }
+        }
+    }
+    if(bBonding){ uff_ocl->eval(false); }
 }
 
 // UFF GPU relaxation with chunked damped-MD velocity control (host checks <f|v> only every few steps).
@@ -2264,65 +2343,26 @@ int run_uff_ocl( int niter, double dt, double damping, double Fconv, double Flim
         MDpars[i].w = (fire[i].par ? (float)fire[i].cf : 0.0f);
         TDrive[i]   = (Quat4f){0.0f,0.0f,0.0f,0.0f};
     }
-    for(int i=0; i<uff_ocl->nAtomsTot; i++){ cvfs[i]=Quat4fZero; }
+    // OPT-7: zero cvf on GPU (avoid full CPU zero + PCIe upload every call)
+    {
+        const float zero4[4] = {0.f, 0.f, 0.f, 0.f};
+        cl_int err_fill = clEnqueueFillBuffer( uff_ocl->commands, uff_ocl->buffers[uff_ocl->ibuff_cvf].p_gpu, zero4, sizeof(zero4), 0, uff_ocl->nAtomsTot*sizeof(cl_float4), 0, NULL, NULL );
+        OCL_checkError(err_fill, "run_uff_ocl.fill_cvf");
+    }
     uff_ocl->upload( uff_ocl->ibuff_MDpars, MDpars );
     uff_ocl->upload( uff_ocl->ibuff_TDrive, TDrive );
-    uff_ocl->upload( uff_ocl->ibuff_cvf,    cvfs );
     uff_ocl->upload( uff_ocl->ibuff_constr,  constr  );
     uff_ocl->upload( uff_ocl->ibuff_constrK, constrK );
     bBonding = ffu.bDoBond;
     const double F2conv = Fconv*Fconv;
-    const int nPerVF = _max(1, _min(10, niter)); // FIRE param update cadence (same as MMFF nPerVFs)
+    const int nPerVF = _max(1, _min(this->nPerVFs, niter)); // member-configurable integrator-adaptation cadence (R3) — was hardcoded 10
     int niterdone=0;
     for(int i=0; i<niter; i++){
-        const bool bNbOverwrite = bNonBonded && !(bGridFF && bSurfAtoms) && (ffu.sr_model!=0); // GridFF kernels accumulate (+=); only PN kernels overwrite all atom rows
-        if(!bNbOverwrite && uff_ocl->task_clear_fapos){ uff_ocl->task_clear_fapos->enque(); }
-        if(bNonBonded){
-            if(bGridFF && bSurfAtoms){
-                if(bExclusion2){ uff_ocl->task_NBFF_Grid_Bspline_ex2->enque(); }
-                else           { uff_ocl->task_NBFF_Grid_Bspline->enque(); }
-            }else{
-                if( ffu.sr_model!=0 ){
-                    if( iPnGpuMode==2 ){
-                        if(!uff_ocl->task_NBFF_real || !uff_ocl->task_epair_sr){ printf("ERROR run_uff_ocl: PN split tasks null => Exit()\n"); exit(1); }
-                        uff_ocl->task_NBFF_real->enque();
-                        uff_ocl->task_epair_sr ->enque();
-                    }else{
-                        if(!uff_ocl->task_NBFF_pn){ printf("ERROR run_uff_ocl: PN fused task null => Exit()\n"); exit(1); }
-                        uff_ocl->task_NBFF_pn->enque();
-                    }
-                }else if(bExclusion2){
-                    uff_ocl->task_NBFF_ex2->enque();
-                }else{
-                    uff_ocl->task_NBFF->enque();
-                }
-            }
-        }
-        if(bBonding){ uff_ocl->eval(false); }
+        enqueueUFFForces();
         niterdone++;
-        // Fconv on raw forces BEFORE update (same as before)
-        if( Fconv>0.0 && ( ((i+1)%nPerVF)==0 || (i+1)==niter ) ){
-            uff_ocl->download( uff_ocl->ibuff_fapos, (float*)aforces );
-            uff_ocl->finishRaw();
-            double F2max=0.0;
-            const int nAt = uff_ocl->nAtomsTot;
-            for(int ia=0; ia<nAt; ia++){
-                const float fx=aforces[ia].x, fy=aforces[ia].y, fz=aforces[ia].z;
-                if( !finite_f32(fx) || !finite_f32(fy) || !finite_f32(fz) ){
-                    printf("ERROR run_uff_ocl(): nonfinite raw force at atom %i/%i f=(%g,%g,%g) step %i — NaN must never pass as converged => Exit()\n", ia, nAt, fx, fy, fz, niterdone );
-                    exit(EXIT_FAILURE);
-                }
-                const double f2=(double)fx*fx+(double)fy*fy+(double)fz*fz;
-                if(f2>F2max) F2max=f2;
-            }
-            if(F2max < F2conv){
-                printf("run_uff_ocl CONVERGED in %i steps |F|=%g < Fconv=%g\n", niterdone, sqrt(F2max), Fconv);
-                download_uff( true, false );
-                return niterdone;
-            }
-        }
         uff_ocl->task_updateAtoms->enque();
-        // FIRE: GPU-side cvf reduction, update per-system cv, upload MDpars
+        // OPT-7: single chunk-boundary GPU reduction computes BOTH FIRE cvf sums AND max pre-clamp raw |f|^2 + NaN check
+        // (eliminates the previous full aforces PCIe download and 2nd finishRaw() pipeline stall per chunk).
         if( ((i+1)%nPerVF)==0 || (i+1)==niter ){
             if(!uff_ocl->task_reduceCVF || !uff_ocl->task_applyBrakes){ printf("ERROR run_uff_ocl: GPU cvf reduction/brake tasks not initialized => Exit()\n"); exit(EXIT_FAILURE); }
             uff_ocl->task_reduceCVF->enque();
@@ -2330,11 +2370,31 @@ int run_uff_ocl( int niter, double dt, double damping, double Fconv, double Flim
             uff_ocl->finishRaw();
             const int nacc = ((i+1)%nPerVF==0) ? nPerVF : (i+1)%nPerVF;
             bool bAnyBrake=false;
+            double F2max=0.0;
             std::vector<char> bBrakes( nSystems, 0 );
             for(int isys=0; isys<nSystems; isys++){
-                bBrakes[isys] = evalVF_summary( cvfSum[isys], uff_ocl->nAtoms, fire[isys], MDpars[isys], nacc ) ? 1 : 0;
+                bBrakes[isys] = evalVF_summary( cvfSum[2*isys], uff_ocl->nAtoms, fire[isys], MDpars[isys], nacc ) ? 1 : 0;
                 brakeMask[isys] = bBrakes[isys];
                 bAnyBrake    |= (bBrakes[isys]!=0);
+                const float rf2 = cvfSum[2*isys+1].x;
+                if( !finite_f32(rf2) ){
+                    printf("ERROR run_uff_ocl(): nonfinite raw force max in replica %i step %i — NaN must never pass as converged => Exit()\n", isys, niterdone );
+                    exit(EXIT_FAILURE);
+                }
+                if( (double)rf2 > F2max ) F2max = (double)rf2;
+            }
+            if( Fconv>0.0 && F2max < F2conv ){
+                // R2.7-P0.2 same-geometry final state: positions are one step beyond the last force evaluation —
+                // re-evaluate forces at the returned positions. UFF needs NO mover pass: the mover only READS the
+                // assembled aforce (written by the force kernels), so enqueueUFFForces() alone refreshes aforce at
+                // the final geometry without touching positions/velocities.
+                enqueueUFFForces();
+                uff_ocl->finishRaw();
+                download_uff( true, false );
+                if( verifyFinalForces( F2conv, "run_uff_ocl", uff_ocl->nAtoms ) ){   // R4: verification verdict decides — false means overshoot, keep integrating while budget remains
+                    printf("run_uff_ocl CONVERGED in %i steps |F|=%g < Fconv=%g (final-geometry verified)\n", niterdone, sqrt(F2max), Fconv);
+                    return niterdone;
+                }
             }
             if(bAnyBrake){
                 uff_ocl->upload( uff_ocl->ibuff_brakemask, (int*)brakeMask );
@@ -2367,11 +2427,24 @@ int run_uff_ocl( int niter, double dt, double damping, double Fconv, double Flim
 
 int run_ocl_loc( int niter, double Fconv=1e-6 , int iVersion=1 ){
     //printf("MolWorld_sp3_multi::run_ocl_loc() niter=%i \n", niter );
+    // R2.6 audit (2026-12-20): the fused evalMMFFf4_local1/2 kernels keep forces in local memory and write NEITHER cvf
+    // (so the evalVFs reduction reads exact zeros -> "converges" instantly at the first chunk with |F|=0) NOR aforce
+    // (so force readback is all zeros). Positions do integrate correctly, so fixed-step use (Fconv<=0) is legitimate,
+    // but convergence-driven use is always a silently-wrong result => hard error.
+    if( ffl.sr_model!=0 ){
+        printf( "ERROR run_ocl_loc(): PN/epair physics active (sr_model=%i) but the fused evalMMFFf4_local%i kernels contain only legacy LJQH evaluation — results would be wrong physics. Use run_ocl_opt (iParalel=2) which dispatches PN correctly => Exit()\n", ffl.sr_model, iVersion );
+        exit(EXIT_FAILURE);
+    }
+    if( Fconv!=0.0 ){
+        printf( "ERROR run_ocl_loc(): convergence checking is NON-FUNCTIONAL in the fused-kernel path (evalMMFFf4_local%i never writes cvf/aforce — metric reads exactly zero and the run false-converges at the first chunk; note Fconv is squared so negative values do NOT disable the check). Use run_ocl_opt (iParalel=2) which uses the decomposed kernels with correct worst-atom convergence, or call with Fconv==0 for fixed-step dynamics => Exit()\n", iVersion );
+        exit(EXIT_FAILURE);
+    }
+    printf( "WARNING run_ocl_loc(): fused-kernel path writes no aforce — host force readback is zeros; positions integrate correctly (fixed-step legacy dynamics only)\n" );
     double F2conv = Fconv*Fconv;
     picked2GPU( ipicked,  1.0 );
     int err=0;
     if( task_MMFF==0)setup_MMFFf4_ocl();
-    int nPerVFs = _min(10,niter);
+    int nPerVFs = _min(this->nPerVFs,niter);   // member-configurable chunk cadence (R3) — was hardcoded 10
     int nVFs    = (niter+nPerVFs-1)/nPerVFs;
     int niterdone=0;
     double F2=0;
@@ -2389,11 +2462,15 @@ int run_ocl_loc( int niter, double Fconv=1e-6 , int iVersion=1 ){
         ocl.download( ocl.ibuff_atoms,  atoms  );
         F2 = evalVFs( Fconv, nj );
         if( F2<F2conv  ){
+            ocl.download( ocl.ibuff_aforces, aforces );   // final raw forces — host must not receive stale force data (R2.6)
+            err |= ocl.finishRaw(); OCL_checkError(err, "run_ocl_loc.converged.finish");
             double t=(getCPUticks()-T0)*tick2second;
             printf( "run_ocl_loc(nsys=%i|iPara=%i) CONVERGED in <%i steps, |F|(%g)<%g time %g[ms] %g[us/step] bGridFF=%i \n", nSystems,iParalel, niterdone, sqrt(F2), Fconv, t*1000, t*1e+6/niterdone, bGridFF );
             return niterdone;
         }
     }
+    ocl.download( ocl.ibuff_aforces, aforces );   // final raw forces even when not converged (R2.6)
+    err |= ocl.finishRaw(); OCL_checkError(err, "run_ocl_loc.finish");
     double t=(getCPUticks()-T0)*tick2second;
     printf( "run_ocl_loc(nsys=%i|iPara=%i) NOT CONVERGED in %i steps, |F|(%g)>%g time %g[ms] %g[us/step] bGridFF=%i iSysFMax=%i \n", nSystems,iParalel, niter, sqrt(F2), Fconv, t*1000, t*1e+6/niterdone, bGridFF, iSysFMax );
     //err |= ocl.finishRaw();
@@ -2455,8 +2532,8 @@ int run_ocl_opt( int niter, double Fconv=1e-6 ){
     if( task_MMFF==0)setup_MMFFf4_ocl();
 
     //int nPerVFs = 1;
-    nPerVFs = _min(10,niter);
     //int nPerVFs = _min(50,niter);
+    const int nPerVFs = _min(this->nPerVFs,niter);   // R4 fix: local — was `nPerVFs = _min(10,niter)` assigning the MEMBER, permanently clobbering setNPerVFs() configuration
     int nVFs    = (niter+nPerVFs-1)/nPerVFs;
     long T0     = getCPUticks();
     int niterdone=0;
@@ -2553,10 +2630,27 @@ int run_ocl_opt( int niter, double Fconv=1e-6 ){
         //F2 = evalF2();
         if( F2<F2conv  ){
             double t=(getCPUticks()-T0)*tick2second;
-            //printf( "run_omp_ocl(nSys=%i|iPara=%i) CONVERGED in %i/%i nsteps |F|=%g time=%g[ms]\n", nSystems, iParalel, itr,niter_max, sqrt(F2max), T1*1000 );
-            if(verbosity>0)
-            printf( "run_ocl_opt(nSys=%i|iPara=%i,bSurfAtoms=%i,bExclusion2=%i,bGridFF=%i,bUseTexture=%i,bExplore=%i,) CONVERGED in %i/%i steps, |F|(%g)<%g time %g [ms]( %g [us/step]) bGridFF=%i \n", nSystems, iParalel, bSurfAtoms, bExclusion2, bGridFF, ocl.bUseTexture, bExplore, niterdone,niter, sqrt(F2), Fconv, t*1000, t*1e+6/niterdone, bGridFF );
-            return niterdone;
+            // R2.7-P0.2 same-geometry final state: the last mover step integrated positions one step BEYOND the last force
+            // evaluation, so downloaded forces would correspond to the pre-move geometry — the returned geometry would never
+            // have been verified against Fconv. Re-evaluate forces at the final positions with a dt=0 pass (mover stores
+            // forces, skips integration), then restore MDpars so subsequent runs are unaffected.
+            std::vector<float> dt_bak( nSystems );
+            for(int isys=0; isys<nSystems; isys++){ dt_bak[isys]=MDpars[isys].x; MDpars[isys].x=0.0f; }
+            err |= ocl.upload( ocl.ibuff_MDpars, MDpars );
+            err |= enqueueMMFFNonbonded();
+            err |= task_MMFF->enque_raw();
+            err |= task_move->enque_raw();
+            for(int isys=0; isys<nSystems; isys++) MDpars[isys].x = dt_bak[isys];
+            err |= ocl.upload( ocl.ibuff_MDpars, MDpars );
+            err|= ocl.download( ocl.ibuff_atoms,    atoms   );   // final positions (R2.6) — without this the host mirror keeps the INPUT geometry
+            err|= ocl.download( ocl.ibuff_aforces,  aforces );   // forces re-evaluated at the returned positions (same-geometry contract)
+            err|= ocl.finishRaw(); OCL_checkError(err, "run_ocl_opt.converged.finish");
+            if( verifyFinalForces( F2conv, "run_ocl_opt" ) ){   // R4: verification verdict decides — false means the geometry overshoots and integration continues while budget remains
+                //printf( "run_omp_ocl(nSys=%i|iPara=%i) CONVERGED in %i/%i nsteps |F|=%g time=%g[ms]\n", nSystems, iParalel, itr,niter_max, sqrt(F2max), T1*1000 );
+                if(verbosity>0)
+                printf( "run_ocl_opt(nSys=%i|iPara=%i,bSurfAtoms=%i,bExclusion2=%i,bGridFF=%i,bUseTexture=%i,bExplore=%i,) CONVERGED in %i/%i steps, |F|(%g)<%g time %g [ms]( %g [us/step]) bGridFF=%i \n", nSystems, iParalel, bSurfAtoms, bExclusion2, bGridFF, ocl.bUseTexture, bExplore, niterdone,niter, sqrt(F2), Fconv, t*1000, t*1e+6/niterdone, bGridFF );
+                return niterdone;
+            }
         }
     }
 
@@ -2673,6 +2767,14 @@ int run_omp( int niter_max, double Fconv=1e-3, double Flim=1000, double timeLimi
 
 int run_omp_ocl( int niter_max, double Fconv=1e-3, double Flim=1000, double timeLimit=0.02 ){
     //printf( "run_omp_ocl() niter_max=%i %dt=g Fconv%g \n", niter_max, dt, Fconv  );
+    if( ffl.sr_model!=0 ){
+        // R2.7-P0.3: this hybrid path cannot evaluate PN/epair physics in either mode — bOcl=true drops nonbonded
+        // forces entirely (unpack_add disabled since commit f841fae8), bOcl=false evaluates LEGACY LJQ on CPU
+        // (no epair correction). Fail loud rather than integrate wrong physics.
+        printf( "ERROR run_omp_ocl(): PN/epair physics active (sr_model=%i) but this hybrid path evaluates neither (bOcl=true: nonbonded missing entirely; bOcl=false: legacy LJQ only). Use the GPU-resident run_ocl_opt (iParalel=2) or run_uff_ocl => Exit()\n", ffl.sr_model );
+        exit(EXIT_FAILURE);
+    }
+    if(bOcl && bNonBonded){ printf( "ERROR run_omp_ocl(): bOcl=true but unpack_add of GPU non-covalent forces is DISABLED (commit f841fae8) — nonbonded forces are silently MISSING from the integration, which is wrong physics whenever nonbonded is active. Use bOcl=false (CPU nonbonded) or the fully GPU-resident paths (run_ocl_opt/eval_MMFFf4_ocl) => Exit()\n" ); exit(EXIT_FAILURE); }
     double F2conv=Fconv*Fconv;
     double F2max=0;
     int itr=0,niter=niter_max;
@@ -2680,8 +2782,9 @@ int run_omp_ocl( int niter_max, double Fconv=1e-3, double Flim=1000, double time
     double T1,T2;
     int err=0;
     T00 = getCPUticks();
+    std::vector<double> f2raws( nSystems, 0.0 );   // per-replica worst-atom raw |f|^2 (system-size independent convergence metric, R2.6) — written once per iteration in the omp for loop
     //#pragma omp parallel shared(E,F2,ff,vv,vf,ffl) private(itr)
-    #pragma omp parallel shared(niter,itr,F2max,T0,T1,T2,err,gopt_ifound)
+    #pragma omp parallel shared(niter,itr,F2max,T0,T1,T2,err,gopt_ifound,f2raws)
     while(itr<niter){
         if(itr<niter){
         #pragma omp single
@@ -2749,7 +2852,14 @@ int run_omp_ocl( int niter_max, double Fconv=1e-3, double Flim=1000, double time
                 if(bToCOG){ Vec3d cog=average( ffls[isys].natoms, ffls[isys].apos );  move( ffls[isys].natoms, ffls[isys].apos, cog*-1.0 ); }
             }
             else{
+                // worst-atom raw |f|^2 over all vectors (atoms+pi) BEFORE the move — system-size independent convergence metric
+                // (unifies with the GPU worst-atom criterion in evalVFs/run_uff_ocl, R2.6); move_FIRE's sum-of-squares is mass-weighted
+                // and extensive in system size, so it must not decide convergence
+                double f2r=0;
+                for(int iv=0; iv<ffls[isys].nvecs; iv++){ double f2a = ffls[isys].fapos[iv].norm2(); if(f2a>f2r) f2r=f2a; }
+                f2raws[isys] = f2r;
                 F2 = opts[isys].move_FIRE();
+                F2 = f2r;   // convergence decided by worst-atom force, not the mass-weighted sum-of-squares
             }
             //double F2 = opts[isys].move_FIRE();
             // if(isys==iSystemCur){

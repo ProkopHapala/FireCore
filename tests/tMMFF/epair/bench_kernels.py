@@ -165,6 +165,7 @@ def scenario_py_kevents(variant, nSys, mol2_path, nsteps=50, nwarm=10):
     sEp = 0.0 if variant == "v3" else 1.0
     if variant != "v0":
         md.init_PN(sr_model=4, SRcut=1.5, sEpairs=sEp, mode=('split' if variant == 'v2' else 'fused'),
+            allow_synthetic=True,  # synthetic kernel fixture — explicit opt-in (pack preflight guard)
                    idum0=int(mm.idum0), ndum=int(mm.ndum))
     for iS in range(nSys):
         md.pack_system(iS, mm)
@@ -353,6 +354,7 @@ def scenario_scale_smoke(nwarm=5, nsteps=20):
                 md.queue = cl.CommandQueue(md.ctx, properties=cl.command_queue_properties.PROFILING_ENABLE)
                 t_cold1 = time.perf_counter()
                 md.init_PN(sr_model=4, SRcut=fx.SRcut, sEpairs=fx.sEpairs, mode=mode,
+                    allow_synthetic=True,  # synthetic kernel fixture — explicit opt-in (pack preflight guard)
                            idum0=fx.idum0, ndum=mm.ndum, Rdamp=fx.Rdamp, alphaMorse=fx.alpha)
                 t_setup0 = time.perf_counter()
                 for iS in range(nSys):

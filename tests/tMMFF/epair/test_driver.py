@@ -210,7 +210,7 @@ def scenario_py_smoke(sr_mode_s, nsteps=20):
     md = MolecularDynamics(nloc=32, debug_build_options='-DDBG_UFF=0', enable_nonbond=True)
     md.realloc(mm, nSystems=1)
     md.setup_kernels()
-    md.init_PN(sr_model=4, SRcut=1.5, sEpairs=1.0, mode=sr_mode_s, idum0=int(mm.idum0), ndum=int(mm.ndum))
+    md.init_PN(sr_model=4, SRcut=1.5, sEpairs=1.0, mode=sr_mode_s, idum0=int(mm.idum0), ndum=int(mm.ndum), allow_synthetic=True)
     md.pack_system(0, mm)
     print("system packed")
 

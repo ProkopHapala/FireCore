@@ -1211,6 +1211,7 @@ __kernel void finishForcesPN(
     float3 v = avel[iav].xyz;
     if(bPi) v -= p * dot(p,v);
     v = md.y*v + md.x*fe.xyz;
+    if(dot(v,fe.xyz)<0.f) v = (float3)(0.f,0.f,0.f);  // per-particle uphill brake: remove energy only from particles moving against the force (FIRE-style quench); downhill particles keep coasting
     float3 pnext = p + md.x*v;
     if(bPi) pnext = normalize(pnext);
     avel[iav] = (float4)(v,0.f);
@@ -1315,6 +1316,7 @@ __kernel void updateAtomsMMFFf4(
  // ---- Store raw (pre-clamp) force BEFORE limiting - the stored force is the true force-field force (R2.1);
     //      clamping/damping below affects only the integration step, never the reported force
     aforce[iav] = fe;             // store raw force-field force (recoil-gathered, unclamped) — constraints/walls added after this store affect only the move, not the readout
+    const float raw_f2 = dot(fe.xyz,fe.xyz); // pre-clamp raw |f|^2 (UFF.cl parity) — carried to cvf.w so reduceClearCVF max-reduces it for the host GPU Fconv check
     if( MDpars.x == 0.0f ){ return; } // dt=0 means force-only assembly: no integration, no cvf accumulation, positions/velocities/MD state untouched
     float Flimit = MDpars.y;      // unified ABI with UFF.cl: MDpars=(dt,Flimit,velocity damping,cf); .z is velocity damping only
     if(Flimit>0){
@@ -1493,10 +1495,16 @@ __kernel void getNonBond(
     const bool bDrive = TDrive.y > 0.0f;
 
     // ------ Move (Leap-Frog)
+    float obj_f2;   // |f|^2 of the COMPLETE constrained objective (R2.7-P0.1): force-field + bbox/constraints + inter-system
+                    // + pi tangent projection, EXCLUDING Langevin thermal noise — convergence must measure the gradient the
+                    // optimizer actually follows, not the bare force-field force (the FF part is Flimit-clamped far from
+                    // equilibrium; near convergence clamping is inactive so the metric is exact where it matters)
     if(bPi){ // if pi-orbital, we need to make sure that it has unit length
         fe.xyz += pe.xyz * -dot( pe.xyz, fe.xyz );   // subtract forces  component which change pi-orbital lenght,
         ve.xyz += pe.xyz * -dot( pe.xyz, ve.xyz );   // subtract veocity component which change pi-orbital lenght
+        obj_f2 = dot(fe.xyz,fe.xyz);                 // pi rows: tangent-projected force = true gradient of the pi DOF
     }else{
+        obj_f2 = dot(fe.xyz,fe.xyz);                 // atoms: FF+constraints+inter-system, BEFORE thermal noise added below
         // Thermal driving  - Langevin thermostat, see C++ MMFFsp3_loc::move_atom_Langevin()
         if( bDrive ){ // if gamma>0
             fe.xyz    += ve.xyz * -TDrive.y ;  // damping,  check the untis  ... cdamp/dt = gamma
@@ -1515,7 +1523,10 @@ __kernel void getNonBond(
             fe.xyz    += rnd.xyz * sqrt( 2*const_kB*TDrive.x*TDrive.y/MDpars.x );
         }
     }
-    cvf[iav] += (float4){ dot(fe.xyz,fe.xyz),dot(ve.xyz,ve.xyz),dot(fe.xyz,ve.xyz), 0.0f };    // accumulate |f|^2 , |v|^2  and  <f|v>  to calculate damping coefficients for FIRE algorithm outside of this kernel
+    float4 cvf_acc = cvf[iav];
+    cvf_acc.xyz += (float3){ dot(fe.xyz,fe.xyz), dot(ve.xyz,ve.xyz), dot(fe.xyz,ve.xyz) };    // accumulate |f|^2 , |v|^2  and  <f|v>  to calculate damping coefficients for FIRE algorithm outside of this kernel
+    cvf_acc.w    = obj_f2;   // latest step's |f|^2 of the complete constrained objective (overwrite) — reduceClearCVF max-reduces over atoms for the host GPU Fconv check
+    cvf[iav]     = cvf_acc;
     //if(!bDrive){ ve.xyz *= MDpars.z; } // friction, velocity damping
     ve.xyz *= MDpars.z;             // friction, velocity damping
     ve.xyz += fe.xyz*MDpars.x;      // acceleration
@@ -1549,22 +1560,24 @@ __kernel void getNonBond(
 __kernel void reduceClearCVF(
     const int         nvec,
     __global float4*  cvfs,
-    __global float4*  cvfSum
+    __global float4*  cvfSum  // 2 float4/system: [2*iS]=(sum_ff,sum_vv,sum_vf,ibad), [2*iS+1]=(max_raw_f2,0,0,0)
 ){
     const int lid = get_local_id(0);
+    const int wg  = get_local_size(0); // power of 2 <= CVF_REDUCE_WG (32 for small systems, 128 for large)
     const int iS  = get_global_id(1);
     const int i0  = iS*nvec;
     __local float4 lsum[CVF_REDUCE_WG];
     __local int    lbad[CVF_REDUCE_WG];
     float4 acc = float4Zero;
     int    ibad = 0;
-    for(int i=lid; i<nvec; i+=CVF_REDUCE_WG){
+    for(int i=lid; i<nvec; i+=wg){
         const int ia = i0+i;
         const float4 q = cvfs[ia];
         acc.x += q.x;
         acc.y += q.y;
         acc.z += q.z;
-        if( !( isfinite(q.x) && isfinite(q.y) && isfinite(q.z) ) ){
+        if(q.w > acc.w) acc.w = q.w;
+        if( !( isfinite(q.x) && isfinite(q.y) && isfinite(q.z) && isfinite(q.w) ) ){
             const int ib = i+1;
             if( (ibad==0) || (ib<ibad) ) ibad=ib;
         }
@@ -1573,20 +1586,21 @@ __kernel void reduceClearCVF(
     lsum[lid] = acc;
     lbad[lid] = ibad;
     barrier(CLK_LOCAL_MEM_FENCE);
-    for(int stride=CVF_REDUCE_WG/2; stride>0; stride>>=1){
+    for(int stride=wg>>1; stride>0; stride>>=1){
         if(lid<stride){
             lsum[lid].x += lsum[lid+stride].x;
             lsum[lid].y += lsum[lid+stride].y;
             lsum[lid].z += lsum[lid+stride].z;
+            if(lsum[lid+stride].w > lsum[lid].w) lsum[lid].w = lsum[lid+stride].w;
             const int ba=lbad[lid], bb=lbad[lid+stride];
             lbad[lid] = (ba==0) ? bb : ( (bb==0) ? ba : min(ba,bb) );
         }
         barrier(CLK_LOCAL_MEM_FENCE);
     }
     if(lid==0){
-        float4 out = lsum[0];
-        out.w = (float)lbad[0];
-        cvfSum[iS] = out;
+        const float4 s0 = lsum[0];
+        cvfSum[2*iS+0] = (float4)(s0.x, s0.y, s0.z, (float)lbad[0]);
+        cvfSum[2*iS+1] = (float4)(s0.w, 0.0f, 0.0f, 0.0f);
     }
 }
 

@@ -57,7 +57,7 @@ def run_mode(mode):
     md = MolecularDynamics(nloc=32, enable_nonbond=True)
     md.realloc(mm, nSystems=1)
     md.setup_kernels()
-    md.init_PN(sr_model=4, SRcut=4.0, sEpairs=1.0, mode=mode, idum0=mm.idum0, ndum=mm.ndum, Rdamp=0.0, alphaMorse=1.6)
+    md.init_PN(sr_model=4, SRcut=4.0, sEpairs=1.0, mode=mode, idum0=mm.idum0, ndum=mm.ndum, Rdamp=0.0, alphaMorse=1.6, allow_synthetic=True)
     md.pack_system(0, mm)
 
     poison = np.full((mm.nvecs, 4), np.nan, dtype=np.float32)

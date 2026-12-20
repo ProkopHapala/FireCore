@@ -139,7 +139,7 @@ def scenario_hetero_across_face():
     mm = make_pbc_carrier(fx, pos, lvec, nPBC, excl)
     md = MolecularDynamics(nloc=32, enable_nonbond=True)
     md.realloc(mm, nSystems=1); md.setup_kernels()
-    md.init_PN(sr_model=4, SRcut=4.0, sEpairs=1.0, mode='fused', idum0=idum0, ndum=natoms-idum0, Rdamp=0.0, alphaMorse=1.6)
+    md.init_PN(sr_model=4, SRcut=4.0, sEpairs=1.0, mode='fused', idum0=idum0, ndum=natoms-idum0, Rdamp=0.0, alphaMorse=1.6, allow_synthetic=True)
     md.pack_system(0, mm); md.run_cleanForceMMFFf4(); md.run_nonbondPN()
     buf = np.empty((int(mm.nvecs), 4), dtype=np.float32)
     cl.enqueue_copy(md.queue, buf, md.buffer_dict['aforce']); md.queue.finish()

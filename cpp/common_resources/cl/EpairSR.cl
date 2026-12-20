@@ -70,22 +70,26 @@ inline float4 getSR2_EF( float3 dp, float H, float R0, float iSRcut2 ){
 inline float4 getSR3_EF( float3 dp, float H, float R0, float iSRcut2 ){
     if( !(iSRcut2 > 0.0f) || !(R0 > 0.0f) ) return sr_nan_EF();
     const float r2   = dot(dp,dp);
-    const float r    = sqrt(r2);
+    if( r2*iSRcut2 >= 1.0f ) return sr_zero_EF();
+    const float r    = sqrt(r2);             // exact 0.5-ULP sqrt preserves exact cutoff boundary x>=1.0f for all SRcut
     const float irc  = sqrt(iSRcut2);
     const float x    = r*irc;
     if( x >= 1.0f ) return sr_zero_EF();
-    const float u    = r/R0;
-    // Reference uses v=1/safe_exp3(u). In float32, both exp(-u) and the stored saturated reciprocal underflow to zero at large u.
-    const float v    = (u <= 233.0f) ? exp(-u) : 0.0f;
-    const float iact = (u <= 233.0f) ? 1.0f : 0.0f;
+    const float ir   = (r2 > 0.0f) ? rsqrt(r2) : 0.0f;
+    const float iR0  = 1.0f/R0;
+    const float u    = r*iR0;
+    // IEEE float32 exp(-u) underflows to exact 0.0f by u~89 (no dead u<=233 branch needed).
+    const float v    = exp(-u);
     const float v2   = v*v;
-    const float P    = 2.0f*v/(1.0f + v2);
-    const float T    = (1.0f - v2)/(1.0f + v2);
+    const float inv1 = 1.0f/(1.0f + v2);
+    const float P    = 2.0f*v*inv1;
+    const float T    = (1.0f - v2)*inv1;
     const float omx  = 1.0f - x;
     const float S    = omx*omx*(1.0f + 2.0f*x);
     const float E    = H*P*S;
-    const float tu   = (u < 1.0e-4f) ? (1.0f - u*u/3.0f) : (T/u);  // analytic limit tanh(u)/u at u=0
-    const float cof  = H*P*( -6.0f*omx*iSRcut2 - S*tu*iact/(R0*R0) );
+    // (T/u)/(R0*R0) = T*iR0/r = T*iR0*ir for u>=1e-4; eliminates both /u and /(R0*R0) divisions
+    const float tu_iR02 = (u < 1.0e-4f) ? ((1.0f - u*u*(1.0f/3.0f))*(iR0*iR0)) : (T*iR0*ir);
+    const float cof  = H*P*( -6.0f*omx*iSRcut2 - S*tu_iR02 );
     return sr_make_EF( dp*cof, E );
 }
 
