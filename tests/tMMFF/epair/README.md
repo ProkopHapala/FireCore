@@ -92,7 +92,7 @@ documented in [scale_campaign §6](../../../doc/Tasks/HbondEpair/done/scale_camp
 - **`test_pn_overwrite_nan.py`** — PN kernels overwrite (not accumulate) atom rows incl. NaN lanes, fused+split
 - **`ice_initial_force_decomp.py`** — force decomposition at initial ice geometry (intramolecular strain evidence)
 - **`ice_ev_curve.py`** — ice E(V) scan (status INCONCLUSIVE — see deferred questions)
-- **`viz_relax_epair_correct.py`** / **`viz_relax_trajectories.py`** — corrected-physics relax movies + convergence CSVs → `out_viz/`
+- **`viz_relax_epair_correct.py`** / **`viz_relax_trajectories.py`** — corrected-physics relax movies + convergence CSVs → `out_viz/`. Integrator protocol (2026-12-21 analysis): full brake only for 200 warm-up steps, then brake OFF + damped MD (damp=0.98, dt=0.15) — ice64/xylitol reach maxF ~ 1.4-3.7e-4 in a few thousand steps (never below 1e-2 in 20k with the old full-quench protocol); both ice initial conditions converge to the SAME minimum -17.8157 eV
 
 ### Scale / perf
 - **`bench_kernels.py`** — `scale_smoke` / `scale_matrix` / pack / overhead
@@ -124,7 +124,7 @@ documented in [scale_campaign §6](../../../doc/Tasks/HbondEpair/done/scale_camp
 ## Caveats
 
 - `init_PN` / `setPNConfig` production = SR3, SRcut=4, Rdamp=0, α=1.6 — do not revert to campaign SR4 defaults for “production” claims
-- Default `mm.dt=0.01` freezes movies; scale/break scripts set `0.1`
+- Default `mm.dt=0.01` freezes movies; scale/break scripts set `0.1`; the PN harness production relax uses dt=0.15 with brake-off damped MD (see viz entry)
 - **UFF PN-off** (legacy LJ) on H-bond geometries is a known fail under FIRE — not a PN regression; see [gpu_relax_fire_campaign_2026-12-09.md](../../../doc/Tasks/HbondEpair/done/gpu_relax_fire_campaign_2026-12-09.md)
 - Fire movies use Paolo types + `X` epairs — open with `python -u -m pyBall.GUI.MolViewer -f …`, not raw JSmol
 - Nucleobase scale charges are heuristic until Paolo RESP; #30 planar-N parked

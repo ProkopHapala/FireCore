@@ -50,7 +50,9 @@ public:
     float4     GFFparams_pn       = {1.f, 1.5f, 0.f, 0.f}; // x=Rdamp, y=alphaMorse
     OCLtask*   task_NBFF_pn       = 0;
     OCLtask*   task_NBFF_real     = 0;
+    OCLtask*   task_NBFF_stripe   = 0;   // striped-layout variant (2026-12-22) — selected by MolWorld nbStripeMode at the enqueue sites
     OCLtask*   task_epair_sr      = 0;
+    OCLtask*   task_epair_stripe  = 0;   // striped split SR gather (2026-12-22) — selected by nbStripeMode alongside task_epair_sr
 
     // --- OpenCL Buffers (identified by integer index)
     // Particle buffers
@@ -135,6 +137,7 @@ public:
     int ibuff_constrK   = -1; // constraint stiffness (kx,ky,kz,unused)
     int ibuff_MDpars    = -1; // per-system MD parameters (dt, damp, Flimit, reserved)
     int ibuff_TDrive    = -1; // per-system thermal driving (T, gamma, seed, reserved)
+    int iarg_step_updateAtoms = -1; // kernel-arg index of the MD step counter in updateAtomsMMFFf4 (-1 = not bound); re-set per step via clSetKernelArg (Langevin noise counter)
     int ibuff_bboxes    = -1; // per-system bounding boxes (cl_Mat3)
     int ibuff_sysneighs = -1; // optional inter-system neighbor list
     int ibuff_sysbonds  = -1; // optional inter-system bond parameters
@@ -717,6 +720,8 @@ public:
         err |= useArgBuff( ibuff_constrK); OCL_checkError(err, "setup_updateAtomsMMFFf4.arg 6"); // 6 constraint stiffness
         err |= useArgBuff( ibuff_MDpars ); OCL_checkError(err, "setup_updateAtomsMMFFf4.arg 7"); // 7 MD params per system
         err |= useArgBuff( ibuff_TDrive ); OCL_checkError(err, "setup_updateAtomsMMFFf4.arg 8"); // 8 thermal driving per system
+        iarg_step_updateAtoms = argCounter;  // 9 — live value re-set each step via clSetKernelArg in the integration loop (Langevin noise counter)
+        err |= useArg( 0 );
         OCL_checkError(err, "OCL_UFF::setup_updateAtomsMMFFf4");
         return task_updateAtoms;
     }
@@ -852,7 +857,9 @@ public:
         if( pn_sr_model_built==0 ){
             newTask( "getNonBondPN_ex2",   program_nonbond_pn, 2 );
             newTask( "getNonBondReal_ex2", program_nonbond_pn, 2 );
+            newTask( "getNonBondRealStripe", program_nonbond_pn, 2 );
             newTask( "addEpairPN_ex2",     program_epair_sr,   2 );
+            newTask( "addEpairPNStripe",   program_epair_sr,   2 );
             pn_sr_model_built = sr_model;
             pn_bPBC_built     = bPBC;
         }
@@ -910,6 +917,31 @@ public:
         OCL_checkError(err, "OCL_UFF::setup_getNonBondReal_ex2");
         return task;
     }
+    /// Striped variant — see setup_getNonBondRealStripe in OCL_MM.h and the design rationale in relax_nonbond_pn.cl
+    OCLtask* setup_getNonBondRealStripe( int na, int idum0, Vec3i nPBC_, OCLtask* task=0 ){
+        if(!pn_bPBC_built && (nPBC_.x || nPBC_.y || nPBC_.z)){ printf("ERROR OCL_UFF::setup_getNonBondRealStripe(): nonzero nPBC on PN_NO_PBC program => Exit()\n"); exit(1); }
+        printf("OCL_UFF::setup_getNonBondRealStripe(na=%i,idum0=%i)\n", na, idum0 );
+        if(task==0) task = getTask("getNonBondRealStripe");
+        const int nloc = 32;
+        task->local.x  = nloc; task->local.y = 1;
+        task->global.x = na*nloc;
+        task->global.y = nSystems;
+        useKernel( task->ikernel );
+        nDOFs = (int4){na,0,0,0};
+        int4 npbc_int4; v2i4( nPBC_, npbc_int4 );
+        int err=0;
+        err |= _useArg   ( nDOFs        );
+        err |= useArgBuff( ibuff_apos   );
+        err |= useArgBuff( ibuff_fapos  );
+        err |= useArgBuff( ibuff_REQs   );
+        err |= useArgBuff( ibuff_excl   );
+        err |= useArgBuff( ibuff_lvecs  );
+        err |= _useArg   ( npbc_int4    );
+        err |= _useArg   ( GFFparams_pn );
+        err |= _useArg   ( idum0        );
+        OCL_checkError(err, "OCL_UFF::setup_getNonBondRealStripe");
+        return task;
+    }
     OCLtask* setup_addEpairPN_ex2( int na, int idum0, float iSRcut2, float sEpairs, Vec3i nPBC_, OCLtask* task=0 ){
         if(!pn_bPBC_built && (nPBC_.x || nPBC_.y || nPBC_.z)){ printf("ERROR OCL_UFF::setup_addEpairPN_ex2(): nonzero nPBC on PN_NO_PBC program => Exit()\n"); exit(1); }
         const int nloc = 32;
@@ -938,6 +970,35 @@ public:
         err |= _useArg   ( iSRcut2        );
         err |= _useArg   ( sEpairs        );
         OCL_checkError(err, "OCL_UFF::setup_addEpairPN_ex2");
+        return task;
+    }
+
+    /// Striped SR variant — see setup_addEpairPNStripe in OCL_MM.h and the design rationale in relax_epair.cl
+    OCLtask* setup_addEpairPNStripe( int na, int idum0, float iSRcut2, float sEpairs, Vec3i nPBC_, OCLtask* task=0 ){
+        if(!pn_bPBC_built && (nPBC_.x || nPBC_.y || nPBC_.z)){ printf("ERROR OCL_UFF::setup_addEpairPNStripe(): nonzero nPBC on PN_NO_PBC program => Exit()\n"); exit(1); }
+        const int nloc = 32;
+        printf("OCL_UFF::setup_addEpairPNStripe(na=%i,idum0=%i)\n", na, idum0 );
+        if(task==0) task = getTask("addEpairPNStripe");
+        task->local.x  = nloc; task->local.y = 1;
+        task->global.x = na*nloc;
+        task->global.y = nSystems;
+        useKernel( task->ikernel );
+        nDOFs = (int4){na,0,0,0};
+        int4 npbc_int4; v2i4( nPBC_, npbc_int4 );
+        int err=0;
+        err |= _useArg   ( nDOFs          );
+        err |= useArgBuff( ibuff_apos     );
+        err |= useArgBuff( ibuff_fapos    );
+        err |= useArgBuff( ibuff_REQs     );
+        err |= useArgBuff( ibuff_excl     );
+        err |= useArgBuff( ibuff_lvecs    );
+        err |= _useArg   ( npbc_int4      );
+        err |= _useArg   ( GFFparams_pn   );
+        err |= _useArg   ( idum0          );
+        err |= useArgBuff( ibuff_srParams );
+        err |= _useArg   ( iSRcut2        );
+        err |= _useArg   ( sEpairs        );
+        OCL_checkError(err, "OCL_UFF::setup_addEpairPNStripe");
         return task;
     }
 };

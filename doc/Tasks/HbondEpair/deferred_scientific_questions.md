@@ -74,6 +74,10 @@ independently of the optimizer?
   cancellation or update quantization near equilibrium.
 - The harness noise floor (~1e-3..1e-2) is the *integrator*, not fp32 — production chunked
   damped-MD converges well below it.
+- **2026-12-21 integrator breakthrough (see Q5 below):** the harness floor was caused by the
+  per-particle full-quench brake destroying collective momentum — with the brake off after warm-up,
+  ice64 reaches max|F| < 1e-3 in ~1650 steps (never in 20k before). The fp32 question is unchanged
+  in principle but now much less practically urgent: the integrator floor no longer masks it.
 
 **What's needed:** a genuine fixed-geometry fp32/fp64 force residual comparison at near-equilibrium
 configuration of a hydrogen-bonded system. Requires wiring fp64 full-field evaluation for a
@@ -100,6 +104,182 @@ dummy angular stiffness deserves a second look in the fit.
 **Next steps:** decompose the isolated-water initial force into individual dummy bond and angular
 contributions (cheap — single water, few terms). Decide whether builders need a pre-relaxation step.
 
+## Q6 — Langevin thermostat for NVT sampling / ice melting (RESOLVED 2026-12-21)
+
+**Motivation:** melting ice in NVT (fixed density, no barostat needed) and free-energy sampling.
+The thermostat existed in the kernels but was never usable — the repair followed an external analysis.
+
+**Defects found and fixed (all in production GPU path):**
+1. Noise was a *static* random force field (seed never updated per step) — not noise at all.
+2. Noise identical across replicas (no system-index dependence).
+3. Wrong variance (8-bit hash + sin ⇒ T_eff ≠ T).
+4. Double damping: cv velocity scaling applied *in addition* to Langevin friction.
+5. Euler-Maruyama noise-in-force valid only for gamma·dt ≪ 1.
+6. **TDrive never wired**: upload lines commented out / zeroed at run entry; no python API existed.
+7. **The FIRE relaxation machinery strangled thermal motion**: chunk-level brake (`avel=0` when
+   per-system cos<v|f><0) fires constantly under thermal fluctuations. Fixed: thermostatted systems
+   (TDrive.y>0) skip FIRE adaptation and are never braked — thermostat and relaxation are mutually
+   exclusive per system by design.
+8. **The cold sink (scientifically the most interesting)**: after all the above, water measured ~25%
+   cold. Cause: pi-orbital rows (lone-pair orientation DOFs — present and coupled even for sp3 O!)
+   were un-thermostatted massive DOFs continuously cv-damped — a refrigerator draining the atoms.
+   Fixed: pi rows thermostatted with tangent-projected noise (isotropic noise projected to the tangent
+   plane of the unit vector has exactly the correct planar variance per direction).
+9. `download_uff` silently ignored bVel — velocities never reached host for UFF (fixed).
+
+**Implementation** — exact Ornstein-Uhlenbeck velocity update merged into the mover
+(`updateAtomsMMFFf4` in both relax_multi.cl and UFF.cl):
+`v ← c1·v + c2·xi` with `c1 = exp(−γ·dt)`, `c2 = sqrt((1−c1²)·kB·T/m)` (unit mass) — exact for the free
+particle at ANY gamma·dt; noiseless relaxation is the same code path with the thermostat off.
+Noise: counter-based hash (seed, step, iS, iG, component), uniform variance-1 (Gaussian shape
+unnecessary — CLT); step counter delivered by one `clSetKernelArg` per step (~0.3 µs host-side,
+hidden under GPU execution); deterministic and reproducible. API: `mmff.setTDrive(isys,T,gamma,seed)` /
+`setTDriveAll(T,gamma,seed0)`, uploaded once per run() call.
+
+**Validation** (`tests/tMMFF/test_langevin_thermostat.py`, separated-waters kinetic temperature):
+- dt-independence (exact OU signature): 286 K @ dt=0.02 vs 297 K @ dt=0.05 (target 300, within statistics)
+- gamma-independence: 303 K @ γ=0.02, 304 K @ γ=0.2
+- UFF path smoke (water dimer): 291 K
+- all regressions pass (convergence contract, pack preflight, PN overwrite, UFF chunk brake, mdpars ABI)
+- noise generator statistics verified numerically: mean 0, variance 1.00, no step-to-step correlation
+
+**Caveats / open:**
+- Dynamics use unit masses — equilibrium distribution is mass-independent, so canonical sampling of
+  positions is correct; kinetic *time* scales are not physical.
+- Velocity-autocorrelation validation (e^{−γt}) not done — confounded by intramolecular vibrations.
+- Free-energy sampling would additionally need validated ensemble observables (e.g. Boltzmann inversion
+  of the H-bond angle distribution) before trusting it quantitatively.
+
+**Refinement round (2026-12-21, second external review — RNG cost benchmark on RTX 3090):**
+the benchmarked verdict is that ALL noise-generation variants cost nothing measurable in a move-like kernel
+(memory-bandwidth-bound at large N, launch-bound at realistic N), and a local-memory pool of pregenerated
+numbers would be the SLOWEST option — counter-based hashing has no memory traffic to optimize away.
+Implemented its three recommendations plus the missing pieces:
+1. **c1/c2 moved to host** — kernels read GPU-layout TDrive = (c1, c2, bDrive-flag, seed); the canonical
+   user-facing (T, gamma, seed) is transformed once per run() call in `uploadTDrives()` (MolWorld_sp3_multi.h),
+   after the dt wiring (uses the dt actually in effect; consistent because driven systems skip FIRE adaptation).
+   Removes the per-thread per-step exp/sqrt transcendentals — zero measured speed difference, but numerically cleaner.
+2. **One hash → three independent 10-bit uniforms** instead of three hash_wang calls (no trig, variance exact
+   to ~1e-6 quantization; verified numerically: variance 0.9995, correlations at sampling-noise level).
+3. **Nested hash key** `wang(wang(seed^step·A^iS·C) + iG·B)` replaces the linear key sum — the linear sum had
+   exact-collision degeneracies for (Δstep, ΔiG) pairs of magnitude ~2^16; collisions now at birthday-paradox
+   rate for 30 output bits (2 in 10^5 samples, consistent with a random oracle — no systematic degeneracy).
+4. **finishForcesPN thermostat** — the PN/harness mover now has the same exact OU branch (replaces cv-damping
+   AND the uphill brake for driven systems), TDrives+step kernel args wired through the harness auto-binder;
+   `MolecularDynamics.set_langevin(T, gamma)` does the same host-side c1/c2 conversion in python, and the
+   per-step noise counter advances in both harness mover paths. The legacy guard rejecting nonzero TDrives
+   with PN active is removed. Validated end-to-end on ice ncell=1 (`tests/tMMFF/epair/test_harness_pn_langevin.py`):
+   step counter exact, kinetic T in range, finite dynamics.
+5. Harness caveat above **resolved** — harness thermostat now supported on both mover paths.
+
+## Q7 — f32 numerical floor, kernel performance, and remaining accuracy items (2026-12-22, third external analysis)
+
+**Context:** deep performance/accuracy analysis of the production kernels (f64-twin engine, per-kernel
+profiling, Ewald reference). Prototypes in the external scratchpad validated large gains; the low-risk
+half is now ported to production, the kernel-layout half remains as a validated-prototype follow-up.
+
+### Implemented in production (validated)
+
+1. **BAOA thermostat splitting** — the exact-OU mover ordering (kick, OU, drift) inflates the positional
+   variance of harmonic modes by 1/(1−ω²dt²/4): O–H stretch 33% too hot at dt=0.1, 2.2× at dt=0.15 —
+   the thermostat was measurably wrong for stiff modes even after the repair. Fixed by splitting the
+   drift into two halves around the noise step (BAOA; the closing half-kick of full BAOAB is the next
+   step's opening half-kick for free since forces re-evaluate between steps). External harmonic scan:
+   positional AND velocity variance exactly 1.0000 at all ω·dt (was up to 2.28×). Cost: one multiply-add.
+   In all three movers (production MMFF, UFF, harness finishForcesPN).
+2. **Compensated positions in f32** — the maxF~1.7e-4 relaxation plateau was NOT physics: at |x|~10 Å one
+   f32 ulp is ~1e-6 Å, times bond stiffness ~100 eV/Å² gives a ~1e-4 eV/Å force floor (same state
+   continued in f64 drops to 1e-11). Kahan force sums do NOT help — the cancellation is in the bond
+   displacements. Fix: error-free transforms (two_sum/two_diff) for bond vectors + position increments,
+   low-order bits packed in the unused apos.w (3×10-bit, quantum 2⁻³⁰ Å, covers |x|<16 Å). Requires
+   FP_CONTRACT OFF in relax_multi.cl (inlined transforms must not fuse into FMAs) — measured zero cost.
+   **Result: production xylitol now converges to maxF<1e-5 in f32** (1e-4 in 100 steps after 1e-3,
+   1e-5 in 700 more; floor between 1e-5 and 1e-6). The f64-emulation literature (ozaki scheme etc.)
+   targets matrix products on tensor cores — irrelevant for pair loops; this simpler trick suffices.
+3. **f32 literal fixes** (by the analysis agent directly): unsuffixed literals like 1./l silently
+   promoted bonded-kernel math to f64 — 0-10% kernel time wasted.
+
+### Validated prototype, NOT yet ported (large kernel-engineering task)
+
+4. **Striped nonbond layout: 16× step-time speedup for PBC systems.** getNonBondReal_ex2 takes 85% of
+   the step because 192 atoms × 27 images run on only ~6 busy workgroups. Prototype: one workgroup per
+   atom, sources striped over 32 lanes, single final reduction, plus a precomputed fully-multiplicative
+   mixing table PB=(exp(αR), √E, q·√KC, Hb). Measured: ice64 778→25 µs real-real, epair SR 131→8 µs,
+   ice end-to-end 948→58 µs/step, bit-identical physics vs f64 reference at generic geometry
+   (max|dF|~1e-5). NOT ported because: production kernel carries exclusion-cursor logic with image
+   indices, subtract-bonded flags, damping variants, multi-system batching — a faithful port is a
+   multi-hour correctness-critical rewrite of the kernel that just closed a four-round external review.
+   Prototype limits: ≤1024 real atoms/dummies, few excluded images, cell>8 Å for the SR version.
+   Prototype files: /tmp/claude-1000/s/314942836298/scratchpad/prec/ (nbfast.cl, srfast.cl, t9/t10.py).
+   **This is the single largest pending speedup — should be a dedicated task.**
+
+### Open scientific defects found by the analysis (not fixed)
+
+5. **PBC gauge dependence**: the 27-image Coulomb sum depends on which periodic copy a molecule sits in —
+   shifting half the waters by one lattice vector (physically identical system) changes E by 0.056 eV and
+   forces by up to 0.07 eV/Å. The production sum centers images on raw positions rather than on the
+   molecular fragments. Affects ice-with-PBC energies quantitatively. Needs a design decision
+   (fragment-centered image enumeration or minimum-image/DSF).
+6. **Damped-shifted Coulomb (DSF) nearest-image** is both 4-7× faster AND closer to Ewald on the ice test
+   (rms force error 0.008 vs 0.032 eV/Å for the current 27-image sum) — but changes energies, so it must
+   be checked against the parameter fits before adoption. Not applied.
+7. FIRE re-test corrected: with the force/velocity synchronization fixed, proper per-step FIRE is on par
+   with damped MD for xylitol but still worse for ice; chunked FIRE (K=5-20) is much worse — damped MD
+   remains the right choice for the no-reduction GPU architecture.
+
+## Q5 — Integrator design: momentum preservation vs GPU sync avoidance (NEW 2026-12-21)
+
+**What happened:** the horrendous 20k-step non-convergence of ice/xylitol in the harness was root-caused
+by two independent analyses (Hessian Lanczos spectrum + brake-retention experiments):
+
+- **Hessian spectrum of ice64:** λmax ≈ 97 (O–H stretch) vs λmin ≈ 0.014 (whole-molecule collective
+  modes of the H-bond network) — condition number κ ≈ 7000. Stiff/soft separation is intrinsic physics.
+- **The per-particle full quench** `if(dot(v,f)<0) v=0` fired constantly because each atom's force is
+  dominated by its fast intramolecular vibration (sign flips every few steps), so the brake zeroed the
+  slow collective momentum along with it → steepest-descent scaling ~7000 steps/e-fold. Constant
+  damping (0.95 vs 1.0) made NO difference — experimentally verified.
+- **Fix implemented in the harness** (`finishForcesPN` kernel, `md.w` = brake retention fraction,
+  backward compatible 0=legacy): brake ON (full quench) only for the first ~200 warm-up steps, then
+  brake OFF + damped MD with damp tuned near-critical for the soft modes (damp ≈ 1−2·ωmin·dt ≈ 0.97–0.98
+  at dt = 0.15). Result on ice64 noise0.25: maxF < 1e-2 in ~250 steps, < 1e-3 in ~1150–1650 steps.
+- **Global FIRE does NOT beat tuned damped MD** on this system (host-emulated, all check intervals) —
+  its velocity mixing conserves |v|, energy leaves only through quench events, and the global power
+  Σv·f is dominated by slow collective motion so the fast O–H vibrations are never damped. Damped MD
+  needs NO global reduction — a perfect fit for the GPU no-sync architecture.
+- **Residual tail:** below ~3e-4 maxF the energy keeps drifting slowly — total atomic displacement
+  ~36 Å over 11k steps — the ice structure is *reorganizing*, not converging. Consistent with Q1 (E(V)
+  has no minimum — the structure is not stable in this forcefield at fixed box). Force-evaluation noise
+  excluded: double evaluation at the same geometry is bit-identical.
+
+**OPEN follow-ups:**
+1. **Production C++ path brake = uniform per-replica full kill** — `applyBrakes` in relax_multi.cl zeroes
+   ALL velocities of a replica when the per-system cos<v|f> < 0 (checked once per chunk of nPerVFs steps,
+   host-side). Per-system (not per-atom) and per-chunk (not per-step), so much milder than the harness
+   defect — this is essentially standard FIRE semantics with chunked decisions. **Audit 2026-12-21
+   (production path, xylitol, iParalel=2):** convergence is fast already — max|F| < 1e-3 in 1450 steps
+   at dt=0.18 (2100 at dt=0.10), +100–250 further steps to 1e-4, all verified at final geometry;
+   ~35–40 µs/step wall for the tiny 1-system case (launch-bound). Whether the full kill still costs
+   steps on *collective* systems (ice64 production, needs PBC) remains untested — experiment: partial
+   velocity retention instead of `avel=0` measured in steps-to-converge.
+   **Defect found+fixed in the same audit:** `run_ocl_opt` didn't even accept dt/damping — `lib.run()`'s
+   dt/damping arguments were silently dropped for iParalel=2 (MMFF), probes with different dt/damping
+   gave bit-identical step counts. Wired through mirroring `run_uff_ocl` semantics (dt=-1 keeps adaptive
+   state, per-system lastNeg/damping never reset across chunked calls). dt scan now demonstrably
+   changes convergence (2100→1600→1450 steps for dt 0.10/0.15/0.18). Chunk-sync overhead measured
+   negligible: nPerVFs 10 vs 200 differs by <5% in µs/step — host round-trip cost is small vs kernel
+   launch cost at these sizes. All 4 regressions pass after the wiring change.
+2. **Per-molecule/per-workgroup brake** — if a safety brake is wanted, decide per molecule using Σv·f
+   summed within the workgroup (fast intramolecular vibrations largely cancel in that sum) rather than
+   per atom. Untested.
+3. **κ reduction** — constrain stiff O–H bonds (per-molecule SHAKE-like, workgroup-local) or make
+   epair dummies virtual sites following their hosts instead of independent DOFs: λmax 97 → ~8,
+   roughly another 3× fewer steps. Bigger design decision — the epair-as-DOF choice is core to the model.
+4. **Xylitol not yet tested** with the new protocol — ice64 only in the experiments (regeneration in
+   progress covers it).
+5. Device-side chunk decisions (thread 0 of reduceClearCVF writes MDparams/brake directly) would
+   eliminate the host round trip in the C++ path — the reduction itself is nearly free since kernel
+   boundaries already synchronize.
+
 ---
 
 ## Explicitly closed by the review (do NOT reopen)
@@ -109,3 +289,19 @@ contributions (cheap — single water, few terms). Decide whether builders need 
 - Architectural redesign of chunked damped MD — the design is validated and intentional
   (GPU launch/sync cost motivated); it is NOT full FIRE (dt adaptation is commented out in
   `FIRE::update_params` — terminology corrected in the report).
+
+
+## Q8 — striped workgroup kernels: IMPLEMENTED 2026-12-22 (production + harness)
+
+`getNonBondRealStripe` (relax_nonbond_pn.cl) and `addEpairPNStripe` (relax_epair.cl) replace the tiled
+workgroup layout with one workgroup per destination atom, sources striped across 32 lanes. Same physics/ABI;
+legacy kernels kept and runtime-selectable (`setNbStripeMode(0)` fallback, harness `md.pn_use_stripe=False`).
+Kernel-level ice64 (ncell=2, 448 atoms, PBC 3x3x3): real-real 842→31 us (27x), SR epair 126→11 us (11.6x).
+Validation: force parity at f32-noise level (max|dF| 1.5e-5 eV/A after 5 accumulated steps), production
+convergence identical legacy/striped (120 steps, poshash diff 1e-6), all regressions PASS
+(contract x3, chunk brake, PN overwrite, pack preflight, harness PN Langevin, thermostat validation).
+Tests: tests/tMMFF/epair/test_nbstripe_parity.py, test_sr_stripe_parity.py.
+CAVEAT: harness end-to-end step time only improves ~1.4x (912→650 us) because the python-driven per-step
+orchestration (~500 us/step: launches, readbacks, event overhead) now dominates — the kernel win materializes
+fully in the production C++ loop (iParalel=2) or when the harness loop is slimmed. Remaining bottleneck
+candidates: bonded kernel, mover, launch overhead merging (matters most for small systems like xylitol).

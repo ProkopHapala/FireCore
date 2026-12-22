@@ -149,9 +149,16 @@ def gen_ice_ic(ncell=2, a=6.35, rOH=0.9572, seed=0, noise=0.0):
 # ---------------------------------------------------------------------------
 # relaxation driver (production physics)
 # ---------------------------------------------------------------------------
-def build_relax(tag, types, pos, qs, bonds, L, nPBC=(1, 1, 1), dt=0.1, damp=0.95, max_steps=20000, fconv=1e-4, frame_every=100, seed_shift=None, frag_of=None):
-    """Build production PN system, relax with uphill braking, record convergence to the fp32 floor.
-    Returns dict with frames/hist/info. Frames saved every frame_every steps plus first/last."""
+def build_relax(tag, types, pos, qs, bonds, L, nPBC=(1, 1, 1), dt=0.15, damp=0.98, max_steps=8000, fconv=1e-4, frame_every=100, seed_shift=None, frag_of=None, brake_warmup=200, wbrake_init=0.0, wbrake_after=1.0):
+    """Build production PN system, relax, record convergence. Returns dict with frames/hist/info.
+    Frames saved every frame_every steps plus first/last.
+
+    Integrator (2026-12-21 brake/hessian analysis, see out_viz/brake_experiment.png + damping_experiment.png):
+    per-particle full quench (md.w=0) destroys collective momentum in coupled systems — hard force floor
+    ~2e-2 and trapping in worse minima. Correct protocol: full brake ONLY during the first ~brake_warmup
+    steps while initial strain is large, then brake off (md.w=1) + damped MD tuned near-critical for the
+    soft modes (damp ~ 1-2*omega_min*dt ~ 0.97-0.98 for H-bonded systems at dt=0.15). Reaches maxF<1e-3
+    in ~1650 steps on ice64 noise0.25 vs never in 20k with the old protocol."""
     import pyopencl as cl
     from pyBall.OCL.MolecularDynamics import MolecularDynamics
     from paolo_sr import load_paolo_atom_types
@@ -171,7 +178,7 @@ def build_relax(tag, types, pos, qs, bonds, L, nPBC=(1, 1, 1), dt=0.1, damp=0.95
     md.init_PN(sr_model=int(bc['sr_model']), SRcut=bc['SRcut'], sEpairs=bc['sEpairs'], mode='split',
                idum0=idum0, ndum=int(mm.ndum), alphaMorse=bc['kMorse'], Rdamp=bc['Rdamp'])
     md.pack_system(0, mm)
-    md.toGPU('MDparams', np.array([dt, damp, 1000.0, 0.0], dtype=np.float32), byte_offset=0)
+    md.toGPU('MDparams', np.array([dt, damp, 1000.0, wbrake_init], dtype=np.float32), byte_offset=0)   # warm-up: full per-particle brake while initial strain is large
 
     def capture():
         # P1.9 consistency fix: forces in the buffer after run_MD_PN were evaluated at the PRE-move
@@ -196,6 +203,10 @@ def build_relax(tag, types, pos, qs, bonds, L, nPBC=(1, 1, 1), dt=0.1, damp=0.95
     while istep < max_steps:
         md.run_MD_PN(chunk)
         istep += chunk
+        if istep >= brake_warmup and wbrake_after != wbrake_init:
+            wbrake_init = wbrake_after   # switch once
+            md.toGPU('MDparams', np.array([dt, damp, 1000.0, wbrake_after], dtype=np.float32), byte_offset=0)   # brake off: damped MD preserves collective momentum for the final descent
+            print(f"  [{tag}] warm-up done at step {istep} — brake off (md.w={wbrake_after})", flush=True)
         posf, E, maxf = capture()
         hist.append((istep, E, maxf))
         floor_f = min(floor_f, maxf) if maxf == maxf else floor_f
@@ -300,13 +311,13 @@ def main():
     # ---- 1. ideal ice Ic, ncell=2 (64 waters, L=12.7) ----
     ice = gen_ice_ic(ncell=2, a=6.35, noise=0.0)
     print(f"ice: {ice['nwater']} waters, L={ice['L']:.2f}, dnn={ice['dnn']:.3f}", flush=True)
-    res_i0 = build_relax("ice64_ideal_relax", ice['types'], ice['pos'], ice['qs'], ice['bonds'], ice['L'], max_steps=20000, frag_of=ice['frag_of'])
+    res_i0 = build_relax("ice64_ideal_relax", ice['types'], ice['pos'], ice['qs'], ice['bonds'], ice['L'], frag_of=ice['frag_of'])
     write_movie(res_i0, lambda ia: res_i0['types'][int(res_i0['mm'].atom2orig[ia])][0])
     analyze_hbonds(res_i0, "ice ideal")
 
     # ---- 2. perturbed ice (0.25 A noise) — does the network re-form? ----
     ice_n = gen_ice_ic(ncell=2, a=6.35, noise=0.25)
-    res_in = build_relax("ice64_noise025_relax", ice_n['types'], ice_n['pos'], ice_n['qs'], ice_n['bonds'], ice_n['L'], max_steps=20000, frag_of=ice_n['frag_of'])
+    res_in = build_relax("ice64_noise025_relax", ice_n['types'], ice_n['pos'], ice_n['qs'], ice_n['bonds'], ice_n['L'], frag_of=ice_n['frag_of'])
     write_movie(res_in, lambda ia: res_in['types'][int(res_in['mm'].atom2orig[ia])][0])
     analyze_hbonds(res_in, "ice noise0.25")
 
@@ -319,7 +330,7 @@ def main():
     Lx = 12.0
     shift = np.array([Lx / 2] * 3) - (p.max(axis=0) + p.min(axis=0)) / 2.0
     p = p + shift
-    res_x = build_relax("xylitol_paolo_pbc12_relax", fr['types'], p, fr['qs'], fr['bonds'], Lx, max_steps=20000, frag_of=[0]*len(fr['types']))
+    res_x = build_relax("xylitol_paolo_pbc12_relax", fr['types'], p, fr['qs'], fr['bonds'], Lx, frag_of=[0]*len(fr['types']))
     write_movie(res_x, lambda ia: res_x['types'][int(res_x['mm'].atom2orig[ia])][0])
     analyze_hbonds(res_x, "xylitol pbc12")
 

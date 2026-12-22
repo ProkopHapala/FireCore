@@ -51,7 +51,7 @@ def run_case(prg, queue, ctx, mdpars, F=10.0, v0=0.0):
     b_sb = cl.Buffer(ctx, cl.mem_flags.READ_WRITE | cl.mem_flags.COPY_HOST_PTR, hostbuf=sysb)
     n4 = np.array([natoms, nnode, 0, -1], dtype=np.int32)  # n.w<0 disables inter-system interactions
 
-    prg.updateAtomsMMFFf4(queue, (32, nsys), (nloc, 1), n4, b_pos, b_vel, b_f, b_cvf, b_fn, b_bk, b_con, b_conK, b_mdp, b_td, b_bb, b_sn, b_sb)
+    prg.updateAtomsMMFFf4(queue, (32, nsys), (nloc, 1), n4, b_pos, b_vel, b_f, b_cvf, b_fn, b_bk, b_con, b_conK, b_mdp, b_td, b_bb, b_sn, b_sb, np.int32(0))  # arg15: step counter (Langevin noise; 0=fixed — thermostat not exercised in this test)
     queue.finish()
     for arr, b in ((apos, b_pos), (avel, b_vel), (aforce, b_f), (cvf, b_cvf)):
         cl.enqueue_copy(queue, arr, b)

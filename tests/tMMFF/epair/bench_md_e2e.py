@@ -36,7 +36,7 @@ INPUTS = {
 }
 FFS = ('mmff', 'uff')
 MODES = ('on', 'off', 'sr0')
-CSV_HEADER = 'ff,system,mode,nSys,nsteps_requested,nsteps_done,natoms,nnode,nvecs,wall_s,us_per_batch_step,replica_steps_per_s,batch_steps_per_s,fmax\n'
+CSV_HEADER = 'ff,system,mode,stripe,nSys,nsteps_requested,nsteps_done,natoms,nnode,nvecs,wall_s,us_per_batch_step,replica_steps_per_s,batch_steps_per_s,fmax\n'
 
 
 def estimate_mb(nsys, natoms_est):
@@ -92,7 +92,7 @@ def _migrate_csv(csv_path):
     print(f'migrated CSV (added ff=mmff); backup: {bak}')
 
 
-def run_one(system, mode, nSys, nsteps, nwarm, ff):
+def run_one(system, mode, nSys, nsteps, nwarm, ff, stripe=1):
     if system not in INPUTS: raise KeyError(f'unknown system {system}; choose {sorted(INPUTS)}')
     if mode not in MODES: raise ValueError(f'mode must be one of {MODES}')
     if ff not in FFS: raise ValueError(f'ff must be one of {FFS}')
@@ -104,10 +104,11 @@ def run_one(system, mode, nSys, nsteps, nwarm, ff):
     from pyBall import MMFF_multi as mmff
     b_uff = (ff == 'uff')
     i_par = 3 if b_uff else 2
-    print(f'=== MD_E2E ff={ff} system={system} mode={mode} nSys={nSys} nsteps={nsteps} nwarm={nwarm} iParalel={i_par}')
+    print(f'=== MD_E2E ff={ff} system={system} mode={mode} nSys={nSys} nsteps={nsteps} nwarm={nwarm} iParalel={i_par} stripe={stripe}')
     print(f'input: {xyz}')
     print(f'rough gpu+host buffer footprint estimate: {estimate_mb(nSys, 128):.1f} MB (upper-order small-molecule estimate)')
     mmff.setVerbosity(verbosity=0, idebug=0)
+    mmff.setNbStripeMode(stripe)  # 2026-12-22: striped vs legacy nonbond kernels — throughput comparison
     b_epairs = mode != 'off'
     if b_epairs:
         mmff.setPNLayout(True)
@@ -180,14 +181,12 @@ def run_one(system, mode, nSys, nsteps, nwarm, ff):
         print('FAIL: non-finite positions or forces after timed run'); return 1
 
     outdir = os.path.join(HERE, 'out_bench'); os.makedirs(outdir, exist_ok=True)
-    csv = os.path.join(outdir, 'md_e2e_results.csv')
-    if os.path.exists(csv):
-        _migrate_csv(csv)
+    csv = os.path.join(outdir, 'md_e2e_results_v2.csv')
     new = not os.path.exists(csv)
     with open(csv, 'a') as f:
         if new: f.write(CSV_HEADER)
-        f.write(f'{ff},{system},{mode},{nSys},{nsteps},{ndone},{natoms},{nnode},{nvecs},{wall:.8f},{us_batch_step:.4f},{repl_sps:.3f},{batch_sps:.3f},{fmax:.6g}\n')
-    print(f'MD_E2E_RESULT ff={ff} system={system} mode={mode} nSys={nSys} ndone={ndone} natoms={natoms} wall={wall:.6f}s us_batch_step={us_batch_step:.3f} replica_steps_per_s={repl_sps:.1f} batch_steps_per_s={batch_sps:.1f}')
+        f.write(f'{ff},{system},{mode},{stripe},{nSys},{nsteps},{ndone},{natoms},{nnode},{nvecs},{wall:.8f},{us_batch_step:.4f},{repl_sps:.3f},{batch_sps:.3f},{fmax:.6g}\n')
+    print(f'MD_E2E_RESULT ff={ff} system={system} mode={mode} stripe={stripe} nSys={nSys} ndone={ndone} natoms={natoms} wall={wall:.6f}s us_batch_step={us_batch_step:.3f} replica_steps_per_s={repl_sps:.1f} batch_steps_per_s={batch_sps:.1f}')
     print(f'CSV: {csv}')
     print('MD_E2E PASS')
     return 0
@@ -198,8 +197,11 @@ def main():
         print(__doc__); return 2
     system, mode, nSys, nsteps = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
     nwarm = int(sys.argv[5]) if len(sys.argv) > 5 else 20
+    # positional: ff(6) stripe(7) — stripe: 1=striped kernels (default), 0=legacy tiled
+    
     ff = sys.argv[6].lower() if len(sys.argv) > 6 else 'mmff'
-    return run_one(system, mode, nSys, nsteps, nwarm, ff)
+    stripe = int(sys.argv[7]) if len(sys.argv) > 7 else 0  # T2: tiled default
+    return run_one(system, mode, nSys, nsteps, nwarm, ff, stripe)
 
 
 if __name__ == '__main__':

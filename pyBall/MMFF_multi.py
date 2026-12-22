@@ -485,6 +485,22 @@ lib.setNPerVFs.restype  = None
 def setNPerVFs(n=10):
     return lib.setNPerVFs(n)
 
+lib.setNbStripeMode.argtypes = [c_int]
+lib.setNbStripeMode.restype  = None
+def setNbStripeMode(mode=0):  # default tiled (best at 4k-8k replicas); striped wins for few systems / large PBC (ice64)
+    """1 = striped nonbond kernel (default, fast), 0 = legacy tiled getNonBondReal_ex2"""
+    return lib.setNbStripeMode(mode)
+
+lib.setTDrive.argtypes = [c_int, c_double, c_double, c_double]
+lib.setTDrive.restype  = None
+def setTDrive(isys=0, T=300.0, gamma=0.05, seed=1.0):   # Langevin thermostat per system; gamma<=0 disables driving (noiseless relaxation)
+    return lib.setTDrive(isys, T, gamma, seed)
+
+lib.setTDriveAll.argtypes = [c_double, c_double, c_double]
+lib.setTDriveAll.restype  = None
+def setTDriveAll(T=300.0, gamma=0.05, seed0=1.0):
+    return lib.setTDriveAll(T, gamma, seed0)
+
 lib.setExclusion2.argtypes = [c_int]
 lib.setExclusion2.restype  = None
 def setExclusion2(i=1):

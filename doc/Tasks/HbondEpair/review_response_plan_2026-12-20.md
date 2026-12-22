@@ -290,3 +290,25 @@ test_pack_preflight (7 guards), test_uff_chunk_brake, test_pn_overwrite_nan all 
 
 **CAMPAIGN STATUS: CLOSED** per the reviewer's final verdict — no remaining implementation defects;
 ice density, xylitol RESP provenance, and fp32 convergence floor are deferred scientific investigations.
+
+---
+
+## POST-CLOSURE — integrator breakthrough (2026-12-21, user-driven, not part of the review)
+
+After closure, the user questioned the 20k-step non-convergence visible in the validation movies.
+Root cause found by experiment + independent Hessian analysis: the per-particle full-quench brake
+`if(dot(v,f)<0) v=0` in the harness mover finishForcesPN destroyed collective momentum in coupled
+systems (each atom's force is dominated by fast intramolecular vibration → brake fires every few
+steps → collective modes never build momentum → steepest-descent scaling ~7000 steps/efold at
+κ≈7000). Constant damping was experimentally proven NOT to matter (0.95 vs 1.0 identical).
+
+Fix implemented: brake retention fraction md.w (backward compatible, 0=legacy) + protocol
+brake-on for 200 warm-up steps then brake OFF with damped MD damp=0.98, dt=0.15.
+Result: ice64 reaches maxF 2.4-3.7e-4 (was never below 1e-2 in 20k), xylitol 1.4e-4, and both
+ice initial conditions now converge to EXACTLY the same minimum (-17.8157 eV — true network
+recovery, previously 0.57 eV apart). H-bond statistics of ideal and perturbed final frames are
+now identical (117/128 >150°, mean 162.9°, 1.94 A). Global FIRE does NOT beat tuned damped MD
+(host-emulated) — validating the no-global-reduction GPU design choice. Full analysis and
+production-path follow-ups (cv_kill experiment, per-workgroup brake, kappa reduction) documented
+as Q5 in deferred_scientific_questions.md. Harness defaults updated in viz_relax_epair_correct.py;
+validation_summary.png + all movies regenerated.

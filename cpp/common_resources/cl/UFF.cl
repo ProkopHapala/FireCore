@@ -55,6 +55,33 @@ typedef struct __attribute__ ((packed)){
 #define COULOMB_CONST   14.3996448915f       // [ eV*Ang/e^2 ]
 #define const_kB        8.617333262145e-5f   // [ eV/K ]
 
+unsigned int hash_wang(unsigned int bits) {
+    // same mixing function as relax_multi.cl — the thermostat noise must be built from identical primitives in both paths
+    bits = (bits ^ 61) ^ (bits >> 16);
+    bits *= 9;
+    bits = bits ^ (bits >> 4);
+    bits *= 0x27d4eb2d;
+    bits = bits ^ (bits >> 15);
+    return bits;
+}
+
+// Counter-based variance-1 uniform noise for the Langevin thermostat (2026-12-21 thermostat repair).
+// xi = uniform[-1,1]*sqrt(3) => mean 0, variance exactly 1 (up to 10-bit quantization ~1e-6). Gaussian shape
+// is unnecessary: each atom accumulates ~1/(gamma*dt) independent kicks, so its velocity is Gaussian by CLT.
+// One hash per atom-step yields three independent 10-bit uniforms — no per-component hashes needed.
+// NESTED hashing (h1 over seed/step/iS, then rehash with iG): a linear key sum step*A+iG*B would collide
+// exactly for (dstep,diG) pairs with dstep*A == -diG*B (mod 2^32) — repeating noise; nesting removes this.
+// Decorrelated across steps (kernel arg), atoms (iG), replicas (iS) — fixes the old defects: noise static
+// within a chunk (a fixed biasing force field), identical across replicas, wrong variance (8-bit+sin).
+inline float3 langevin_noise3( uint seed, int step, int iS, int iG ){
+    uint h1 = hash_wang( seed ^ (uint)step*0x9E3779B9u ^ (uint)iS*0xC2B2AE35u );
+    uint h  = hash_wang( h1 + (uint)iG*0x85EBCA6Bu );
+    const float sc = 2.0f*1.7320508f/1023.0f;   // xi = m*(2*sqrt3/1023) - sqrt3, m uniform 0..1023
+    return (float3){ (float)( h        & 0x3FFu)*sc - 1.7320508f,
+                     (float)((h >> 10) & 0x3FFu)*sc - 1.7320508f,
+                     (float)((h >> 20) & 0x3FFu)*sc - 1.7320508f };
+}
+
 
 // Simple Arithmetic Mixing Rule (Placeholder for _mixREQ)
 // REQ = {R0, E0, Q}
@@ -851,8 +878,9 @@ __kernel void updateAtomsMMFFf4(
     __global float4*  constr,       // 8 // constraints (x,y,z,K) for each atom
     __global float4*  constrK,      // 9 // constraints stiffness (kx,ky,kz,?) for each atom
     __global float4*  MDparams,     // 10 // MD parameters (dt,damp,Flimit)
-    __global float4*  TDrives       // 11 // Thermal driving (T,gamma_damp,seed,?)
+    __global float4*  TDrives,      // 11 // Thermal driving (T,gamma_damp,seed,?)
     //__global cl_Mat3* bboxes,     // 12 // bounding box (xmin,ymin,zmin)(xmax,ymax,zmax)(kx,ky,kz)
+    const int         step          // 12 // global MD step counter for the counter-based Langevin noise (host sets via clSetKernelArg each step)
 ){
     const int natoms=n.x;           // number of atoms
     const int iG = get_global_id  (0); // index of atom
@@ -936,30 +964,14 @@ __kernel void updateAtomsMMFFf4(
     // force-field force (FF part is Flimit-clamped far from equilibrium; inactive near convergence, so exact where it matters)
     const float obj_f2 = dot(fe.xyz,fe.xyz);
 
-    // Thermal driving  - Langevin thermostat, see C++ MMFFsp3_loc::move_atom_Langevin()
-    if( TDrive.y > 0.0f ){ // if gamma>0
-        fe.xyz    += ve.xyz * -TDrive.y ;  // damping,  check the untis  ... cdamp/dt = gamma
-        //const float3 rnd = (float3){ hashf_wang(ve.x+TDrive.w,-1.0,1.0),hashf_wang(ve.y+TDrive.w,-1.0,1.0),hashf_wang(ve.z+TDrive.w,-1.0,1.0)};
-        //__private float3 ix;
-        // + (float3){TDrive.w,TDrive.w,TDrive.w}
-        //const float4 rnd = fract( (ve*541547.1547987f + TDrive.wwww), &ix )*2.f - (float4){1.0,1.0,1.0,1.0};  // changes every frame
-        const float3 rvec = (float3){  // random vector depending on the index
-            (((iG+136  + (int)(1000.f*TDrive.w) ) * 2654435761 >> 16)&0xFF) * 0.00390625f,
-            (((iG+778  + (int)(1013.f*TDrive.w) ) * 2654435761 >> 16)&0xFF) * 0.00390625f,
-            (((iG+4578 + (int)( 998.f*TDrive.w) ) * 2654435761 >> 16)&0xFF) * 0.00390625f
-        };
-        //const float3 rnd = fract( ( rvec + TDrive.www)*12.4565f, &ix )*2.f - (float3){1.0,1.0,1.0};
-        const float3 rnd = sin( ( rvec + TDrive.www )*124.4565f );
-        //if(iS==3){  printf( "atom[%i] seed=%g rvec(%g,%g,%g) rnd(%g,%g,%g) \n", iG, TDrive.w, rvec.x,rvec.y,rvec.z, rnd.x,rnd.y,rnd.z ); }
-        fe.xyz    += rnd.xyz * sqrt( 2*const_kB*TDrive.x*TDrive.y/MDpars.x );
-    }
+    // Thermal driving: exact Langevin thermostat applied directly to velocity below — noise NEVER enters fe,
+    // so cvf/convergence metrics stay clean (2026-12-21 thermostat repair; see relax_multi.cl for details)
 
     float4 cvf_acc = cvfs[iaa];
     float3 cvf_step = (float3){ dot(fe.xyz,fe.xyz), dot(ve.xyz,ve.xyz), dot(fe.xyz,ve.xyz) };
     cvf_acc.xyz += cvf_step; // accumulate |f|^2, |v|^2, <f|v> over chunk
     cvf_acc.w    = obj_f2;   // latest step's |f|^2 of the complete constrained objective (overwrite) for GPU Fconv max-reduction
     cvfs[iaa]    = cvf_acc;
-    //if(!bDrive){ ve.xyz *= MDpars.z; } // friction, velocity damping
 
     #if DBG_UFF > 1
     if ((iS==IDBG_SYS) && (iG==IDBG_ATOM)){
@@ -967,12 +979,21 @@ __kernel void updateAtomsMMFFf4(
     }
     #endif
 
-    ve.xyz *=        MDpars.z;      // friction, velocity damping
-    ve.xyz += fe.xyz*MDpars.x;      // acceleration
-    pe.xyz += ve.xyz*MDpars.x;      // move
-    //ve     *= 0.99f;              // friction, velocity damping
-    //ve.xyz += fe.xyz*0.1f;        // acceleration
-    //pe.xyz += ve.xyz*0.1f;        // move
+    if( TDrive.z > 0.5f ){ // GPU layout (c1,c2,bDrive,seed): host-computed drive flag — exact Langevin (Ornstein-Uhlenbeck) update, replaces friction+noise-in-force AND cv damping (fixes double-damping)
+        const float  dt   = MDpars.x;
+        const float  c1   = TDrive.x;            // host-computed exp(-gamma*dt)   — per-system constant, no per-thread transcendentals
+        const float  c2   = TDrive.y;            // host-computed sqrt((1-c1^2)*kB*T)
+        const uint   seed = as_uint( TDrive.w );
+        const float3 xi   = langevin_noise3( seed, step, iS, iG );   // one hash -> three independent 10-bit uniforms
+        ve.xyz += fe.xyz*dt;             // B: full kick (BAOA splitting — merged closing+opening half-kicks share the same force; half-kick here samples at 2T, see relax_multi.cl T1 fix 2026-12-22)
+        pe.xyz += ve.xyz*(dt*0.5f);      // A: half-drift
+        ve.xyz  = ve.xyz*c1 + xi*c2;     // O: exact OU thermal velocity update
+        pe.xyz += ve.xyz*(dt*0.5f);      // A: half-drift
+    }else{
+        ve.xyz *=        MDpars.z;      // friction, velocity damping
+        ve.xyz += fe.xyz*MDpars.x;      // acceleration
+        pe.xyz += ve.xyz*MDpars.x;      // move
+    }
     pe.w=0;ve.w=0;    // This seems to be needed, not sure why ?????
     avel[iaa] = ve;   // store velocity
     apos[iaa] = pe;   // store position

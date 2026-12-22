@@ -134,7 +134,8 @@ class MolWorld_sp3_multi : public MolWorld_sp3, public MultiSolverInterface { pu
 
     FIRE*   fire       =0;  // FIRE-relaxation state
     Quat4f* MDpars     =0;  // Molecular dynamics params
-    Quat4f* TDrive     =0;  // temperature and drived dynamics
+    Quat4f* TDrive     =0;  // canonical user-facing thermostat params per system: (T[K], gamma[1/fs?], -, seed)
+    Quat4f* TDrive_gpu =0;  // GPU-layout copy: (c1=exp(-gamma*dt), c2=sqrt((1-c1^2)*kB*T), bDrive flag, seed) — computed on host once per run() call, see uploadTDrives()
 
     Quat4f* constr     =0;
     Quat4f* constrK    =0;
@@ -200,7 +201,10 @@ class MolWorld_sp3_multi : public MolWorld_sp3, public MultiSolverInterface { pu
     OCLtask* task_NBFF_ex2=0;
     OCLtask* task_NBFF_pn=0;    // fused PN kernel getNonBondPN_ex2 (replaces task_NBFF_ex2 when PN active, fused mode)
     OCLtask* task_NBFF_real=0;  // real-only pass getNonBondReal_ex2 (split mode, must enqueue before task_epair_sr)
+    OCLtask* task_NBFF_stripe=0; // striped-layout variant getNonBondRealStripe (2026-12-22) — same physics, fills the GPU for small systems; see rationale in relax_nonbond_pn.cl
+    int nbStripeMode = 0;        // 0 = legacy tiled getNonBondReal_ex2 (default — striped halves throughput at 4k-8k replicas, T2 2026-12-22), 1 = striped (wins for few systems / large PBC systems e.g. ice64) — runtime selectable, set via lib setNbStripeMode
     OCLtask* task_epair_sr=0;   // split SR gather addEpairPN_ex2 (split mode, additive +=)
+    OCLtask* task_epair_stripe=0; // striped split SR gather addEpairPNStripe (2026-12-22) — same physics/ABI, one workgroup per destination atom; see relax_epair.cl
     int      iPnGpuMode=1;      // PN GPU dispatch mode when ffl.sr_model!=0: 1=fused, 2=split
     Quat4f*  srParams=0;        // host packing array for PN SR records [nSystems*nAtoms], uploaded to ibuff_srParams
     OCLtask* task_NBFF_Grid=0;
@@ -209,6 +213,14 @@ class MolWorld_sp3_multi : public MolWorld_sp3, public MultiSolverInterface { pu
     OCLtask* task_SurfAtoms=0;
     OCLtask* task_MMFF=0;
     OCLtask* task_move=0;
+
+    // task_move enqueue with per-step Langevin noise counter (2026-12-21 thermostat repair): clSetKernelArg is a
+    // host-side call (~0.3us, hidden under GPU execution) — no device transfer, deterministic reproducible noise.
+    // Uses the monotonic member nloop so the noise sequence never repeats across chunks or successive run() calls.
+    inline int enq_move(){
+        if( ocl.iarg_step_updateAtoms>=0 ) clSetKernelArg( ocl.kernels[task_move->ikernel], ocl.iarg_step_updateAtoms, sizeof(int), &nloop );
+        return task_move->enque_raw();
+    }
     OCLtask* task_reduceCVF=0;
     OCLtask* task_applyBrakes=0;
     OCLtask* task_print=0;
@@ -265,6 +277,30 @@ virtual int getMolWorldVersion() const override { return (int)MolWorldVersion::G
 // ==================================
 //         Initialization
 // ==================================
+
+/// Transforms canonical user-facing TDrive (T[K], gamma, -, seed) into the GPU layout (c1,c2,bDrive,seed) and uploads it.
+/// c1=exp(-gamma*dt) and c2=sqrt((1-c1^2)*kB*T) are per-system constants for the whole run() call — computing them once on the
+/// host removes the per-thread per-step exp/sqrt transcendentals from the movers (benchmarked: zero speed gain — kernel is
+/// memory/launch-bound — but numerically cleaner). Uses MDpars[i].x (the dt actually wired for this run), consistent because
+/// thermostatted systems skip FIRE dt adaptation. Must be called AFTER the dt wiring in run() entries.
+void uploadTDrives( bool bUFF ){
+    const float kB = 8.617333262145e-5f;   // eV/K — must match const_kB in relax_multi.cl / UFF.cl
+    for( int i=0; i<nSystems; i++ ){
+        const float T=TDrive[i].x, gamma=TDrive[i].y;
+        Quat4f q{ 1.0f, 0.0f, 0.0f, TDrive[i].w };   // default: not driven (c1,c2,flag irrelevant — flag z=0 gates the mover branch)
+        if( gamma>0.0f ){
+            const float c1 = expf( -gamma*MDpars[i].x );
+            q.x = c1;
+            q.y = sqrtf( (1.0f-c1*c1)*kB*T );
+            q.z = 1.0f;   // bDrive flag
+        }
+        TDrive_gpu[i] = q;
+    }
+    int err=0;
+    if( bUFF ){ err |= uff_ocl->upload( uff_ocl->ibuff_TDrive, TDrive_gpu ); }
+    else      { err |= ocl.upload( ocl.ibuff_TDrive, TDrive_gpu ); }
+    OCL_checkError(err, "uploadTDrives");
+}
 
 void realloc( int nSystems_ ){
     DEBUG;
@@ -346,6 +382,7 @@ void realloc( int nSystems_ ){
     _realloc( MDpars,    nSystems  );
     Quat4f TDrive0{0.0,-1.0,0.0,0.0};
     _realloc0( TDrive,   nSystems, TDrive0 );
+    _realloc0( TDrive_gpu, nSystems, TDrive0 );
     _realloc0( cvfSum,   2*nSystems, Quat4fZero );
     _realloc0( brakeMask,nSystems, 0 );
     _realloc( fire,      nSystems  );
@@ -469,11 +506,11 @@ virtual int init() override {
     }
     if(bUFF){
         uff_ocl->upload( uff_ocl->ibuff_MDpars, MDpars );
-        uff_ocl->upload( uff_ocl->ibuff_TDrive, TDrive );
+        uploadTDrives( true );
         uff_ocl->upload( uff_ocl->ibuff_cvf,    cvfs   );
     }else{
         ocl.upload( ocl.ibuff_MDpars, MDpars );
-        ocl.upload( ocl.ibuff_TDrive, TDrive );
+        uploadTDrives( false );
         ocl.upload( ocl.ibuff_cvf,    cvfs   );
     }
     initMultiCPU(nSystems);
@@ -1134,6 +1171,7 @@ void download_uff_sys( int isys, bool bForces, bool bVel ){
 void download_uff( bool bForces, bool bVel ){
     uff_ocl->download_results( (float*)aforces, 0 ); // energies not handled yet
     uff_ocl->download( uff_ocl->ibuff_apos, (float*)atoms );
+    if(bVel   ){ uff_ocl->download( uff_ocl->ibuff_avel,  (float*)avel    ); }  // 2026-12-21: bVel was silently ignored — velocities never reached the host mirror for UFF
     // download GPU-computed hneigh (float4) for parity/debugging
     uff_ocl->download( uff_ocl->ibuff_hneigh, (float*)hneigh_ocl, uff_ocl->nAtomsTot*4 );
     uff_ocl->finishRaw();
@@ -1332,8 +1370,17 @@ double evalVFs( double Fconv, int nacc ){
     std::vector<char> bBrakes( nSystems, 0 );
     for(int isys=0; isys<nSystems; isys++){
         nbEvaluation++;
-        bBrakes[isys] = evalVF_summary( cvfSum[2*isys], ocl.nvecs, fire[isys], MDpars[isys], nacc ) ? 1 : 0;
-        brakeMask[isys] = bBrakes[isys];
+        if( TDrive[isys].y > 0.0f ){
+            // Thermostatted system (2026-12-21): canonical sampling requires FIXED dt and UNBRAKED thermal velocities —
+            // FIRE adaptation (dt/cv updates) and the velocity brake are relaxation machinery that would strangle the
+            // thermostat (brake fires constantly since thermal <v|f> fluctuates around 0). The mover already applies the
+            // exact OU update for driven atoms and ignores cv — so here we simply skip adaptation and never brake.
+            bBrakes[isys]   = 0;
+            brakeMask[isys] = 0;
+        }else{
+            bBrakes[isys] = evalVF_summary( cvfSum[2*isys], ocl.nvecs, fire[isys], MDpars[isys], nacc ) ? 1 : 0;
+            brakeMask[isys] = bBrakes[isys];
+        }
         bAnyBrake    |= (bBrakes[isys]!=0);
         // Convergence metric: max over atoms of the last step's raw pre-clamp |f|^2 (written to cvf.w by updateAtomsMMFFf4,
         // max-reduced by reduceClearCVF) — same worst-atom criterion as run_uff_ocl. fire[isys].ff (chunk-averaged sum, system-size
@@ -1565,8 +1612,8 @@ double eval_UFF_ocl( int niter=1 ){
             }else if( ffu.sr_model!=0 ){
                 if( iPnGpuMode==2 ){
                     if(!uff_ocl->task_NBFF_real || !uff_ocl->task_epair_sr){ printf("ERROR eval_UFF_ocl: PN split tasks null => Exit()\n"); exit(EXIT_FAILURE); }
-                    uff_ocl->task_NBFF_real->enque();
-                    uff_ocl->task_epair_sr ->enque();
+                    if(nbStripeMode && uff_ocl->task_NBFF_stripe) uff_ocl->task_NBFF_stripe->enque(); else uff_ocl->task_NBFF_real->enque();
+                    if(nbStripeMode && uff_ocl->task_epair_stripe) uff_ocl->task_epair_stripe->enque(); else uff_ocl->task_epair_sr->enque();
                 }else{
                     if(!uff_ocl->task_NBFF_pn){ printf("ERROR eval_UFF_ocl: PN fused task null => Exit()\n"); exit(EXIT_FAILURE); }
                     uff_ocl->task_NBFF_pn->enque();
@@ -1628,8 +1675,10 @@ void setup_UFF_ocl(){
             uff_ocl->GFFparams_pn = (float4){ (float)ffu.Rdamp, (float)ffu.alphaMorse, 0.f, 0.f };
             float iSRcut2 = (float)( 1.0/(ffu.SRcut*ffu.SRcut) );
             if( iPnGpuMode==2 ){
-                if(!uff_ocl->task_NBFF_real) uff_ocl->task_NBFF_real = uff_ocl->setup_getNonBondReal_ex2( ffu.natoms, ffu.idum0, nPBC_ );
+                if(!uff_ocl->task_NBFF_real)   uff_ocl->task_NBFF_real   = uff_ocl->setup_getNonBondReal_ex2   ( ffu.natoms, ffu.idum0, nPBC_ );
+                if(!uff_ocl->task_NBFF_stripe) uff_ocl->task_NBFF_stripe = uff_ocl->setup_getNonBondRealStripe ( ffu.natoms, ffu.idum0, nPBC_ );
                 if(!uff_ocl->task_epair_sr ) uff_ocl->task_epair_sr  = uff_ocl->setup_addEpairPN_ex2    ( ffu.natoms, ffu.idum0, iSRcut2, (float)ffu.sEpairs, nPBC_ );
+                if(!uff_ocl->task_epair_stripe) uff_ocl->task_epair_stripe = uff_ocl->setup_addEpairPNStripe( ffu.natoms, ffu.idum0, iSRcut2, (float)ffu.sEpairs, nPBC_ );
             }else if( iPnGpuMode==1 ){
                 if(!uff_ocl->task_NBFF_pn) uff_ocl->task_NBFF_pn = uff_ocl->setup_getNonBondPN_ex2( ffu.natoms, ffu.idum0, iSRcut2, (float)ffu.sEpairs, nPBC_ );
             }else{
@@ -2044,8 +2093,10 @@ void setup_MMFFf4_ocl(){
         ocl.GFFparams_pn = (float4){ (float)ffl.Rdamp, (float)ffl.alphaMorse, 0.f, 0.f };
         float iSRcut2 = (float)( 1.0/(ffl.SRcut*ffl.SRcut) );
         if( iPnGpuMode==2 ){
-            if(!task_NBFF_real) task_NBFF_real = ocl.setup_getNonBondReal_ex2( ffl.natoms, ffl.nnode, nPBC_, ffl.idum0 );
+            if(!task_NBFF_real)   task_NBFF_real   = ocl.setup_getNonBondReal_ex2   ( ffl.natoms, ffl.nnode, nPBC_, ffl.idum0 );
+            if(!task_NBFF_stripe) task_NBFF_stripe = ocl.setup_getNonBondRealStripe ( ffl.natoms, ffl.nnode, nPBC_, ffl.idum0 );
             if(!task_epair_sr ) task_epair_sr  = ocl.setup_addEpairPN_ex2    ( ffl.natoms, ffl.nnode, nPBC_, ffl.idum0, iSRcut2, (float)ffl.sEpairs );
+            if(!task_epair_stripe) task_epair_stripe = ocl.setup_addEpairPNStripe( ffl.natoms, ffl.nnode, nPBC_, ffl.idum0, iSRcut2, (float)ffl.sEpairs );
         }else if( iPnGpuMode==1 ){
             if(!task_NBFF_pn  ) task_NBFF_pn   = ocl.setup_getNonBondPN_ex2  ( ffl.natoms, ffl.nnode, nPBC_, ffl.idum0, iSRcut2, (float)ffl.sEpairs );
         }else{
@@ -2188,7 +2239,7 @@ int eval_MMFFf4_ocl( int niter, double Fconv=1e-6, bool bForce=false ){
             //ocl.printOnGPU( iSystemCur, int4{1,1,0,0}  );
             //OCL_checkError(err, "eval_MMFFf4_ocl.task_NBFF_Grid");
             //err |= task_print   ->enque_raw();    // just printing the forces before assempling
-            err |= task_move      ->enque_raw();
+            err |= enq_move();
             //OCL_checkError(err, "eval_MMFFf4_ocl_1");
             niterdone++;
 
@@ -2227,7 +2278,7 @@ int eval_MMFFf4_ocl( int niter, double Fconv=1e-6, bool bForce=false ){
             err |= ocl.upload( ocl.ibuff_MDpars, MDpars );
             err |= enqueueMMFFNonbonded();
             err |= task_MMFF->enque_raw();
-            err |= task_move->enque_raw();
+            err |= enq_move();
             for(int isys=0; isys<nSystems; isys++) MDpars[isys].x = dt_bak[isys];
             err |= ocl.upload( ocl.ibuff_MDpars, MDpars );
             this->download(true,false);   // positions + raw forces: host must receive the final converged state, not stale data (R2.6)
@@ -2305,8 +2356,8 @@ void enqueueUFFForces(){
             if( ffu.sr_model!=0 ){
                 if( iPnGpuMode==2 ){
                     if(!uff_ocl->task_NBFF_real || !uff_ocl->task_epair_sr){ printf("ERROR enqueueUFFForces: PN split tasks null => Exit()\n"); exit(1); }
-                    uff_ocl->task_NBFF_real->enque();
-                    uff_ocl->task_epair_sr ->enque();
+                    if(nbStripeMode && uff_ocl->task_NBFF_stripe) uff_ocl->task_NBFF_stripe->enque(); else uff_ocl->task_NBFF_real->enque();
+                    if(nbStripeMode && uff_ocl->task_epair_stripe) uff_ocl->task_epair_stripe->enque(); else uff_ocl->task_epair_sr->enque();
                 }else{
                     if(!uff_ocl->task_NBFF_pn){ printf("ERROR enqueueUFFForces: PN fused task null => Exit()\n"); exit(1); }
                     uff_ocl->task_NBFF_pn->enque();
@@ -2341,7 +2392,8 @@ int run_uff_ocl( int niter, double dt, double damping, double Fconv, double Flim
         MDpars[i].y = (float)Flim;           // UFF kernel ABI: force cap in .y
         MDpars[i].z = (fire[i].par ? (float)fire[i].cv : (1.0f - damp0)); // velocity damping in .z
         MDpars[i].w = (fire[i].par ? (float)fire[i].cf : 0.0f);
-        TDrive[i]   = (Quat4f){0.0f,0.0f,0.0f,0.0f};
+        // TDrive NOT overwritten here (2026-12-21 thermostat repair) — user-set per-system thermostat
+        // parameters must survive run() entry; TDrive is uploaded to GPU below.
     }
     // OPT-7: zero cvf on GPU (avoid full CPU zero + PCIe upload every call)
     {
@@ -2350,7 +2402,7 @@ int run_uff_ocl( int niter, double dt, double damping, double Fconv, double Flim
         OCL_checkError(err_fill, "run_uff_ocl.fill_cvf");
     }
     uff_ocl->upload( uff_ocl->ibuff_MDpars, MDpars );
-    uff_ocl->upload( uff_ocl->ibuff_TDrive, TDrive );
+    uploadTDrives( true );   // canonical (T,gamma) -> GPU (c1,c2) transform must follow the dt wiring above
     uff_ocl->upload( uff_ocl->ibuff_constr,  constr  );
     uff_ocl->upload( uff_ocl->ibuff_constrK, constrK );
     bBonding = ffu.bDoBond;
@@ -2360,6 +2412,8 @@ int run_uff_ocl( int niter, double dt, double damping, double Fconv, double Flim
     for(int i=0; i<niter; i++){
         enqueueUFFForces();
         niterdone++;
+        if( uff_ocl->iarg_step_updateAtoms>=0 ) clSetKernelArg( uff_ocl->kernels[uff_ocl->task_updateAtoms->ikernel], uff_ocl->iarg_step_updateAtoms, sizeof(int), &nloop );  // per-step Langevin noise counter (host-side ~0.3us)
+        nloop++;
         uff_ocl->task_updateAtoms->enque();
         // OPT-7: single chunk-boundary GPU reduction computes BOTH FIRE cvf sums AND max pre-clamp raw |f|^2 + NaN check
         // (eliminates the previous full aforces PCIe download and 2nd finishRaw() pipeline stall per chunk).
@@ -2373,8 +2427,14 @@ int run_uff_ocl( int niter, double dt, double damping, double Fconv, double Flim
             double F2max=0.0;
             std::vector<char> bBrakes( nSystems, 0 );
             for(int isys=0; isys<nSystems; isys++){
-                bBrakes[isys] = evalVF_summary( cvfSum[2*isys], uff_ocl->nAtoms, fire[isys], MDpars[isys], nacc ) ? 1 : 0;
-                brakeMask[isys] = bBrakes[isys];
+                if( TDrive[isys].y > 0.0f ){
+                    // thermostatted system: fixed canonical dynamics — no FIRE adaptation, never brake thermal velocities (see evalVFs)
+                    bBrakes[isys]   = 0;
+                    brakeMask[isys] = 0;
+                }else{
+                    bBrakes[isys] = evalVF_summary( cvfSum[2*isys], uff_ocl->nAtoms, fire[isys], MDpars[isys], nacc ) ? 1 : 0;
+                    brakeMask[isys] = bBrakes[isys];
+                }
                 bAnyBrake    |= (bBrakes[isys]!=0);
                 const float rf2 = cvfSum[2*isys+1].x;
                 if( !finite_f32(rf2) ){
@@ -2516,11 +2576,12 @@ int enqueueMMFFNonbonded(){
     if(!bExclusion2) return task_NBFF->enque_raw();
     if(ffl.sr_model==0) return task_NBFF_ex2->enque_raw();
     if(iPnGpuMode!=2) return task_NBFF_pn->enque_raw();
-    int err = task_NBFF_real->enque_raw();
-    return err | task_epair_sr->enque_raw(); // in-order queue: SR adds to the real-only pass
+    int err = (nbStripeMode && task_NBFF_stripe) ? task_NBFF_stripe->enque_raw() : task_NBFF_real->enque_raw();
+    err |= (nbStripeMode && task_epair_stripe) ? task_epair_stripe->enque_raw() : task_epair_sr->enque_raw(); // in-order queue: SR adds to the real-only pass
+    return err;
 }
 
-int run_ocl_opt( int niter, double Fconv=1e-6 ){
+int run_ocl_opt( int niter, double Fconv=1e-6, double dt=-1.0, double damping=-1.0 ){
     //printf("MolWorld_sp3_multi::run_ocl_opt() niter=%i bGroups=%i ocl.nGroupTot=%i \n", niter, bGroups, ocl.nGroupTot );
     //for(int i=0;i<npbc;i++){ printf( "CPU ipbc %i shift(%7.3g,%7.3g,%7.3g)\n", i, pbc_shifts[i].x,pbc_shifts[i].y,pbc_shifts[i].z ); }
     //debug_eval(); return 0;
@@ -2530,6 +2591,24 @@ int run_ocl_opt( int niter, double Fconv=1e-6 ){
 
     int err=0;
     if( task_MMFF==0)setup_MMFFf4_ocl();
+
+    // dt/damping wiring (2026-12-21): lib.run() always HAD these parameters but they were silently dropped —
+    // run_ocl_opt didn't even accept them, so production MMFF GPU relaxation ran with whatever dt/damp_max
+    // was bound at init regardless of what the user passed. Mirror the run_uff_ocl semantics: apply only
+    // when dt>0 explicitly (dt=-1 keeps the current adaptive state), never reset per-system lastNeg/damping.
+    if( dt>0.0 ){
+        const float damp0 = (float)((damping>=0.0 && damping<1.0)? damping : 0.1);
+        fire_setup.setup( (float)dt, damp0 );
+        for(int i=0; i<nSystems; i++){
+            if(fire[i].par != &fire_setup){ fire[i].bind_params( &fire_setup ); fire[i].id = i; } // first bind only
+            fire[i].dt = (float)dt;
+            MDpars[i].x = (float)dt;
+            MDpars[i].z = (fire[i].par ? (float)fire[i].cv : (1.0f - damp0));   // velocity damping retention in .z
+            MDpars[i].w = (fire[i].par ? (float)fire[i].cf : 0.0f);
+        }
+        err |= ocl.upload( ocl.ibuff_MDpars, MDpars );
+    }
+    uploadTDrives( false );   // canonical (T,gamma) -> GPU (c1,c2) once per run() call, AFTER the dt wiring above (2026-12-21) — noise step counter needs no upload (kernel arg)
 
     //int nPerVFs = 1;
     //int nPerVFs = _min(50,niter);
@@ -2591,7 +2670,7 @@ int run_ocl_opt( int niter, double Fconv=1e-6 ){
                 err |= task_MMFF->enque_raw();    //OCL_checkError(err, "task_MMFF->enque_raw()");
 
                 if( bGroupDrive ) err |= task_GroupForce->enque_raw();
-                err |= task_move->enque_raw();    //OCL_checkError(err, "task_move->enque_raw()");
+                err |= enq_move();    //OCL_checkError(err, "task_move->enque_raw()");
             }
             niterdone++;
             nloop++;
@@ -2639,7 +2718,7 @@ int run_ocl_opt( int niter, double Fconv=1e-6 ){
             err |= ocl.upload( ocl.ibuff_MDpars, MDpars );
             err |= enqueueMMFFNonbonded();
             err |= task_MMFF->enque_raw();
-            err |= task_move->enque_raw();
+            err |= enq_move();
             for(int isys=0; isys<nSystems; isys++) MDpars[isys].x = dt_bak[isys];
             err |= ocl.upload( ocl.ibuff_MDpars, MDpars );
             err|= ocl.download( ocl.ibuff_atoms,    atoms   );   // final positions (R2.6) — without this the host mirror keeps the INPUT geometry
@@ -2685,7 +2764,7 @@ double eval_NBFF_ocl( int niter, bool bForce=false ){
         //err |= task_cleanF->enque_raw(); // this should be solved inside  task_move->enque_raw();
         err |= task_NBFF  ->enque_raw();
         //err |= task_print ->enque_raw(); // just printing the forces before assempling
-        err |= task_move  ->enque_raw();
+        err |= enq_move();
         //OCL_checkError(err, "eval_NBFF_ocl.1");
     }
     if(bForce)ocl.download( ocl.ibuff_aforces, ff4.fapos, ff4.nvecs, ff4.nvecs*iSystemCur );
@@ -3632,7 +3711,7 @@ double eval_MMFFf4_ocl_debug( int niter ){
         err |= task_MMFF  ->enque_raw();
         err |= task_NBFF  ->enque_raw();
         err |= task_print ->enque_raw(); // just printing the forces before assempling
-        err |= task_move  ->enque_raw();
+        err |= enq_move();
         OCL_checkError(err, "eval_MMFFf4_ocl_debug.1");
     }
     //err |= ocl.finishRaw();
@@ -3695,7 +3774,7 @@ double eval_NBFF_ocl_debug( bool bCompareToCPU=true, bool bMove=false, bool bPri
         err |= task_cleanF->enque_raw(); // this should be solved inside  task_move->enque_raw();
         err |= task_NBFF  ->enque_raw();
         if(bPrintOnGPU) err |= task_print ->enque_raw(); // just printing the forces before assempling
-        if(bMove      ) err |= task_move  ->enque_raw();
+        if(bMove      ) err |= enq_move();
     }
 
     ocl.download( ocl.ibuff_aforces, ff4.fapos, ff4.nvecs, ff4.nvecs*iSystemCur );

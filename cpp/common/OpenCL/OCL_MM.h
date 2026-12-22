@@ -60,7 +60,8 @@ class OCL_MM: public OCLsystem { public:
     float4 GFFparams_pn{0.0f,1.6f,0.f,0.f}; // PN D5 (Rdamp,alphaMorse,0,0); production defaults Rdamp=0,kMorse=1.6 — rebound from ffl at setup
 
     // dimensions
-    int nAtoms=0, nGroup=0, nGroupTot=0; 
+    int nAtoms=0, nGroup=0, nGroupTot=0;
+    int iarg_step_updateAtoms=-1;   // kernel-arg index of the MD step counter in updateAtomsMMFFf4 (-1 = not bound); re-set per step via clSetKernelArg (Langevin noise counter)
     int nnode=0, nvecs=0, nneigh=0, npi=0, nSystems=0, nbkng=0, ncap=0; // nnode: number of node atoms; nvecs: number of vectors (atoms and pi-orbitals); nneigh: number of neighbors); npi: number of pi orbitals; nSystems: number of system replicas; nbkng: number of back-neighbors; ncap: number of capping atoms
     int nMaxSysNeighs = 64;
 
@@ -290,7 +291,9 @@ class OCL_MM: public OCLsystem { public:
         if( pn_sr_model_built==0 ){
             newTask( "getNonBondPN_ex2",   program_nonbond_pn, 2 );
             newTask( "getNonBondReal_ex2", program_nonbond_pn, 2 );
+            newTask( "getNonBondRealStripe", program_nonbond_pn, 2 );
             newTask( "addEpairPN_ex2",     program_epair_sr,   2 );
+            newTask( "addEpairPNStripe",   program_epair_sr,   2 );
             pn_sr_model_built = sr_model;
             pn_bPBC_built     = bPBC;
         }
@@ -357,6 +360,36 @@ class OCL_MM: public OCLsystem { public:
         return task;
     }
 
+    /// Striped-layout variant (2026-12-22): identical 9-arg ABI and physics as getNonBondReal_ex2, but one workgroup per
+    /// destination atom with sources striped over the 32 lanes — fills the GPU for small systems (6 -> 192 workgroups on ice64,
+    /// prototype measured 32x on the real-real pass). Launch geometry: global.x = natoms*32 exactly, local (32,1).
+    /// Legacy kernel stays available; selection is runtime via MolWorld_sp3_multi::nbStripeMode.
+    OCLtask* setup_getNonBondRealStripe( int na, int nNode, Vec3i nPBC_, int idum0, OCLtask* task=0 ){
+        if(!pn_bPBC_built && (nPBC_.x || nPBC_.y || nPBC_.z)){ printf("ERROR setup_getNonBondRealStripe(): nonzero nPBC on PN_NO_PBC program => Exit()\n"); exit(1); }
+        printf("setup_getNonBondRealStripe(na=%i,nnode=%i,idum0=%i)\n", na, nNode, idum0 );
+        if(task==0) task = getTask("getNonBondRealStripe");
+        const int nloc = 32;
+        task->local.x  = nloc;
+        task->global.x = na*nloc;   // one workgroup per atom (incl. dummy rows — they write zero and fast-exit); no padding needed
+        task->global.y = nSystems;
+        useKernel( task->ikernel );
+        nDOFs.x=na;
+        nDOFs.y=nNode;
+        v2i4( nPBC_, nPBC );
+        int err=0;
+        err |= _useArg   ( nDOFs      ); // 1  nDOFs
+        err |= useArgBuff( ibuff_atoms   ); // 2  apos
+        err |= useArgBuff( ibuff_aforces ); // 3  aforce
+        err |= useArgBuff( ibuff_REQs    ); // 4  REQs
+        err |= useArgBuff( ibuff_excl    ); // 5  excl
+        err |= useArgBuff( ibuff_lvecs   ); // 6  lvecs
+        err |= _useArg   ( nPBC          ); // 7  nPBC
+        err |= _useArg   ( GFFparams_pn  ); // 8  GFFParams (dedicated D5 value, C2)
+        err |= _useArg   ( idum0         ); // 9  idum0
+        OCL_checkError(err, "setup_getNonBondRealStripe");
+        return task;
+    }
+
     /// Split SR gather kernel setup. 12-argument C5 ABI.
     /// Launch geometry per Agent_8: global x = Rpad+Dpad where Rpad=round_up(idum0,32), Dpad=round_up(natoms-idum0,32);
     /// local (32,1); y=nSystems. Two padded spans: real destinations [0,Rpad), dummy destinations [Rpad,Rpad+Dpad).
@@ -389,6 +422,38 @@ class OCL_MM: public OCLsystem { public:
         err |= _useArg   ( iSRcut2       ); // 11 iSRcut2
         err |= _useArg   ( sEpairs       ); // 12 sEpairs
         OCL_checkError(err, "setup_addEpairPN_ex2");
+        return task;
+    }
+
+    /// Striped SR variant (2026-12-22): identical 12-arg ABI and physics as addEpairPN_ex2, one workgroup per
+    /// destination atom — see the design rationale above addEpairPNStripe in relax_epair.cl.
+    /// Same launch width trick as the real-real striped kernel: x = natoms*nloc (no rpad/dpad mapping needed).
+    OCLtask* setup_addEpairPNStripe( int na, int nNode, Vec3i nPBC_, int idum0, float iSRcut2, float sEpairs, OCLtask* task=0 ){
+        if(!pn_bPBC_built && (nPBC_.x || nPBC_.y || nPBC_.z)){ printf("ERROR setup_addEpairPNStripe(): nonzero nPBC on PN_NO_PBC program => Exit()\n"); exit(1); }
+        const int nloc = 32;
+        printf("setup_addEpairPNStripe(na=%i,nnode=%i,idum0=%i)\n", na, nNode, idum0 );
+        if(task==0) task = getTask("addEpairPNStripe");
+        task->local.x  = nloc;
+        task->global.x = na*nloc;
+        task->global.y = nSystems;
+        useKernel( task->ikernel );
+        nDOFs.x=na;
+        nDOFs.y=nNode;
+        v2i4( nPBC_, nPBC );
+        int err=0;
+        err |= _useArg   ( nDOFs      );
+        err |= useArgBuff( ibuff_atoms   );
+        err |= useArgBuff( ibuff_aforces );
+        err |= useArgBuff( ibuff_REQs    );
+        err |= useArgBuff( ibuff_excl    );
+        err |= useArgBuff( ibuff_lvecs   );
+        err |= _useArg   ( nPBC          );
+        err |= _useArg   ( GFFparams_pn  );
+        err |= _useArg   ( idum0         );
+        err |= useArgBuff( ibuff_srParams);
+        err |= _useArg   ( iSRcut2       );
+        err |= _useArg   ( sEpairs       );
+        OCL_checkError(err, "setup_addEpairPNStripe");
         return task;
     }
 
@@ -947,6 +1012,8 @@ class OCL_MM: public OCLsystem { public:
         err |= useArgBuff( ibuff_bboxes     ); // 12
         err |= useArgBuff( ibuff_sysneighs  ); // 13
         err |= useArgBuff( ibuff_sysbonds   ); // 14
+        iarg_step_updateAtoms = argCounter;  // 15 — live value re-set each step via clSetKernelArg in the integration loop (Langevin noise counter)
+        err |= useArg( 0 );
         OCL_checkError(err, "setup_updateAtomsMMFFf4");
         return task;
         // const int4        n,            // 1 // (natoms,nnode) dimensions of the system

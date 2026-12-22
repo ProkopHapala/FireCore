@@ -123,7 +123,7 @@ inline float evalAngleCosHalf( const float4 hr1, const float4 hr2, const float2 
     // the main advantage is that it is quasi-harmonic beyond angles > 90 deg
     float3 h  = hr1.xyz + hr2.xyz;  // h = a+b
     float  c2 = dot(h,h)*0.25f;     // cos(a/2) = |ha+hb|  (after normalization)
-    float  s2 = 1.f-c2 + 1e-7;      // sin(a/2) = sqrt(1-cos(a/2)^2) ;  s^2 must be positive (otherwise we get NaNs)
+    float  s2 = 1.f-c2 + 1e-7f;      // sin(a/2) = sqrt(1-cos(a/2)^2) ;  s^2 must be positive (otherwise we get NaNs)
     float2 cso = (float2){ sqrt(c2), sqrt(s2) }; // cso = cos(a/2) + i*sin(a/2)
     float2 cs = udiv_cmplx( cs0, cso );          // rotate back by equilibrium angle
     float  E         =  k*( 1 - cs.x );          // E = k*( 1 - cos(a/2) )  ; Do we need Energy? Just for debugging ?
@@ -141,9 +141,14 @@ inline float evalAngleCosHalf( const float4 hr1, const float4 hr2, const float2 
 inline float evalLinearAnglePN( const float4 hr1, const float4 hr2, float k, __private float3* f1, __private float3* f2 ){
     const float3 h = hr1.xyz + hr2.xyz;
     const float c2 = 0.25f * dot(h,h);
-    const float s = 0.5f * length(hr1.xyz - hr2.xyz);
+    // T3 (2026-12-22): native_rsqrt replaces length()+division — halves bonded-kernel cost at 8192 replicas, max|dF| 3e-8 eV/A.
+    // algebra: s = 0.5*|dh| = 0.5*d2/sqrt(d2); fr = -k/(4s) = -0.5*k/sqrt(d2)
+    const float3 dh  = hr1.xyz - hr2.xyz;
+    const float  d2  = dot(dh,dh);
+    const float  id  = native_rsqrt(d2);
+    const float  s   = 0.5f*d2*id;      // sin(theta/2)
     // At the parallel endpoint this potential has a cusp, so the gradient is undefined.
-    const float fr = -k / (4.f*s);
+    const float  fr  = -0.5f*k*id;      // = -k/(4*s)
     *f1 = (h - 2.f*c2*hr1.xyz) * (fr*hr1.w);
     *f2 = (h - 2.f*c2*hr2.xyz) * (fr*hr2.w);
     return k*c2/(1.f+s);
@@ -175,7 +180,7 @@ inline float evalPiAling( const float3 h1, const float3 h2,  float K, __private 
 inline float evalBond( float3 h, float dl, float k, __private float3* f ){
     float fr = dl*k;   // force magnitude
     *f = h * fr;       // force on atom a
-    return fr*dl*0.5;  // energy
+    return fr*dl*0.5f;  // energy
 }
 
 // evaluate non-covalent interaction force and energy for Lennard-Jones (Q) and Coulomb interactions of charges (Q) and hydrogen bond correction (pseudo-charges H), damping R2damp is used to avoid singularity at r=0
@@ -418,6 +423,30 @@ float4 getR4repulsion( float3 d, float R, float Rcut, float A ){
 // 1.  getMMFFf4() - computes bonding interactions between atoms and nodes and its neighbors (max. 4 neighbors allowed), the resulting forces on atoms are stored "fapos" array and recoil forces on neighbors are stored in "fneigh" array
 //                   kernel run over all atoms and all systems in parallel to exploit GPU parallelism
 //__attribute__((reqd_work_group_size(1,1,1)))
+// ---- Compensated (extended-precision) positions in f32 (2026-12-22, accuracy analysis) ----------------------------------
+// Problem: at |x|~10 Angstrom one f32 ulp is ~1e-6 Angstrom; a bond stiffness k~100 eV/A^2 turns that into a ~1e-4 eV/A
+// force floor — relaxation can never converge below maxF~1e-4 in plain f32 (measured plateau 3.5e-4 on ice64, while the
+// same state continued in f64 drops to 1e-11). Kahan force sums do NOT help — the cancellation is in the bond
+// DISPLACEMENTS (subtraction of two large nearly-equal positions), not in the force accumulation.
+// Fix: keep the low-order position bits packed in the unused apos.w (3x10-bit signed ints, quantum 2^-30 Angstrom,
+// covers the ulp/2 correction range for coordinates up to 16 Angstrom) and use error-free transformations
+// (two_sum/two_diff) where positions are incremented (mover) and subtracted (bond vectors).
+// pi-orbital rows do not need this (unit vectors, well-conditioned) — their .w stays 0.
+// COST: a few extra flops in the mover and per bond — measured zero in the prototype (memory/launch-bound).
+// NOTE: requires FP_CONTRACT OFF around the error-free transforms — fusing the add into an FMA would break exactness.
+#pragma OPENCL FP_CONTRACT OFF
+#define LOQ 9.31322574615478515625e-10f   // 2^-30 Angstrom
+inline float3 lo_unpack(float w){ const int i=as_int(w); return (float3)( (float)((i<<22)>>22), (float)((i<<12)>>22), (float)((i<<2)>>22) )*LOQ; }
+inline float  lo_pack(float3 l){ const int3 n=clamp(convert_int3_rte(l*(1.0f/LOQ)),-512,511); return as_float((n.x&1023)|((n.y&1023)<<10)|((n.z&1023)<<20)); }
+inline float3 two_diff(float3 a,float3 b,float3* e){ const float3 s=a-b; const float3 bb=a-s; const float3 aa=s+bb; *e=(a-aa)+(bb-b); return s; }
+inline float3 two_sum (float3 a,float3 b,float3* e){ const float3 s=a+b; const float3 bb=s-a; *e=(a-(s-bb))+(b-bb); return s; }
+// compensated position increment: adds (incr+lo) to p exactly, returns new position and updated low bits
+inline float3 comp_drift(float3 p, float3 incr, float3* lo){
+    float3 e; const float3 s = two_sum( p, incr + *lo, &e ); *lo = e; return s;
+}
+// (FP_CONTRACT intentionally NOT re-enabled: two_sum/two_diff inline into evalMMFFf4 and the mover below —
+//  contraction of their adds into FMAs would silently break error-freeness. Measured zero cost: memory/launch-bound.)
+
 static inline void evalMMFFf4(
     const int4 nDOFs,               // 1   (nAtoms,nnode) dimensions of the system
     // Dynamical
@@ -517,13 +546,17 @@ static inline void evalMMFFf4(
             if(ing<0) break;
 
             // --- Compute bond direction vector and inverse bond length
-            h.xyz    = apos[ingv].xyz - pa;  // direction vector of bond
-            { // shift bond to the proper PBC cell
-                int ic  = ingC[i];                  // index of i-th neighbor cell
-                h.xyz  += pbc_shifts[ipbc0+ic].xyz; // shift bond to the proper PBC cell
+            {   // exact bond displacement (2026-12-22 compensated positions): the subtraction of two large nearly-equal
+                // positions is THE cancellation that sets the f32 force floor — error-free two_diff/two_sum plus the
+                // low-order position bits packed in apos.w make it exact to ~2^-30 Angstrom at zero measured cost
+                const float4 pj = apos[ingv];
+                float3 e1, e2;
+                const float3 d  = two_diff( pj.xyz, pa, &e1 );
+                const float3 d2 = two_sum( d, pbc_shifts[ipbc0+ingC[i]].xyz, &e2 );
+                h.xyz = d2 + ( (e1+e2) + (lo_unpack(pj.w) - lo_unpack(apos[iav].w)) );
             }
             float  l = length(h.xyz);  // compute bond length
-            h.w      = 1./l;           // store ivnerse bond length
+            h.w      = 1.0f/l;           // store ivnerse bond length
             h.xyz   *= h.w;            // normalize bond direction vector
             hs[i]    = h;              // store bond direction vector and inverse bond length
 
@@ -536,7 +569,7 @@ static inline void evalMMFFf4(
 
                 // pi-pi alignment interaction
                 float kpp = Kppi[i];
-                if( (ing<nnode) && (kpp>1.e-6) ){   // Only node atoms have pi-pi alignemnt interaction
+                if( (ing<nnode) && (kpp>1.e-6f) ){   // Only node atoms have pi-pi alignemnt interaction
                     epp += evalPiAling( hpi, apos[ingv+nAtoms].xyz, kpp,  &f1, &f2 );   fpi+=f1;  fps[i]+=f2;    //   pi-alignment(konjugation), fpi is force on pi-orbital, fps[i] is recoil force on i-th neighbor's pi-orbital
                     E+=epp;
                 }
@@ -544,7 +577,7 @@ static inline void evalMMFFf4(
 
             // pi-sigma othogonalization interaction
             float ksp = Kspi[i];
-            if(ksp>1.e-6){
+            if(ksp>1.e-6f){
                 esp += evalAngCos( (float4){hpi,1.}, h, ksp, par.w, &f1, &f2 );   fpi+=f1; fa-=f2;  fbs[i]+=f2;    //   pi-planarization (orthogonality), fpi is force on pi-orbital, fbs[i] is recoil force on i-th neighbor
                 E+=esp;   // R2.2 fix: was E+=epp — pi-pi energy double-counted and pi-sigma energy never counted (forces were always correct; mattered only once bonded energy export was added)
             }
@@ -1154,6 +1187,23 @@ float hashf_wang( float val, float xmin, float xmax) {
     return (((float)( hash_wang( as_uint(val) ) )) * 4.6566129e-10 )  *(xmax-xmin)+ xmin;
 }
 
+// Counter-based variance-1 uniform noise for the Langevin thermostat (2026-12-21 thermostat repair).
+// xi = uniform[-1,1]*sqrt(3) => mean 0, variance exactly 1 (up to 10-bit quantization ~1e-6). Gaussian shape
+// is unnecessary: each atom accumulates ~1/(gamma*dt) independent kicks, so its velocity is Gaussian by CLT.
+// One hash per atom-step yields three independent 10-bit uniforms — no per-component hashes needed.
+// NESTED hashing (h1 over seed/step/iS, then rehash with iG): a linear key sum step*A+iG*B would collide
+// exactly for (dstep,diG) pairs with dstep*A == -diG*B (mod 2^32) — repeating noise; nesting removes this.
+// Decorrelated across steps (kernel arg), atoms (iG), replicas (iS) — fixes the old defects: noise static
+// within a chunk (a fixed biasing force field), identical across replicas, wrong variance (8-bit+sin).
+inline float3 langevin_noise3( uint seed, int step, int iS, int iG ){
+    uint h1 = hash_wang( seed ^ (uint)step*0x9E3779B9u ^ (uint)iS*0xC2B2AE35u );
+    uint h  = hash_wang( h1 + (uint)iG*0x85EBCA6Bu );
+    const float sc = 2.0f*1.7320508f/1023.0f;   // xi = m*(2*sqrt3/1023) - sqrt3, m uniform 0..1023
+    return (float3){ (float)( h        & 0x3FFu)*sc - 1.7320508f,
+                     (float)((h >> 10) & 0x3FFu)*sc - 1.7320508f,
+                     (float)((h >> 20) & 0x3FFu)*sc - 1.7320508f };
+}
+
 // PN force completion and optional damped step share the same objective and recoil gather.
 __kernel void finishForcesPN(
     const int4 nDOFs,
@@ -1166,6 +1216,8 @@ __kernel void finishForcesPN(
     __global const float4* constrK,
     __global const cl_Mat3* bboxes,
     __global const float4* MDparams,
+    __global const float4* TDrives,   // Langevin thermostat, GPU layout (c1,c2,bDrive,seed) — harness fills zeroes when unused
+    const int step,                   // global MD step counter for counter-based noise
     const int movePN
 ){
     const int natoms = nDOFs.x;
@@ -1210,12 +1262,28 @@ __kernel void finishForcesPN(
     if(md.z>0.f && f2>md.z*md.z) fe.xyz *= md.z/sqrt(f2);
     float3 v = avel[iav].xyz;
     if(bPi) v -= p * dot(p,v);
-    v = md.y*v + md.x*fe.xyz;
-    if(dot(v,fe.xyz)<0.f) v = (float3)(0.f,0.f,0.f);  // per-particle uphill brake: remove energy only from particles moving against the force (FIRE-style quench); downhill particles keep coasting
-    float3 pnext = p + md.x*v;
+    float3 plo = bPi ? (float3)(0.0f) : lo_unpack(apos[iav].w);   // low-order position bits (compensated positions)
+    const float4 TDrive = TDrives[iS];
+    if( TDrive.z > 0.5f ){
+        // exact Langevin (Ornstein-Uhlenbeck) update — same as updateAtomsMMFFf4; replaces cv-damping AND the uphill brake (both would fight the thermostat)
+        // BAOA splitting — see updateAtomsMMFFf4 for rationale (exact harmonic variance at any omega*dt)
+        v += fe.xyz*md.x;                                          // B: full kick = closing half-kick of previous step + opening half-kick of this one (same positions, same force) — half-kick here would sample at 2T (T1 fix 2026-12-22)
+        float3 pnext = comp_drift( p, v*(md.x*0.5f), &plo );       // A: half-drift (compensated)
+        v  = v*TDrive.x + langevin_noise3( as_uint(TDrive.w), step, iS, iG )*TDrive.y;  // O: v <- c1*v + c2*xi
+        if(bPi) v -= p * dot(p,v);                                 // tangent-plane projection for unit-vector pi DOFs (plane at pre-drift p ~ fixed point of the unit-vector constraint to first order)
+        pnext = comp_drift( pnext, v*(md.x*0.5f), &plo );          // A: half-drift (compensated)
+        if(bPi) pnext = normalize(pnext);
+        avel[iav] = (float4)(v,0.f);
+        apos[iav] = (float4)(pnext, bPi?0.0f:lo_pack(plo));
+        return;
+    }else{
+        v = md.y*v + md.x*fe.xyz;
+        if(dot(v,fe.xyz)<0.f) v *= clamp(md.w, 0.0f, 1.0f);  // per-particle uphill brake: velocity retention fraction md.w — 0=full quench (legacy default, FIRE-style), 1=brake disabled (pure damped MD); partial values keep collective momentum while still dissipating uphill motion
+    }
+    float3 pnext = comp_drift( p, v*md.x, &plo );   // compensated position accumulation — see updateAtomsMMFFf4
     if(bPi) pnext = normalize(pnext);
     avel[iav] = (float4)(v,0.f);
-    apos[iav] = (float4)(pnext,0.f);
+    apos[iav] = (float4)(pnext, bPi?0.0f:lo_pack(plo));
 }
 
 __kernel void updateAtomsMMFFf4(
@@ -1232,7 +1300,8 @@ __kernel void updateAtomsMMFFf4(
     __global float4*  TDrives,      // 11 // Thermal driving (T,gamma_damp,seed,?)
     __global cl_Mat3* bboxes,       // 12 // bounding box (xmin,ymin,zmin)(xmax,ymax,zmax)(kx,ky,kz)
     __global int*     sysneighs,    // 13 // // for each system contains array int[nMaxSysNeighs] of nearby other systems
-    __global float4*  sysbonds      // 14 // // contains parameters of bonds (constrains) with neighbor systems   {Lmin,Lmax,Kpres,Ktens}
+    __global float4*  sysbonds,     // 14 // // contains parameters of bonds (constrains) with neighbor systems   {Lmin,Lmax,Kpres,Ktens}
+    const int         step          // 15 // global MD step counter for the counter-based Langevin noise (host sets via clSetKernelArg each step)
 ){
     const int natoms=n.x;           // number of atoms
     const int nnode =n.y;           // number of node atoms
@@ -1332,6 +1401,8 @@ __kernel void updateAtomsMMFFf4(
 
     float4 ve = avel[iav]; // velocity of atom or pi-orbital
     float4 pe = apos[iav]; // position of atom or pi-orbital
+    float3 plo = lo_unpack(pe.w);   // low-order position bits (compensated positions 2026-12-22) — atoms only; pi rows store 0 and are renormalized anyway
+    if( iG>=natoms ) plo = (float3)(0.0f);
 
     // -------- Fixed Atoms and Bounding Box
     if(iG<natoms){                  // only atoms have constraints, not pi-orbitals
@@ -1492,7 +1563,7 @@ __kernel void getNonBond(
     apos[iav] = pe;
     */
 
-    const bool bDrive = TDrive.y > 0.0f;
+    const bool bDrive = TDrive.z > 0.5f;   // GPU layout of TDrive is (c1,c2,bDrive,seed) — c1=exp(-gamma*dt), c2=sqrt((1-c1^2)*kB*T) computed ONCE on the host per run() call (same for all threads/steps of a system), not per-thread per-step
 
     // ------ Move (Leap-Frog)
     float obj_f2;   // |f|^2 of the COMPLETE constrained objective (R2.7-P0.1): force-field + bbox/constraints + inter-system
@@ -1504,40 +1575,47 @@ __kernel void getNonBond(
         ve.xyz += pe.xyz * -dot( pe.xyz, ve.xyz );   // subtract veocity component which change pi-orbital lenght
         obj_f2 = dot(fe.xyz,fe.xyz);                 // pi rows: tangent-projected force = true gradient of the pi DOF
     }else{
-        obj_f2 = dot(fe.xyz,fe.xyz);                 // atoms: FF+constraints+inter-system, BEFORE thermal noise added below
-        // Thermal driving  - Langevin thermostat, see C++ MMFFsp3_loc::move_atom_Langevin()
-        if( bDrive ){ // if gamma>0
-            fe.xyz    += ve.xyz * -TDrive.y ;  // damping,  check the untis  ... cdamp/dt = gamma
-            //const float3 rnd = (float3){ hashf_wang(ve.x+TDrive.w,-1.0,1.0),hashf_wang(ve.y+TDrive.w,-1.0,1.0),hashf_wang(ve.z+TDrive.w,-1.0,1.0)};
-            __private float3 ix;
-            // + (float3){TDrive.w,TDrive.w,TDrive.w}
-            //const float4 rnd = fract( (ve*541547.1547987f + TDrive.wwww), &ix )*2.f - (float4){1.0,1.0,1.0,1.0};  // changes every frame
-            const float3 rvec = (float3){  // random vector depending on the index
-                (((iG+136  + (int)(1000.f*TDrive.w) ) * 2654435761 >> 16)&0xFF) * 0.00390625f,
-                (((iG+778  + (int)(1013.f*TDrive.w) ) * 2654435761 >> 16)&0xFF) * 0.00390625f,
-                (((iG+4578 + (int)( 998.f*TDrive.w) ) * 2654435761 >> 16)&0xFF) * 0.00390625f
-            };
-            //const float3 rnd = fract( ( rvec + TDrive.www)*12.4565f, &ix )*2.f - (float3){1.0,1.0,1.0};
-            const float3 rnd = sin( ( rvec + TDrive.www )*124.4565f );
-            //if(iS==3){  printf( "atom[%i] seed=%g rvec(%g,%g,%g) rnd(%g,%g,%g) \n", iG, TDrive.w, rvec.x,rvec.y,rvec.z, rnd.x,rnd.y,rnd.z ); }
-            fe.xyz    += rnd.xyz * sqrt( 2*const_kB*TDrive.x*TDrive.y/MDpars.x );
-        }
+        obj_f2 = dot(fe.xyz,fe.xyz);                 // atoms: FF+constraints+inter-system — noise NEVER enters fe (applied directly to velocity below), so cvf/FIRE metrics stay clean
     }
     float4 cvf_acc = cvf[iav];
     cvf_acc.xyz += (float3){ dot(fe.xyz,fe.xyz), dot(ve.xyz,ve.xyz), dot(fe.xyz,ve.xyz) };    // accumulate |f|^2 , |v|^2  and  <f|v>  to calculate damping coefficients for FIRE algorithm outside of this kernel
     cvf_acc.w    = obj_f2;   // latest step's |f|^2 of the complete constrained objective (overwrite) — reduceClearCVF max-reduces over atoms for the host GPU Fconv check
     cvf[iav]     = cvf_acc;
-    //if(!bDrive){ ve.xyz *= MDpars.z; } // friction, velocity damping
-    ve.xyz *= MDpars.z;             // friction, velocity damping
-    ve.xyz += fe.xyz*MDpars.x;      // acceleration
-    pe.xyz += ve.xyz*MDpars.x;      // move
-    //ve     *= 0.99f;              // friction, velocity damping
-    //ve.xyz += fe.xyz*0.1f;        // acceleration
-    //pe.xyz += ve.xyz*0.1f;        // move
+    if( bDrive ){
+        // Exact Langevin (Ornstein-Uhlenbeck) velocity update merged with the deterministic leapfrog (2026-12-21 thermostat repair):
+        //   v <- c1*v + c2*xi    c1=exp(-gamma*dt), c2=sqrt((1-c1^2)*kB*T/m)  (unit mass)
+        // Exact for the free particle at any gamma*dt (no gamma*dt<<1 restriction), replaces BOTH the old Euler-Maruyama
+        // friction+noise-in-force AND the cv damping for driven rows (fixes double-damping). Noiseless relaxation is the
+        // else-branch below. xi decorrelated across step/iS/iG/component (counter-based hash, see langevin_noise).
+        // pi-orbital rows MUST be thermostatted too (they are massive coupled orientation DOFs — lone-pair directions of
+        // sp3 O/N — leaving them cv-damped refrigerates the atoms, measured -25% kinetic T on water). Their velocity lives
+        // in the tangent plane of the unit vector: isotropic noise projected to the plane has exactly variance c2^2 per
+        // planar direction, so projecting after the OU update is the correct planar fluctuation-dissipation.
+        const float  dt   = MDpars.x;
+        const float  c1   = TDrive.x;            // host-computed exp(-gamma*dt)   — per-system constant, no per-thread transcendentals
+        const float  c2   = TDrive.y;            // host-computed sqrt((1-c1^2)*kB*T)
+        const uint   seed = as_uint( TDrive.w );
+        const float3 xi   = langevin_noise3( seed, step, iS, iG );   // one hash -> three independent 10-bit uniforms
+        // BAOA splitting (2026-12-22 harmonic-exactness fix): full-kick, half-drift, OU, half-drift. The closing half-kick of
+        // full BAOAB and the opening half-kick of the next step use the same positions hence the same force, so they merge into
+        // one FULL kick applied here — implementing only a half-kick applies U/2 and samples configurational temperature 2T.
+        // Exact positional AND velocity variance for harmonic modes at any omega*dt — the old kick-OU-drift ordering inflated
+        // <x^2> by 1/(1-w^2 dt^2/4) (O-H stretch 33% too hot at dt=0.1, 2.2x at dt=0.15). Cost: one extra multiply-add.
+        ve.xyz += fe.xyz*dt;             // B: full kick = closing half-kick of previous step + opening half-kick of this one (same positions, same force) — half-kick here samples at 2T (configurational), invisible to kinetic thermometry (T1 fix 2026-12-22)
+        pe.xyz = comp_drift( pe.xyz, ve.xyz*(dt*0.5f), &plo );   // A: half-drift (compensated)
+        ve.xyz  = ve.xyz*c1 + xi*c2;     // O: exact OU thermal velocity update
+        if( bPi ){ ve.xyz -= pe.xyz*dot( pe.xyz, ve.xyz ); }  // tangent-plane projection for unit-vector pi DOFs
+        pe.xyz = comp_drift( pe.xyz, ve.xyz*(dt*0.5f), &plo );   // A: half-drift (compensated)
+    }else{
+        ve.xyz *= MDpars.z;             // friction, velocity damping (FIRE cv adaptation)
+        ve.xyz += fe.xyz*MDpars.x;      // acceleration
+        pe.xyz = comp_drift( pe.xyz, ve.xyz*MDpars.x, &plo );   // move (compensated — the accumulation into large absolute coordinates is what sets the f32 force floor)
+    }
     if(bPi){        // if pi-orbital, we need to make sure that it has unit length
         pe.xyz=normalize(pe.xyz);                   // normalize pi-orobitals
     }
-    pe.w=0;ve.w=0;    // This seems to be needed, not sure why ?????
+    pe.w = (iG<natoms) ? lo_pack(plo) : 0.0f;   // low-order position bits for the compensated bond displacement; pi rows keep 0 (ve.w=0 "seems to be needed, not sure why" — preserved)
+    ve.w=0;
     avel[iav] = ve;   // store velocity
     apos[iav] = pe;   // store position
 

@@ -204,7 +204,30 @@ void setPNConfig( int sr_model, double SRcut, double sEpairs, double Rdamp, doub
 void loadEpairTypes( const char* fname ){ W.loadEpairTypes(fname); }
 void useSyntheticSRFixtures(){ W.useSyntheticSRFixtures(); }
 void setPnGpuMode( int mode ){ if( (mode!=1)&&(mode!=2) ){ printf("ERROR MMFFmulti_lib::setPnGpuMode(%i): unsupported mode (1=fused,2=split) => Exit()\n", mode); exit(1); } W.iPnGpuMode=mode; printf("MMFFmulti_lib::setPnGpuMode(%i)\n", mode); }
+// Striped nonbond kernel selection (2026-12-22): 1 = getNonBondRealStripe (default — one workgroup per atom, fills the GPU
+// for small systems, validated force parity with legacy), 0 = legacy tiled getNonBondReal_ex2. Runtime-switchable; both tasks
+// are configured at setup. See the design rationale above the kernel in relax_nonbond_pn.cl.
+void setNbStripeMode( int mode ){
+    if( mode<0 || mode>1 ){ printf("ERROR MMFFmulti_lib::setNbStripeMode(%i): must be 0 or 1 => Exit()\n", mode); exit(1); }
+    W.nbStripeMode = mode;
+    printf("MMFFmulti_lib::setNbStripeMode(%i) — %s\n", mode, mode?"striped (few systems / large PBC)":"legacy tiled (default — best for massive replica batches)");
+}
+
 void setNPerVFs( int n ){ if(n<1){ printf("ERROR MMFFmulti_lib::setNPerVFs(%i): must be >=1 => Exit()\n", n); exit(1); } W.nPerVFs=n; printf("MMFFmulti_lib::setNPerVFs(%i)\n", n); }   // R3: host-sync chunk cadence configurable — GPU launch/sync cost vs integrator adaptation freshness tradeoff
+
+// Langevin thermostat control (2026-12-21 thermostat repair): set per-system (T[K], gamma[1/dt-unit], seed).
+// gamma<=0 disables driving for that system (pure noiseless relaxation). seed decorrelates the noise sequence;
+// replicas are decorrelated by the system index in the hash even for identical seeds. Uploaded at run() entry.
+void setTDrive( int isys, double T, double gamma, double seed ){
+    if( isys<0 || isys>=W.nSystems ){ printf("ERROR MMFFmulti_lib::setTDrive(isys=%i): out of range nSystems=%i => Exit()\n", isys, W.nSystems ); exit(1); }
+    if( T<0.0 ){ printf("ERROR MMFFmulti_lib::setTDrive(): negative T=%g => Exit()\n", T ); exit(1); }
+    W.TDrive[isys] = (Quat4f){ (float)T, (float)gamma, 0.0f, (float)seed };
+    printf("MMFFmulti_lib::setTDrive(isys=%i T=%g gamma=%g seed=%g)\n", isys, T, gamma, seed );
+}
+void setTDriveAll( double T, double gamma, double seed0 ){
+    for(int i=0; i<W.nSystems; i++){ W.TDrive[i] = (Quat4f){ (float)T, (float)gamma, 0.0f, (float)(seed0+i*131) }; }
+    printf("MMFFmulti_lib::setTDriveAll(T=%g gamma=%g seed0=%g) nSystems=%i\n", T, gamma, seed0, W.nSystems );
+}
 
 void* init( int nSys, char* xyz_name, char* surf_name, char* smile_name, bool bMMFF, bool bEpairs, bool bUFF, bool b141, bool bSimple, bool bConj, bool bCumulene, int* nPBC, double gridStep, char* sElementTypes, char* sAtomTypes, char* sBondTypes, char* sAngleTypes, char* sDihedralTypes ){
     printf( "MMFFmulti_lib::init() nSys=%i xyz_name(%s) surf_name(%s) bMMFF=%i bEpairs=%i bUFF=%i \n", nSys, xyz_name, surf_name, bMMFF, bEpairs, bUFF );
@@ -444,7 +467,7 @@ int run( int nstepMax, double dt, double Fconv, int ialg, double damping, double
             case -1: nitrdione = W.run_multi_serial( nstepMax, Fconv, 1000.0, 1000 ); break;
             case  0:
             case  1: nitrdione = W.run_omp_ocl( nstepMax, Fconv, 1000.0, 1000 ); break;
-            case  2: nitrdione = W.run_ocl_opt( nstepMax, Fconv    ); break;
+            case  2: nitrdione = W.run_ocl_opt( nstepMax, Fconv, dt, damping ); break;   // dt/damping wired 2026-12-21 — were silently dropped (dt=-1 keeps adaptive state)
             case  3: nitrdione = W.run_ocl_loc( nstepMax, Fconv, 1 ); break;
             case  4: nitrdione = W.run_ocl_loc( nstepMax, Fconv, 2 ); break;
             default: printf("run() iParalel=%i not implemented\n", iParalel); break;

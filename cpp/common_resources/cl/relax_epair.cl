@@ -241,6 +241,204 @@ __kernel void addEpairPN_ex2(
     }
 }
 
+// ================================================================================================================
+// addEpairPNStripe — performance redesign of addEpairPN_ex2, same physics exactly.
+// Rationale (2026-12-22; mirrors getNonBondRealStripe in relax_nonbond_pn.cl):
+//   * One workgroup per destination ATOM (x launch = natoms*nL), sources striped across the nL lanes
+//     (ja = jmin+lane, stride nL). Occupancy scales with natoms instead of nvec/32, lifting all the
+//     low-occupancy penalties documented for the real-real pass; small systems gain most.
+//   * The legacy rpad/dpad dual-span launch geometry existed ONLY to keep workgroups destination-class
+//     uniform for tile staging. Striping needs no tile staging (global latency hides under lane-level
+//     parallelism), so both classes are simply handled per-workgroup: destination class is uniform
+//     within a workgroup by construction (single destination atom).
+//   * Identical arithmetic per pair: same fractional-box image culling, same image enumeration order,
+//     same SR_EVAL call, same 0.5 energy scaling, same exclusion-cursor semantics (per-lane cursors over
+//     lane-local monotonic source subsequences), same class-dependent mixing (wreal/e0/e1 selection).
+//     Output remains ADDITIVE: aforce[i] += fe — must still run after the real pass in an in-order queue.
+//   * Legacy addEpairPN_ex2 remains compiled and selectable; fall back instantly if a regression appears.
+// ================================================================================================================
+__kernel void addEpairPNStripe(
+    const int4        nDOFs,        // same ABI as addEpairPN_ex2
+    __global float4*  apos,
+    __global float4*  aforce,
+    __global float4*  REQs,
+    __global int*     excl,
+    __global cl_Mat3* lvecs,
+    const int4        nPBC,
+    const float4      GFFParams,
+    const int         idum0,
+    __global const float4* srParams,
+    const float       iSRcut2,
+    const float       sEpairs
+){
+    const int x      = get_global_id  (0);
+    const int iS     = get_global_id  (1);
+    const int iL     = get_local_id   (0);
+    const int nL     = get_local_size (0);
+    const int natoms = nDOFs.x;
+    const int nnode  = nDOFs.y;
+    const int nvec   = natoms+nnode;
+    const int i0a    = iS*natoms;
+    const int i0v    = iS*nvec;
+    const int i      = get_group_id(0);
+    if(iL!=x-i*nL) return;   // defensive: requires contiguous x-major workgroup layout
+    if(i>=natoms)    return;
+    const bool bRealSpan = (i<idum0);            // destination class (same meaning as legacy bRealSpan)
+    const int jmin = bRealSpan ? idum0 : 0;
+    const int jend = bRealSpan ? natoms : idum0;
+#ifndef PN_NO_PBC
+    const bool bPBC  = (nPBC.x+nPBC.y+nPBC.z)>0;
+    const cl_Mat3 lvec = lvecs[iS];
+    const int nxim = nPBC.x*2+1;
+    const int nyim = nPBC.y*2+1;
+    float3 inv_a = float3Zero, inv_b = float3Zero, inv_c = float3Zero;
+    float3 fpad  = (float3)(1e9f, 1e9f, 1e9f);
+    bool bHaveInv = false;
+    if(bPBC && (iSRcut2 > 0.0f)){
+        const float3 bc = cross(lvec.b.xyz, lvec.c.xyz);
+        const float det = dot(lvec.a.xyz, bc);
+        if(fabs(det) > 1e-12f){
+            const float idet = 1.0f / det;
+            inv_a = bc * idet;
+            inv_b = cross(lvec.c.xyz, lvec.a.xyz) * idet;
+            inv_c = cross(lvec.a.xyz, lvec.b.xyz) * idet;
+            const float SRcut = rsqrt(iSRcut2);
+            fpad = (float3)(length(inv_a), length(inv_b), length(inv_c)) * SRcut + 1e-4f;
+            bHaveInv = true;
+        }
+    }
+#endif
+
+    const int iaa   = i+i0a;
+    const int iav   = i+i0v;
+    const float3 posi = apos[iav].xyz;
+    const float4 srpi = srParams[iaa];
+    int iex     = iaa*EXCL_MAX;
+    int iex_end = iex+EXCL_MAX-1;
+    int jex     = excl[iex];
+    while(jex!=-1 && (jex&0xFFFFFF)<jmin){  // same initial seek as legacy (rows sorted atom-major, image bits high)
+        if(iex<iex_end){ iex++; jex=excl[iex]; }
+        else           { jex=-1; }
+    }
+
+    float4 fe = float4Zero;
+    for(int ja=jmin+iL; ja<jend; ja+=nL){
+        const float4 aj  = apos[ja+i0v];
+        const float4 srj = srParams[ja+i0a];
+        const float3 dp0 = aj.xyz - posi;
+#ifdef PN_NO_PBC
+        if(dot(dp0,dp0)*iSRcut2 < 1.0f){
+            while(jex!=-1 && (jex&0xFFFFFF)<ja){
+                if(iex<iex_end){ iex++; jex=excl[iex]; }
+                else           { jex=-1; }
+            }
+            if(jex!=ja){
+                const float wreal = bRealSpan ? srpi.z : srj.z;
+                const float e0    = bRealSpan ? srj.x  : srpi.x;
+                const float e1    = bRealSpan ? srj.y  : srpi.y;
+#ifdef SR_MIX_SR3
+                const float A     = sEpairs*e1*wreal;
+                const float B     = e0;
+#else
+                const float A     = sEpairs*e0*wreal;
+                const float B     = sEpairs*e1*wreal;
+#endif
+                float4 fij  = SR_EVAL( dp0, A, B, iSRcut2 );
+                fij.w      *= 0.5f;
+                fe         += fij;
+            }
+        }
+#else
+        if(bPBC){
+            int ix0 = -nPBC.x, ix1 = nPBC.x;
+            int iy0 = -nPBC.y, iy1 = nPBC.y;
+            int iz0 = -nPBC.z, iz1 = nPBC.z;
+            if(bHaveInv){
+                const float fx = -dot(inv_a, dp0);
+                const float fy = -dot(inv_b, dp0);
+                const float fz = -dot(inv_c, dp0);
+                ix0 = max(ix0, (int)ceil (fx - fpad.x));
+                ix1 = min(ix1, (int)floor(fx + fpad.x));
+                iy0 = max(iy0, (int)ceil (fy - fpad.y));
+                iy1 = min(iy1, (int)floor(fy + fpad.y));
+                iz0 = max(iz0, (int)ceil (fz - fpad.z));
+                iz1 = min(iz1, (int)floor(fz + fpad.z));
+            }
+            if((ix0 <= ix1) && (iy0 <= iy1) && (iz0 <= iz1)){
+                for(int iz=iz0; iz<=iz1; iz++){
+                    const float3 dp_z = dp0 + lvec.c.xyz*(float)iz;
+                    const int iz_off = (iz + nPBC.z)*nyim;
+                    for(int iy=iy0; iy<=iy1; iy++){
+                        const float3 dp_zy = dp_z + lvec.b.xyz*(float)iy;
+                        const int iy_off = ((iy + nPBC.y) + iz_off)*nxim;
+                        for(int ix=ix0; ix<=ix1; ix++){
+                            const float3 dp = dp_zy + lvec.a.xyz*(float)ix;
+                            if(dot(dp,dp)*iSRcut2 < 1.0f){
+                                while(jex!=-1 && (jex&0xFFFFFF)<ja){
+                                    if(iex<iex_end){ iex++; jex=excl[iex]; }
+                                    else           { jex=-1; }
+                                }
+                                const int ipbc = (ix + nPBC.x) + iy_off;
+                                const uint jac = (((uint)(ipbc+1))<<24)|(uint)ja;
+                                while((jex!=-1) && ((jex&0xFFFFFF)==ja) && (((uint)jex)<jac)){
+                                    if(iex<iex_end){ iex++; jex=excl[iex]; }else{ jex=-1; break; }
+                                }
+                                if(((uint)jex)!=jac){
+                                    const float wreal = bRealSpan ? srpi.z : srj.z;
+                                    const float e0    = bRealSpan ? srj.x  : srpi.x;
+                                    const float e1    = bRealSpan ? srj.y  : srpi.y;
+#ifdef SR_MIX_SR3
+                                    const float A     = sEpairs*e1*wreal;
+                                    const float B     = e0;
+#else
+                                    const float A     = sEpairs*e0*wreal;
+                                    const float B     = sEpairs*e1*wreal;
+#endif
+                                    float4 fij  = SR_EVAL( dp, A, B, iSRcut2 );
+                                    fij.w      *= 0.5f;
+                                    fe         += fij;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }else{
+            if(dot(dp0,dp0)*iSRcut2 < 1.0f){
+                while(jex!=-1 && (jex&0xFFFFFF)<ja){
+                    if(iex<iex_end){ iex++; jex=excl[iex]; }
+                    else           { jex=-1; }
+                }
+                if(jex!=ja){
+                    const float wreal = bRealSpan ? srpi.z : srj.z;
+                    const float e0    = bRealSpan ? srj.x  : srpi.x;
+                    const float e1    = bRealSpan ? srj.y  : srpi.y;
+#ifdef SR_MIX_SR3
+                    const float A     = sEpairs*e1*wreal;
+                    const float B     = e0;
+#else
+                    const float A     = sEpairs*e0*wreal;
+                    const float B     = sEpairs*e1*wreal;
+#endif
+                    float4 fij  = SR_EVAL( dp0, A, B, iSRcut2 );
+                    fij.w      *= 0.5f;
+                    fe         += fij;
+                }
+            }
+        }
+#endif
+    }
+
+    // workgroup reduction; lane 0 applies the additive destination update (sole owner of row i)
+    __local float4 LRED[PN_TILE_WIDTH];
+    LRED[iL]=fe;
+    barrier(CLK_LOCAL_MEM_FENCE);
+    if(iL==0){
+        for(int l=1; l<PN_TILE_WIDTH; l++){ fe+=LRED[l]; }
+        aforce[iav] = aforce[iav] + fe;
+    }
+}
+
 // Experimental direct-read variant for the A11 performance comparison. It uses the same destination
 // mapping, pair classification, exclusion seek, accumulation and energy scaling as addEpairPN_ex2,
 // but reads source positions/SR records directly from global memory instead of staging 32-wide tiles.

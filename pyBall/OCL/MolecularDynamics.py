@@ -189,7 +189,7 @@ class MolecularDynamics(OpenCLBase):
             self.queue = cl.CommandQueue(self.ctx)
 
     def toGPU(self, buf_name, host_data, byte_offset=0):
-        coupled = buf_name in ('TDrives', 'sysbonds') and np.any(host_data)
+        coupled = buf_name in ('sysbonds',) and np.any(host_data)   # TDrives removed 2026-12-21: finishForcesPN now implements the exact Langevin thermostat — use set_langevin() which uploads the GPU layout (c1,c2,flag,seed)
         if coupled and self.pn_config is not None:
             raise ValueError(f"PN does not support active {buf_name} settings")
         super().toGPU(buf_name, host_data, byte_offset)
@@ -602,6 +602,7 @@ class MolecularDynamics(OpenCLBase):
             'npbc':         np.int32(self.npbc),
             'bSubtractVdW': np.int32(0),
             'movePN':       np.int32(0),
+            'step':         np.int32(0),   # MD step counter for counter-based Langevin noise (2026-12-21); harness uses fixed 0 — production C++ sets it per step via clSetKernelArg
             'grid_ns':      np.array([0,0,0,0], dtype=np.int32),
             'grid_invStep': np.array([0.0,0.0,0.0,0.0], dtype=np.float32),
             'grid_p0':      np.array([0.0,0.0,0.0,0.0], dtype=np.float32),
@@ -893,8 +894,14 @@ class MolecularDynamics(OpenCLBase):
         if self.buffer_dict.get('excl') is None or self.buffer_dict.get('srParams') is None:
             raise RuntimeError("run_getNonBondPN_split(): excl/srParams buffers missing — enable_nonbond=True required")
         base = self._pn_args_common()
-        kern_r = getattr(self, '_kern_PN_real', None) or cl.Kernel(self.prg_pn, 'getNonBondReal_ex2')
-        kern_r(self.queue, self.sz_na, self.sz_loc, *base)  # real pass + fast workgroup-uniform zeroing of dummy rows
+        # striped real-real pass (2026-12-22): one workgroup per atom — validated 17x on ice64 with f32-noise-level force parity
+        # (tests/tMMFF/epair/test_nbstripe_parity.py); opt out with md.pn_use_stripe=False. Legacy line kept for reference.
+        if getattr(self, 'pn_use_stripe', False):   # T2 2026-12-22: tiled default — striped wins only for few/large-PBC systems
+            kern_r = getattr(self, '_kern_PN_real_stripe', None) or cl.Kernel(self.prg_pn, 'getNonBondRealStripe')
+            kern_r(self.queue, (int(self.natoms*self.nloc), int(self.nSystems)), self.sz_loc, *base)
+        else:
+            kern_r = getattr(self, '_kern_PN_real', None) or cl.Kernel(self.prg_pn, 'getNonBondReal_ex2')
+            kern_r(self.queue, self.sz_na, self.sz_loc, *base)  # real pass + fast workgroup-uniform zeroing of dummy rows
         if getattr(self, 'synchronize_steps', False): self.queue.finish()   # R3: in-order queue ordering guarantee suffices (A8 contract is kernel-order, not host sync)
         Rpad = ((cfg['idum0'] + self.nloc - 1) // self.nloc) * self.nloc
         Dpad = ((cfg['ndum']  + self.nloc - 1) // self.nloc) * self.nloc
@@ -903,8 +910,12 @@ class MolecularDynamics(OpenCLBase):
             np.float32(cfg['iSRcut2']),                                  # 11 iSRcut2
             np.float32(cfg['sEpairs']),                                  # 12 sEpairs
         ]
-        kern_e = getattr(self, '_kern_PN_epair', None) or cl.Kernel(self.prg_epair, 'addEpairPN_ex2')
-        kern_e(self.queue, (Rpad + Dpad, self.nSystems), self.sz_loc, *args)   # additive SR gather (+=)
+        if getattr(self, 'pn_use_stripe', False):   # T2 2026-12-22: tiled default — striped wins only for few/large-PBC systems
+            kern_e = getattr(self, '_kern_PN_epair_stripe', None) or cl.Kernel(self.prg_epair, 'addEpairPNStripe')
+            kern_e(self.queue, (int(self.natoms*self.nloc), int(self.nSystems)), self.sz_loc, *args)   # striped: one workgroup per destination atom
+        else:
+            kern_e = getattr(self, '_kern_PN_epair', None) or cl.Kernel(self.prg_epair, 'addEpairPN_ex2')
+            kern_e(self.queue, (Rpad + Dpad, self.nSystems), self.sz_loc, *args)   # additive SR gather (+=)
         if getattr(self, 'synchronize_steps', False): self.queue.finish()
 
     def run_nonbondPN(self):
@@ -933,7 +944,9 @@ class MolecularDynamics(OpenCLBase):
         self.run_nonbondPN()
         self.prg.getMMFFf4PN(self.queue, self.sz_node, self.sz_loc, *self.kernel_args_getMMFFf4PN)
         sz = (int(self.nvecs), int(self.nSystems))
-        self.prg.finishForcesPN(self.queue, sz, None, *self.kernel_args_finishForcesPN[:-1], np.int32(move))
+        args = self._patched_step_args('finishForcesPN', self.kernel_args_finishForcesPN)
+        self.prg.finishForcesPN(self.queue, sz, None, *args[:-1], np.int32(move))
+        if move: self._advance_md_step()   # noise counter advances only on integrating steps (force-only passes reuse the frame — noise is irrelevant there anyway since movePN=0 skips integration)
 
     def run_step_PN(self):
         """Evaluate the PN objective and advance one damped step in the same force pass."""
@@ -1034,13 +1047,51 @@ class MolecularDynamics(OpenCLBase):
         self.prg.getMMFFf4_rot(self.queue, self.sz_node, self.sz_loc, *self.kernel_args_getMMFFf4_rot)
         self.queue.finish()
     
+    def _patched_step_args(self, kname, args):
+        """Return kernel args with the counter-based Langevin noise `step` scalar updated to the harness MD step counter.
+        Index of `step` is looked up once per kernel from the parsed header (robust to signature changes)."""
+        key = '_iarg_step_' + kname
+        iarg = getattr(self, key, None)
+        if iarg is None:
+            names = [aname for aname, typ in self.parse_kernel_header(self.kernelheaders[kname])]
+            iarg = names.index('step') if 'step' in names else -1
+            setattr(self, key, iarg)
+        if iarg < 0: return args
+        out = list(args)
+        out[iarg] = np.int32(getattr(self, '_md_step', 0))
+        return out
+
+    def _advance_md_step(self):
+        self._md_step = getattr(self, '_md_step', 0) + 1
+
+    def set_langevin(self, T, gamma, seed=None, iSys=None):
+        """Enable/disable the exact Langevin thermostat in the harness movers (finishForcesPN and updateAtomsMMFFf4).
+        Converts canonical (T[K], gamma) to the GPU layout (c1=exp(-gamma*dt), c2=sqrt((1-c1^2)*kB*T), bDrive, seed) — host-side,
+        once, same as the production C++ uploadTDrives(). dt is the per-system mmff.dt already wired into MDparams (fixed for
+        thermostatted systems — FIRE adaptation must not run; harness movers skip cv/brake for driven rows by themselves).
+        gamma<=0 disables the thermostat (c1,c2 irrelevant, flag=0)."""
+        kB = 8.617333262145e-5  # eV/K — must match const_kB in relax_multi.cl
+        systems = range(self.nSystems) if iSys is None else [iSys]
+        for iS in systems:
+            if seed is None: sd = np.random.uniform(-1.0, 1.0) + iS * 0.1234567
+            else:            sd = seed + iS * 0.1234567   # distinct seed per replica (noise decorrelation across iS is also in the hash key, belt&braces)
+            q = np.zeros(4, dtype=np.float32)
+            if gamma > 0.0:
+                dt = float(self.mmff_list[iS].dt) if hasattr(self, 'mmff_list') and self.mmff_list else 0.1
+                c1 = np.exp(-gamma * dt)
+                q[:] = [c1, np.sqrt((1.0 - c1 * c1) * kB * T), 1.0, sd]
+            else:
+                q[3] = sd   # flag z stays 0 -> thermostat branch inert
+            self.toGPU('TDrives', q, byte_offset=iS * 4 * 4)
+
     def run_updateAtomsMMFFf4(self):
         self.ensure_queue()
         # IMPORTANT: updateAtomsMMFFf4 indexes apos/avel/aforce using nvec=natoms+nnode.
         # When nvecs < nloc and global size is padded to nloc, iG can exceed nvec and write out-of-bounds
         # into the next system's memory, corrupting geometry (observed as stretched molecules in multi-system runs).
         sz = (int(self.nvecs), int(self.nSystems))
-        self.prg.updateAtomsMMFFf4(self.queue, sz, None, *self.kernel_args_updateAtomsMMFFf4)
+        self.prg.updateAtomsMMFFf4(self.queue, sz, None, *self._patched_step_args('updateAtomsMMFFf4', self.kernel_args_updateAtomsMMFFf4))
+        self._advance_md_step()
 
     def evaluate_forces_PN(self):
         """Evaluate energy and unclipped forces (tangent-projected on pi sites) at fixed positions."""
