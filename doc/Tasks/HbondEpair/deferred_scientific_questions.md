@@ -330,6 +330,22 @@ naming replica and atom (`check_forces_finite`) — a zeroed-lattice replica abo
 of freezing silently. Ice thermal/melting runs in the harness can be trusted as far as the integrator is
 concerned.
 
+## 2026-12-22 (late): "Independent samples per second" metric — RETRACTED, replaced by honest tau estimator
+
+**RESOLVED (third review round).** The originally reported correlation times (424 steps at 50k-step runs) were
+an artifact of run-length-dependent estimation: measured tau grew with run length (424, 1804, 4486 steps),
+meaning the runs were never long enough to contain the true correlation time. Two compounding bugs found:
+(1) the pooled autocorrelation subtracted ONE mean across cos+sin channels — each channel needs its own mean
+subtracted; on synthetic data with true tau=100 the wrong centering reported a fake "NOT CONVERGED tau>1333"
+while correct centering reads ~102-112; (2) the crossing estimator itself is only valid when the run spans
+many tau. Fixed metric in `tests/tMMFF/epair/sampling_stats.py`: per-channel own-mean centering, per-torsion
+autocorrelation curves, worst-case (slowest) torsion reported, honest NOT CONVERGED when min correlation
+stays high. Rerun conclusion for xylitol at 300K: torsions still strongly correlated after 200k steps
+(min correlation 0.87, tau > 666 steps at measurement length — true tau longer than the run) — raw mdReplica
+speed alone does NOT sample xylitol phase space at 300K; replicas stay near their starting conformer.
+This is the quantitative justification for the N5 temperature exchange machinery (validated: rex seed-to-seed
+torsion-population agreement 0.48 vs plain-MD 0.82, marginals canonical within 0.045 eV at 1000K).
+
 ## 2026-12-22 (late): mdReplica thermostat overheating at nSys=1024 — RESOLVED: pbc_shifts[-1] out-of-bounds read
 
 **RESOLVED (third review round).** The overheating (T~3000K instead of 300K in replica mode at exactly
