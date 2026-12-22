@@ -2692,6 +2692,28 @@ int enqueueMMFFNonbonded(){
     return err;
 }
 
+/// N5: force+energy evaluation at the current GPU positions WITHOUT moving atoms or touching velocities.
+/// Uses the dt=0 force-only pass precedent from run_ocl_opt's final evaluation: MDpars.x=0 makes the mover store
+/// raw forces and return before any integration (positions, velocities, noise state all untouched).
+/// After this call aforces[i].w holds per-row potential energy contributions (validated against FD forces, rel err <1e-3 —
+/// see tests/tMMFF/epair/replica_exchange.py TEST-E1); per-replica total energy = sum over rows.
+/// Always uses the TILED pipeline even in replica mode (mdReplica discards energy in its pair loops; energy is only
+/// needed at swap attempts so the tiled pass costs <3% — see N5 design doc).
+void evalEnergyTiled(){
+    if( task_MMFF==0 ) setup_MMFFf4_ocl();
+    std::vector<float> dt_bak( nSystems );
+    for(int isys=0; isys<nSystems; isys++){ dt_bak[isys]=MDpars[isys].x; MDpars[isys].x=0.0f; }
+    int err=0;
+    err |= ocl.upload( ocl.ibuff_MDpars, MDpars );
+    err |= enqueueMMFFNonbonded();
+    err |= task_MMFF->enque_raw();
+    err |= enq_move();
+    for(int isys=0; isys<nSystems; isys++) MDpars[isys].x = dt_bak[isys];
+    err |= ocl.upload( ocl.ibuff_MDpars, MDpars );
+    err |= ocl.finishRaw();
+    OCL_checkError(err, "evalEnergyTiled");
+}
+
 int run_ocl_opt( int niter, double Fconv=1e-6, double dt=-1.0, double damping=-1.0 ){
     //printf("MolWorld_sp3_multi::run_ocl_opt() niter=%i bGroups=%i ocl.nGroupTot=%i \n", niter, bGroups, ocl.nGroupTot );
     //for(int i=0;i<npbc;i++){ printf( "CPU ipbc %i shift(%7.3g,%7.3g,%7.3g)\n", i, pbc_shifts[i].x,pbc_shifts[i].y,pbc_shifts[i].z ); }

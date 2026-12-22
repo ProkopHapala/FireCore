@@ -679,6 +679,13 @@ lib.download.restype  =  None
 def download(bForces=True, bVel=True):
     return lib.download(bForces, bVel)
 
+lib.evalEnergyTiled.argtypes = []
+lib.evalEnergyTiled.restype  = None
+def evalEnergyTiled():
+    """N5: force+energy evaluation at current GPU positions without moving atoms (tiled pipeline, dt=0 pass).
+    Afterward gpu_aforces[:,:,3] holds per-row potential energies; per-replica E = sum over rows."""
+    return lib.evalEnergyTiled()
+
 # ========= Lattice Optimization
 
 #  void change_lvec( double* lvec, bool bAdd, bool  ){

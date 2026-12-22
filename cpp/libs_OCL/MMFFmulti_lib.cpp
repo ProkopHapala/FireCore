@@ -726,6 +726,11 @@ void download( bool bForces, bool bVel ){
     W.download( bForces, bVel );
 }
 
+void evalEnergyTiled(){
+    if(W.bUFF){ printf("ERROR evalEnergyTiled(): UFF mode not supported (N5 is MMFF-only) => Exit()\n"); exit(1); }
+    W.evalEnergyTiled();
+}
+
 
 void change_lvec( double* lvec, bool bAdd, bool bUpdatePi ){
     if(bAdd){ W.add_to_lvec( *(Mat3d*)lvec ); }
