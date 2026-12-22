@@ -93,6 +93,20 @@ typedef struct __attribute__ ((packed)){
 #define COULOMB_CONST   14.3996448915f       // [ eV*Ang/e^2 ]
 #define const_kB        8.617333262145e-5f   // [ eV/K ]
 
+// --- Replica-local memory-sharing hooks (T4 mdReplica experiment) -----------
+// Production defaults expand to exactly the original code. The replica-per-workgroup
+// kernel prepends `#define REPLICA_LOCAL`, `DYN_AS=__local`, `BOND_IG=get_local_id(0)`, `BOND_IS=0`
+// before this source, so the SAME evalMMFFf4 body reads positions/forces from workgroup-local memory.
+#ifndef DYN_AS
+#define DYN_AS __global
+#endif
+#ifndef BOND_IG
+#define BOND_IG get_global_id(0)
+#endif
+#ifndef BOND_IS
+#define BOND_IS get_global_id(1)
+#endif
+
 
 
 inline float2 udiv_cmplx( float2 a, float2 b ){ return (float2){  a.x*b.x + a.y*b.y,  a.y*b.x - a.x*b.y }; }     // divison of unitary complex numbers (i.e. rotation backwards)
@@ -450,9 +464,9 @@ inline float3 comp_drift(float3 p, float3 incr, float3* lo){
 static inline void evalMMFFf4(
     const int4 nDOFs,               // 1   (nAtoms,nnode) dimensions of the system
     // Dynamical
-    __global float4*  apos,         // 2  [natoms]     positions of atoms (including node atoms [0:nnode] and capping atoms [nnode:natoms] and pi-orbitals [natoms:natoms+nnode] )
-    __global float4*  fapos,        // 3  [natoms]     forces on    atoms (just node atoms are evaluated)
-    __global float4*  fneigh,       // 4  [nnode*4*2]  recoil forces on neighbors (and pi-orbitals)
+    DYN_AS float4*  apos,           // 2  [natoms]     positions of atoms (including node atoms [0:nnode] and capping atoms [nnode:natoms] and pi-orbitals [natoms:natoms+nnode] )
+    DYN_AS float4*  fapos,          // 3  [natoms]     forces on    atoms (just node atoms are evaluated)
+    DYN_AS float4*  fneigh,         // 4  [nnode*4*2]  recoil forces on neighbors (and pi-orbitals)
     // parameters
     __global int4*    neighs,       // 5  [nnode]  neighboring atoms
     __global int4*    neighCell,    // 5  [nnode]  neighboring atom  cell index
@@ -470,8 +484,8 @@ static inline void evalMMFFf4(
     const bool pn
 ){
 
-    const int iG = get_global_id (0);   // intex of atom   (iG<nAtoms)
-    const int iS = get_global_id (1);   // index of system (iS<nS)
+    const int iG = BOND_IG;   // intex of atom   (iG<nAtoms)   [replica build: lane id]
+    const int iS = BOND_IS;   // index of system (iS<nS)       [replica build: 0 — shared parameter copy]
     //const int nG = get_global_size(0);
     //const int nS = get_global_size(1);  // number of systems
     //const int iL = get_local_id  (0);
@@ -654,6 +668,7 @@ static inline void evalMMFFf4(
 }
 
 
+#ifndef REPLICA_LOCAL   // these kernels pass __global arrays to evalMMFFf4 — cannot compile in the __local replica build; the replica kernel does not need them
 __kernel void getMMFFf4(
     const int4 nDOFs,
     __global float4* apos,
@@ -960,6 +975,7 @@ __kernel void getMMFFf4_bak(
     //if(ia==0){ printf( "GPU::getMMFFf4() DONE\n" ); }
 
 }
+#endif // REPLICA_LOCAL (end of getMMFFf4* kernel guards)
 
 // ======================================================================
 //                     updateGroups()
