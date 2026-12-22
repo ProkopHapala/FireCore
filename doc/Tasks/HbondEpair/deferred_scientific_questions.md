@@ -305,3 +305,54 @@ CAVEAT: harness end-to-end step time only improves ~1.4x (912→650 us) because 
 orchestration (~500 us/step: launches, readbacks, event overhead) now dominates — the kernel win materializes
 fully in the production C++ loop (iParalel=2) or when the harness loop is slimmed. Remaining bottleneck
 candidates: bonded kernel, mover, launch overhead merging (matters most for small systems like xylitol).
+
+## 2026-12-22 (late): Ice ensemble thermalization anomaly — real atoms frozen, dummies at 300 K
+
+**Status: OPEN, potentially important for ice melting. Reproducible measurement, mechanism unknown.**
+
+Ensemble test (128 replicas, ice ncell=1 PBC, harness production path `finishForcesPN`, dt=0.05, gamma=0.1,
+300 K target, 3000+ steps equilibration = 15x the velocity decorrelation time):
+
+- REAL atom rows (0:idum0): kinetic T = **2-3 K** (essentially frozen)
+- DUMMY rows (idum0:natoms): kinetic T = **296-302 K** (correctly thermostatted)
+- xylitol gas-phase by contrast: real-atom kinetic T = 301.8 K — correct
+- single-replica ice time-averaged measurements are unreliable (correlated samples): gave 330 +- 30 K once, 305/350 K in dt-scans — do not trust single-replica time averages with 25-step spacing (decorrelation ~200 steps at gamma=0.1, dt=0.05)
+
+Facts constraining the mechanism:
+- the integrator is unit-mass; noise amplitude c2 maintains uncoupled rows at exactly kT by construction — dummy rows demonstrate this
+- energy equipartition should couple rows through forces; no obvious mechanism freezes real atoms while dummies thermalize. Energy leak candidates: SR cutoff discontinuity, pi-projection, the exactly-180deg linear-angle singularity guard
+- the harmonic-spring configurational test passes exactly (299.5-301 K both measures) — the thermostat core is correct for harmonic systems
+- does NOT appear to be an equilibration-time artifact (15x decorrelation time; the dt=0.02 ensemble even showed a monotonic COOLING trend 225->185 K over 1000 steps, as if real rows actively lose energy)
+
+Reproduction: the ensemble script fragment is in the chat history of session 2026-12-22 (test harness:
+`gen_ice_ic(ncell=1)` + `build_system(nPBC=(1,1,1))` + `replicate_params` + jitter 0.1 A + `set_langevin(300, 0.1)`;
+measure `avel` rows split at `idum0`).
+
+
+**Cold-start discrimination data (same session, 64 replicas, zero initial velocities, 0.1 A position jitter):**
+T_dummy starts at 1900 K (jitter potential energy released) and cools correctly toward 300 K over ~1500 steps —
+the thermostat works perfectly on dummy rows. T_real starts at 16 K and DROPS to 4-7 K within 500 steps and stays
+there: energy flows OUT of real rows and never back in, despite force coupling. This rules out equilibration time
+and proves a one-way ratchet in the discrete dynamics. Remaining candidates, in order of suspicion:
+1. something in the stiff covalent-network modes of real atoms dissipates energy numerically (the exact-Langevin
+   proof covers a SINGLE harmonic mode, not necessarily coupled stiff networks with nonlinear terms)
+2. the recoil-gather path (bkNeighs/fneigh) — dummies have no neighbors, reals do; a sign/error there is a
+   candidate energy sink
+3. SR cutoff discontinuity pumping (weakest suspect — would affect xylitol too, which thermalizes correctly)
+4. PBC-specific (xylitol test was gas-phase non-PBC — test 3 above discriminates)
+
+**Before trusting any ice thermal run (melting!), resolve this.** Suggested first experiments:
+1. track T_real(t) and T_dummy(t) from a zero-velocity cold start — does energy flow dummy->real at all?
+2. disable epairs (sEpairs=0) in the same setup — isolates SR coupling as the energy sink/source
+3. non-PBC water cluster — isolates PBC image enumeration
+4. check whether the per-row noise amplitude should be mass-weighted for rows representing heavy-vs-light effective DOFs
+
+## 2026-12-22 (late): nnode 22 vs 15 — quantified waste, fix deferred
+
+Python harness builds xylitol with nnode=15 (5C + 5O + 5 donor-H), C++ production builds 22 (every real atom).
+The 7 extra nodes are carbon-bound H with exactly ONE neighbor — no angular terms can ever exist on them,
+and their pi rows are inert. Quantified cost: nvec 52->59 (+13% rows in every kernel), bonded kernel span
++47% (22 vs 15 nodes), mdReplica local memory +1.8 kB/replica (FN array) — significant against the <=6 kB
+occupancy budget (T4.9 rule 3). Fix: C++ typing should cap non-donor H exactly like the python
+`toMMFFsp3_loc_PN` path does. Careful: verify the extra nodes carry no sigma-hole epairs in the C++ bundle
+injection before capping them.
