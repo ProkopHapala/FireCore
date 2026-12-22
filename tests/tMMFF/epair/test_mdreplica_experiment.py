@@ -185,44 +185,24 @@ def setup_harness(mm, bc, nSys):
 
 
 def replicate_params(md, nSys):
-    """pack_system(0) fills parameter arrays for system 0 only — tile them into all replica slots.
-    Per-row stride is derived from the buffer size (float4/int4 rows). Without this, replicas 1+
-    read zeros — the multi-replica parity test exposes it immediately (NaN forces)."""
-    for name in ('REQs', 'srParams', 'neighs', 'neighCell', 'apars', 'bLs', 'bKs', 'Ksp', 'Kpp', 'bkNeighs', 'excl'):
-        buf = md.buffer_dict.get(name)
-        if buf is None:
-            print(f"replicate_params: buffer {name} missing — skipping"); continue
-        dt = np.int32 if name in ('neighs', 'neighCell', 'bkNeighs', 'excl') else np.float32   # explicit: download_buf inference is case-sensitive and misses bkNeighs/excl — float bit patterns are NOT valid ints (crash 2026-12-22)
-        arr = md.download_buf(name, dtype=dt)
-        arr = arr.reshape(nSys, -1).copy()   # flat per-system region, dtype-preserving
-        arr[1:] = arr[0]
-        if name == 'bkNeighs':
-            # entries embed the per-system fneigh offset (added by pack_system) — tiling system-0's zero-based rows
-            # would make replicas 1+ gather recoil from replica 0 (cross-contamination found 2026-12-22). Re-add offsets.
-            nnode = int(md.nnode); stride = nnode * 8
-            arr4 = arr.reshape(nSys, -1, 4)
-            for iS in range(1, nSys):
-                mask = arr4[iS] >= 0
-                arr4[iS][mask] += np.int32(iS * stride)
-        md.toGPU(name, arr.reshape(-1))
-    print("replicate_params: system-0 parameters tiled into all replica slots")
+    """DEPRECATED shim — canonical implementation moved to MolecularDynamics.replicate_system0 (N1 2026-12-22:
+    now includes lvecs/ilvecs/pbc_shifts, missing buffers raise instead of skip)."""
+    md.replicate_system0(seed=0, jitter=0.0, bState=False)
 
 
 def replicate_state(md, nSys, nvec, seed=0):
-    """Fill replica slots 1.. with jittered copies of system-0 positions; zero velocities."""
-    apos = md.download_buf('apos').astype(np.float32).reshape(nSys, nvec, 4)
+    """DEPRECATED shim — see replicate_system0."""
+    apos = md.download_buf('apos', dtype=np.float32).reshape(nSys, nvec, 4)
     rng = np.random.default_rng(seed)
     for iS in range(1, nSys):
         apos[iS] = apos[0]
         apos[iS, :, :3] += rng.standard_normal((nvec, 3)).astype(np.float32) * 0.05
     md.toGPU('apos', apos.reshape(-1))
-    avel = np.zeros((nSys, nvec, 4), dtype=np.float32)
-    md.toGPU('avel', avel.reshape(-1))
-    # MDparams/TDrives are per-system — replicate system-0 entries
+    md.toGPU('avel', np.zeros((nSys, nvec, 4), dtype=np.float32).reshape(-1))
     for name in ('MDparams', 'TDrives'):
-        arr = md.download_buf(name).astype(np.float32).reshape(nSys, 4).copy()
+        arr = md.download_buf(name, dtype=np.float32).reshape(nSys, 4).copy()
         arr[1:] = arr[0]
-        arr[1:, 3] = np.arange(1, nSys, dtype=np.float32) if name == 'TDrives' else arr[0, 3]  # distinct seeds for noise
+        if name == 'TDrives': arr[1:, 3] = np.arange(1, nSys, dtype=np.float32)
         md.toGPU(name, arr.reshape(-1))
 
 

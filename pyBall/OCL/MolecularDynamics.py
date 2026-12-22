@@ -954,11 +954,65 @@ class MolecularDynamics(OpenCLBase):
 
     def run_MD_PN(self, nsteps, step_callback=None):
         """Production PN relaxation/MD loop through the canonical entry point. step_callback(istep, md)
-        is invoked after each step (e.g. for frame capture/diagnostics) — keep it cheap, it synchronizes."""
+        is invoked after each step (e.g. for frame capture/diagnostics) — keep it cheap, it synchronizes.
+        After the run, raises if any aforce row is non-finite (once per call, not per step — N1 2026-12-22:
+        the ice "thermalization anomaly" was 127/128 replicas silently frozen on NaN forces from a zero lattice;
+        the harness movers skip non-finite rows by design, so without this check a setup error looks like physics)."""
         for istep in range(nsteps):
             self.run_step_PN()
             if step_callback is not None: step_callback(istep, self)
         self.queue.finish()
+        self.check_forces_finite()
+
+    def check_forces_finite(self):
+        """Raise RuntimeError naming replica and atom if any aforce row is non-finite."""
+        nSys, nvec = int(self.nSystems), int(self.nvecs)
+        fa = self.download_buf('aforce', dtype=np.float32).reshape(nSys, nvec, 4)
+        bad = ~np.isfinite(fa[:, :, :3]).all(axis=2)
+        if bad.any():
+            iS, iv = np.argwhere(bad)[0]
+            nbad = int(bad.sum())
+            raise RuntimeError(f"check_forces_finite(): non-finite force in replica {iS} row {iv} ({nbad} rows total) — likely incomplete per-replica parameters/lattice (see replicate_system0) or a diverged integration")
+
+    def replicate_system0(self, seed=0, jitter=0.05, bState=True):
+        """Tile system-0 parameter/lattice arrays into all replica slots (pack_system fills system 0 only).
+        Without this, replicas 1+ read zeros — zero lattice makes all PBC images coincide (NaN forces),
+        missing parameters give NaN or wrong forces (found 2026-12-22, the ice anomaly). Every listed buffer
+        is REQUIRED — a missing buffer raises (never skip silently). bState also fills jittered copies of
+        system-0 positions, zero velocities, and replicates MDparams/TDrives with per-replica noise seeds."""
+        nSys, nvec, nnode = int(self.nSystems), int(self.nvecs), int(self.nnode)
+        intbufs = {'neighs', 'neighCell', 'bkNeighs', 'excl'}
+        for name in ('REQs', 'srParams', 'neighs', 'neighCell', 'apars', 'bLs', 'bKs', 'Ksp', 'Kpp', 'bkNeighs', 'excl', 'lvecs', 'ilvecs', 'pbc_shifts'):
+            buf = self.buffer_dict.get(name)
+            if buf is None:
+                raise RuntimeError(f"replicate_system0(): required buffer '{name}' missing — cannot replicate incomplete state")
+            dt = np.int32 if name in intbufs else np.float32   # explicit: download_buf inference is case-sensitive and misses bkNeighs/excl — float bit patterns are NOT valid ints (crash 2026-12-22)
+            arr = self.download_buf(name, dtype=dt).reshape(nSys, -1).copy()   # flat per-system region, dtype-preserving
+            arr[1:] = arr[0]
+            if name == 'bkNeighs':
+                # entries embed the per-system fneigh offset (added by pack_system) — tiling system-0's zero-based rows
+                # would make replicas 1+ gather recoil from replica 0 (cross-contamination found 2026-12-22). Re-add offsets.
+                stride = nnode * 8
+                arr4 = arr.reshape(nSys, -1, 4)
+                for iS in range(1, nSys):
+                    mask = arr4[iS] >= 0
+                    arr4[iS][mask] += np.int32(iS * stride)
+            self.toGPU(name, arr.reshape(-1))
+        if bState:
+            apos = self.download_buf('apos', dtype=np.float32).reshape(nSys, nvec, 4)
+            rng = np.random.default_rng(seed)
+            for iS in range(1, nSys):
+                apos[iS] = apos[0]
+                apos[iS, :, :3] += rng.standard_normal((nvec, 3)).astype(np.float32) * jitter
+            self.toGPU('apos', apos.reshape(-1))
+            self.toGPU('avel', np.zeros((nSys, nvec, 4), dtype=np.float32).reshape(-1))
+            for name in ('MDparams', 'TDrives'):
+                arr = self.download_buf(name, dtype=np.float32).reshape(nSys, 4).copy()
+                arr[1:] = arr[0]
+                if name == 'TDrives':
+                    arr[1:, 3] = np.arange(1, nSys, dtype=np.float32)   # distinct noise seeds per replica
+                self.toGPU(name, arr.reshape(-1))
+        print(f"replicate_system0: parameters, lattice and state tiled into all {nSys} replica slots")
 
     def _reject_if_pn_active(self, entry):
         """Legacy steppers cannot dispatch PN physics — using them after init_PN() silently evaluates
