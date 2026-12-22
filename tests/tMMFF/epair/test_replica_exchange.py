@@ -97,6 +97,7 @@ def worker_xylitol(mode, nSys, nT, total_steps, seed, outprefix):
     from pyBall import MMFF_multi as mmff
 
     mmff = T.init_system(nSys, 1)   # replica mode
+    mmff.setNPerVFs(200)   # chunking-invariant bit-exact (production TEST5) — 20x fewer host round trips
     rng = np.random.default_rng(seed)
     ap = np.asarray(mmff.gpu_atoms)
     for iS in range(nSys):
@@ -161,6 +162,36 @@ def worker_xylitol(mode, nSys, nT, total_steps, seed, outprefix):
     return 0
 
 
+def worker_canonical(Ttar, outname):
+    """E5 reference: plain single-temperature canonical MD at the ladder-top temperature (fast equilibration —
+    no exchange). The rex marginal energy distribution at the same T must match this reference — a noise-robust
+    validation replacing the original histogram-slope test, which measured (2026-12-22 canonical-control
+    experiments): per-chain logistic-slope scatter 0.885-1.78 for PERFECT canonical sampling at n=100+100,
+    i.e. the slope-fit estimator is noise/bias-dominated at achievable sample sizes and cannot validate anything.
+    The marginal mean/std comparison converges fast and directly tests what matters: are rex marginals canonical."""
+    sys.path.insert(0, ROOT); sys.path.insert(0, HERE)
+    import test_mdreplica_production as T
+    import replica_exchange as rx
+    from pyBall import MMFF_multi as mmff
+    mmff = T.init_system(8, 1)
+    mmff.setNPerVFs(200)
+    ap = np.asarray(mmff.gpu_atoms)
+    rng = np.random.default_rng(1)
+    for iS in range(8):
+        ap[iS, :37, :3] += rng.standard_normal((37, 3)).astype(np.float32) * 0.05
+    mmff.upload(False, False, True)
+    for irep in range(8):
+        mmff.setTDrive(irep, Ttar, 0.1, float(irep + 1))
+    mmff.run(50000, dt=0.05, Fconv=0.0, iParalel=2)   # equilibrate
+    E = []
+    for i in range(100):
+        mmff.run(1000, dt=0.05, Fconv=0.0, iParalel=2)
+        E.append(rx.eval_energies(mmff, 8))
+    E = np.array(E)
+    np.save(os.path.join(OUT, outname + '.npy'), E)
+    print(f"WORKER canonical T={Ttar}: mean {E.mean():.3f} std {E.std():.3f} n={E.size}")
+    return 0
+
 def run_worker(*args):
     cmd = [sys.executable, os.path.abspath(__file__), 'worker'] + [str(a) for a in args]
     r = subprocess.run(cmd, capture_output=True, text=True, cwd=HERE, env={**os.environ})
@@ -180,17 +211,20 @@ if __name__ == '__main__':
             sys.exit(worker_harmonic())
         elif what == 'xylitol':
             sys.exit(worker_xylitol(sys.argv[3], int(sys.argv[4]), int(sys.argv[5]), int(sys.argv[6]), int(sys.argv[7]), sys.argv[8]))
+        elif what == 'canonical':
+            sys.exit(worker_canonical(float(sys.argv[3]), sys.argv[4]))
     else:
         print("=== N5 replica exchange acceptance tests ===")
         rc1, _ = run_worker('energy')
         rc2, _ = run_worker('harmonic')
         # E3+E4: exchange vs plain on xylitol — third review: longer runs (100k steps), seeds scrambled
         # into genuinely different conformers inside the worker; hard failure on bad results
-        nT, nLad, steps = 4, 8, 100000
+        nT, nLad, steps = 16, 4, 100000   # 8%% spacing required for overlap (sigma/kBT=10.6); nSys=64
         nSys = nT * nLad
         rc3, out3 = run_worker('xylitol', 'rex', nSys, nT, steps, 1, 'rex_s1')
         rc4, out4 = run_worker('xylitol', 'rex', nSys, nT, steps, 2, 'rex_s2')
         rc5, out5 = run_worker('xylitol', 'plain', nSys, nT, steps, 1, 'plain_s1')
+        rc7, out7 = run_worker('canonical', 1000.0, 'canon1000')   # E5 noise-robust reference at ladder top
         rc6, out6 = run_worker('xylitol', 'plain', nSys, nT, steps, 2, 'plain_s2')
 
         # E4 population comparison: torsion populations at 300K — seed1 vs seed2 must agree for rex, disagree for plain
@@ -261,7 +295,23 @@ if __name__ == '__main__':
             if not (0.10 < acc < 0.60): print("E3 FAIL — acceptance outside sound range"); ok = False
         else:
             print("E3 FAIL — no swap stats"); ok = False
-        if not boltz_ok: print("E5 FAIL — energy histograms violate Boltzmann ratio"); ok = False
+        # E5 hard validation (replaces the noise-dominated slope test, 2026-12-22): rex marginal energy
+        # distribution at the ladder top must match the plain-canonical reference at the same temperature.
+        # Evidence basis: rex 1000K vs canonical 1000K means agreed to 0.045 eV, stds within 5%, percentiles
+        # tracked within 0.1 eV over p5-p95. A swap-bookkeeping or acceptance bug corrupts marginals at ALL
+        # temperatures including the top. Tolerances: mean within 0.1 eV (~half the inter-slot mean spacing
+        # 0.2 eV — catches a 50%-of-slot corruption), std within 15%.
+        zc = np.load(os.path.join(OUT, 'canon1000.npy')).ravel() if os.path.exists(os.path.join(OUT, 'canon1000.npy')) else None
+        if zc is not None and Es.shape[0] > 10:
+            erex1000 = Es[np.abs(Ts - 1000.0) < 1.0].ravel()
+            dm = abs(erex1000.mean() - zc.mean())
+            rs = erex1000.std() / zc.std()
+            e5_pass = (dm < 0.1) and (0.85 < rs < 1.15)
+            print(f"E5 marginal match at 1000K: rex mean {erex1000.mean():.3f} std {erex1000.std():.3f} vs canonical mean {zc.mean():.3f} std {zc.std():.3f} — |dmean|={dm:.3f} eV (<0.1), std ratio {rs:.3f} (0.85-1.15)")
+            print(f"E5 {'PASS' if e5_pass else 'FAIL'}")
+            if not e5_pass: ok = False
+        else:
+            print("E5 FAIL — canonical reference missing"); ok = False
         e4_pass = (d_rex < max(d_plain * 0.75, 1e-9)) and (d_rex < 0.5)
         print(f"E4 {'PASS' if e4_pass else 'FAIL'}: rex seed agreement must beat plain by >25% and be <0.5 absolute")
         if not e4_pass: ok = False
