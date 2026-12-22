@@ -388,17 +388,47 @@ def cmd_bench(nSys=1024, nsub=100):
     print("MDREPLICA_BENCH DONE")
 
 
-def xylitol_torsions():
-    """Heavy-atom torsion definitions for xylitol, from the xyz elements + harness bond list."""
+def xylitol_torsions(apos0):
+    """Heavy-atom torsion definitions for xylitol in HARNESS row order (third review 2026-12-22): the old version
+    used xyz-order indices directly against harness rows, whose order differs (node/cap reordering) — most 'torsions'
+    did not follow real bonds. Now: harness rows are matched to xyz atoms by initial position (bit-identical at load),
+    the xyz-order bond list is remapped through that permutation, and every torsion link is asserted a real bond.
+    Element labels may be Paolo type labels (C_R, H8, H_) — first character is the element.
+    apos0: (NR, >=3) initial harness positions (before any dynamics)."""
     from epair_system import load_fragment
     from paolo_sr import load_paolo_atom_types
     atom_types = load_paolo_atom_types(repo)
     XY = os.path.join(this_dir, 'Paolos_Data', 'mol_xyzs_scale', 'xylitol_paolo.xyz')
     fr = load_fragment(XY, atom_types)
-    els = [ln.split()[0] for ln in open(XY).readlines()[2:] if len(ln.split()) >= 4]
-    z = np.array([1 if e == 'H' else 8 for e in els], dtype=np.int32)   # only Z>1 matters (heavy)
+    xyzpos, xyzel = [], []
+    for ln in open(XY).readlines()[2:]:
+        ws = ln.split()
+        if len(ws) >= 4:
+            xyzel.append(ws[0][0])
+            xyzpos.append([float(ws[1]), float(ws[2]), float(ws[3])])
+    xyzpos = np.array(xyzpos)
+    NR = apos0.shape[0]
+    perm = np.zeros(NR, dtype=np.int32)   # harness row -> xyz index
+    used = set()
+    for i in range(NR):
+        d = np.linalg.norm(xyzpos - apos0[i, :3].astype(np.float64), axis=1)
+        j = int(np.argmin(d))
+        assert d[j] < 1e-3, f"harness row {i} has no xyz position match (dmin={d[j]:.4f}) — extraction invalid"
+        assert j not in used, f"xyz atom {j} matched twice — degenerate positions"
+        used.add(j); perm[i] = j
+    zxyz = np.array([1 if e == 'H' else 8 for e in xyzel], dtype=np.int32)
+    inv = np.zeros(xyzpos.shape[0], dtype=np.int32)   # xyz index -> harness row
+    for r, x in enumerate(perm): inv[x] = r
+    bonds_xyz = np.asarray(fr['bonds'])
+    bonds_h = np.array([[inv[a], inv[b]] for a, b in bonds_xyz], dtype=np.int32)
+    z_h = zxyz[perm]   # element class per harness row
     from sampling_stats import heavy_torsions_from_bonds
-    tors = heavy_torsions_from_bonds(np.asarray(fr['bonds']), z)
+    tors = heavy_torsions_from_bonds(bonds_h, z_h)
+    bondset = set((min(int(a), int(b)), max(int(a), int(b))) for a, b in bonds_h)
+    for i, j, k, l in tors:
+        for a, b in ((i, j), (j, k), (k, l)):
+            assert (min(a, b), max(a, b)) in bondset, f"torsion link {a}-{b} not a real bond — extraction broken"
+    print(f"xylitol_torsions: {len(tors)} heavy torsions, position-matched harness<->xyz, all links asserted real bonds")
     return tors
 
 
@@ -413,15 +443,16 @@ def cmd_thermal(nSys=1024, nsub=10, nlaunch=200):
     nvec = int(mm.nvecs)
     NR = int(mm.idum0)
     ND = int(mm.ndum)
-    tors = xylitol_torsions()
-    ntors = len(tors)
-    est_series_mb = nlaunch * nSys * ntors * 2 * 4 / 1e6
-    print(f"thermal bench: nSys={nSys} nsub={nsub} nlaunch={nlaunch} ({nsub*nlaunch} steps/replica) — {ntors} heavy torsions, series {est_series_mb:.0f} MB")
     md = setup_harness(mm, bc, nSys)
     replicate_params(md, nSys)
     prg, dims = compile_replica(md, mm, bc)
     excl_buf, shifts_buf = make_aux_bufs(md, mm, NR, ND)
     replicate_state(md, nSys, nvec)
+    apos0 = md.download_buf('apos').astype(np.float32).reshape(nSys, nvec, 4)[0, :NR, :3].copy()   # before dynamics — bit-identical to load
+    tors = xylitol_torsions(apos0)
+    ntors = len(tors)
+    est_series_mb = nlaunch * nSys * ntors * 2 * 4 / 1e6
+    print(f"thermal bench: nSys={nSys} nsub={nsub} nlaunch={nlaunch} ({nsub*nlaunch} steps/replica) — {ntors} heavy torsions, series {est_series_mb:.0f} MB")
     dt = 0.05
     mm.dt = dt
     if hasattr(md, 'mmff_list') and md.mmff_list:
