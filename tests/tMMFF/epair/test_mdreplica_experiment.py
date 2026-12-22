@@ -42,11 +42,12 @@ __kernel void mdReplica( const int4 nDOFs, __global float4* apos, __global float
   const float Rdamp, const float alpha, const float iSRcut2, const float sEp, const int step0, const int nsub, const int bMove ){
   __local float4 P[NV]; __local float4 V[NV]; __local float4 F[NV]; __local float4 FN[NN*8];
   const int iL=get_local_id(0), iS=get_global_id(1), i0=iS*NV;
+  const int i0a=iS*NA, i0n=iS*NN;   // per-replica parameter strides (T4.9 rule 4: sharing gains only 3%, per-replica is simpler + allows different charges)
   for(int v=iL;v<NV;v+=32){ P[v]=apos[i0+v]; V[v]=avel[i0+v]; }
   const float4 md=MDparams[iS], TD=TDrives[iS]; const float dt=md.x;
-  const bool bR=iL<NR; const float4 Ri=REQs[bR?iL:0]; const float wi=srP[bR?iL:0].z*sEp; const uint2 ex=exclM[bR?iL:0];
+  const bool bR=iL<NR; const float4 Ri=REQs[i0a+(bR?iL:0)]; const float wi=srP[i0a+(bR?iL:0)].z*sEp; const uint2 ex=exclM[bR?iL:0];
   __local float4 LR[NR]; __local float2 LS[ND];
-  if(bR) LR[iL]=REQs[iL]; if(iL<ND) LS[iL]=srP[NR+iL].xy;
+  if(bR) LR[iL]=REQs[i0a+iL]; if(iL<ND) LS[iL]=srP[i0a+NR+iL].xy;
   const float4 GP=(float4)(Rdamp,alpha,0.f,0.f);
   for(int is=0; is<nsub; is++){
     for(int v=iL;v<NV;v+=32) F[v]=float4Zero;
@@ -65,7 +66,7 @@ __kernel void mdReplica( const int4 nDOFs, __global float4* apos, __global float
     }
     if(bR) F[iL].xyz+=fi;
     barrier(CLK_LOCAL_MEM_FENCE);
-    evalMMFFf4(nDOFs,P,F,FN,neighs,neighCell,0,apars,bLs,bKs,Ksp,Kpp,lvecs,lvecs,shifts,1,0,true);
+    evalMMFFf4(nDOFs,P,F,FN,neighs,neighCell,0,apars,bLs,bKs,Ksp,Kpp,lvecs+iS,lvecs+iS,shifts,1,0,true);   // bonded/topology params SHARED (system-0 copy — identical molecule is already a hard restriction; per-replica bonded params cost ~20% because 12MB of param traffic misses L2, measured 2026-12-22). REQs/srParams stay per-replica (cached in LR/LS once per launch — different charges allowed at zero runtime cost).
     barrier(CLK_LOCAL_MEM_FENCE);
     for(int v=iL;v<NV;v+=32){
       float4 pe=P[v]; float3 p=pe.xyz; const bool bPi=v>=NA; float3 f=F[v].xyz; const int4 g=bk[v];
@@ -172,7 +173,6 @@ def build_xylitol():
 
 
 def setup_harness(mm, bc, nSys):
-    pass  # cl imported globally
     from pyBall.OCL.MolecularDynamics import MolecularDynamics
     md = MolecularDynamics(nloc=32, enable_nonbond=True)
     md.realloc(mm, nSystems=nSys)
@@ -182,6 +182,30 @@ def setup_harness(mm, bc, nSys):
                idum0=int(mm.idum0), ndum=int(mm.ndum), alphaMorse=bc['kMorse'], Rdamp=bc['Rdamp'])
     md.pack_system(0, mm)
     return md
+
+
+def replicate_params(md, nSys):
+    """pack_system(0) fills parameter arrays for system 0 only — tile them into all replica slots.
+    Per-row stride is derived from the buffer size (float4/int4 rows). Without this, replicas 1+
+    read zeros — the multi-replica parity test exposes it immediately (NaN forces)."""
+    for name in ('REQs', 'srParams', 'neighs', 'neighCell', 'apars', 'bLs', 'bKs', 'Ksp', 'Kpp', 'bkNeighs', 'excl'):
+        buf = md.buffer_dict.get(name)
+        if buf is None:
+            print(f"replicate_params: buffer {name} missing — skipping"); continue
+        dt = np.int32 if name in ('neighs', 'neighCell', 'bkNeighs', 'excl') else np.float32   # explicit: download_buf inference is case-sensitive and misses bkNeighs/excl — float bit patterns are NOT valid ints (crash 2026-12-22)
+        arr = md.download_buf(name, dtype=dt)
+        arr = arr.reshape(nSys, -1).copy()   # flat per-system region, dtype-preserving
+        arr[1:] = arr[0]
+        if name == 'bkNeighs':
+            # entries embed the per-system fneigh offset (added by pack_system) — tiling system-0's zero-based rows
+            # would make replicas 1+ gather recoil from replica 0 (cross-contamination found 2026-12-22). Re-add offsets.
+            nnode = int(md.nnode); stride = nnode * 8
+            arr4 = arr.reshape(nSys, -1, 4)
+            for iS in range(1, nSys):
+                mask = arr4[iS] >= 0
+                arr4[iS][mask] += np.int32(iS * stride)
+        md.toGPU(name, arr.reshape(-1))
+    print("replicate_params: system-0 parameters tiled into all replica slots")
 
 
 def replicate_state(md, nSys, nvec, seed=0):
@@ -203,7 +227,6 @@ def replicate_state(md, nSys, nvec, seed=0):
 
 
 def compile_replica(md, mm, bc):
-    pass  # cl imported globally
     dims = (int(mm.idum0), int(mm.ndum), int(mm.nnode), int(mm.nvecs), int(mm.natoms))
     src = compose_source(mm, bc, dims)
     with open(os.path.join(OUT, 'mdreplica_composed.cl'), 'w') as f:
@@ -230,7 +253,6 @@ def launch_replica(md, prg, excl_buf, shifts_buf, nSys, nsub, step0, bMove, bc):
 
 
 def make_aux_bufs(md, mm, NR, ND):
-    pass  # cl imported globally
     mf = cl.mem_flags
     masks = build_exclusion_masks(mm, NR, ND)
     excl_buf = cl.Buffer(md.ctx, mf.READ_ONLY | mf.COPY_HOST_PTR, hostbuf=masks)
@@ -254,70 +276,101 @@ def cmd_dump():
 
 
 def cmd_parity():
-    pass  # cl imported globally
     mm, info = build_xylitol()
     bc = info['bconfig']
     nvec, natoms = int(mm.nvecs), int(mm.natoms)
     NR, ND = int(mm.idum0), int(mm.ndum)
     print(f"xylitol: natoms={natoms} real={NR} ndum={ND} nnode={mm.nnode} nvec={nvec}")
-    md = setup_harness(mm, bc, 1)
+    NS = 4
+    md = setup_harness(mm, bc, NS)
+    replicate_params(md, NS)
     prg, dims = compile_replica(md, mm, bc)
     excl_buf, shifts_buf = make_aux_bufs(md, mm, NR, ND)
 
-    # perturb positions slightly (nontrivial forces), same state for both paths
+    # distinct distorted geometry per replica (sigma=0.05 A) — catches system-index errors (T4.8 test 1)
     rng = np.random.default_rng(1)
-    apos0 = md.download_buf('apos').astype(np.float32).reshape(1, nvec, 4).copy()
-    apos0[0, :nvec, :3] += rng.standard_normal((nvec, 3)).astype(np.float32) * 0.02
-    md.toGPU('apos', apos0.reshape(-1))
+    apos0 = md.download_buf('apos').astype(np.float32).reshape(NS, nvec, 4).copy()
+    for iS in range(NS):
+        apos0[iS] = apos0[0]
+        apos0[iS, :, :3] = md.download_buf('apos').astype(np.float32).reshape(NS, nvec, 4)[0, :, :3] + rng.standard_normal((nvec, 3)).astype(np.float32) * 0.05
+    # note: row .w (compensated-position low bits) copied along; velocities zero
+    vzero = np.zeros((NS, nvec, 4), dtype=np.float32)
 
-    # ---- 1. force parity: harness reference evaluation ----
+    def upload_state():
+        md.toGPU('apos', apos0.reshape(-1))
+        md.toGPU('avel', vzero.reshape(-1))
+
+    # ---- TEST 1: force parity on all replicas, all rows incl pi orbitals ----
+    upload_state()
     md._run_PN(move=False)
-    f_ref = md.download_buf('aforce').astype(np.float32).reshape(1, nvec, 4)[0].copy()
-
-    # replica kernel, same positions, nsub=1 bMove=0
-    md.toGPU('apos', apos0.reshape(-1))
-    launch_replica(md, prg, excl_buf, shifts_buf, 1, 1, 0, 0, bc)
-    f_rep = md.download_buf('aforce').astype(np.float32).reshape(1, nvec, 4)[0].copy()
-
-    dF = np.linalg.norm(f_rep[:, :3] - f_ref[:, :3], axis=1)
-    scale = np.linalg.norm(f_ref[:, :3], axis=1).max()
-    print(f"FORCE PARITY: max|dF|={dF.max():.3e} eV/A (force scale {scale:.2f}, rel {dF.max()/scale:.2e})")
-    iworst = int(np.argmax(dF))
-    print(f"  worst vec {iworst}: ref={f_ref[iworst,:3]} rep={f_rep[iworst,:3]}")
+    f_ref = md.download_buf('aforce').astype(np.float32).reshape(NS, nvec, 4).copy()
+    upload_state()
+    launch_replica(md, prg, excl_buf, shifts_buf, NS, 1, 0, 0, bc)
+    f_rep = md.download_buf('aforce').astype(np.float32).reshape(NS, nvec, 4).copy()
+    dF = np.linalg.norm(f_rep[:, :, :3] - f_ref[:, :, :3], axis=2)
+    scale = np.linalg.norm(f_ref[:, :, :3], axis=2).max()
+    dF_atoms = dF[:, :natoms].max(); dF_pi = dF[:, natoms:].max()
+    print(f"TEST1 FORCE PARITY ({NS} non-identical replicas): max|dF|={dF.max():.3e} eV/A (scale {scale:.1f}) | atom rows {dF_atoms:.2e}, pi rows {dF_pi:.2e}")
     assert np.isfinite(f_rep).all(), "non-finite replica forces"
+    ok1 = dF.max()/scale < 5e-4
 
-    # ---- 2. damped trajectory parity: 200 steps ----
+    # ---- TEST 2: damped trajectory parity, 200 steps, 2 replicas ----
     dt, damp, flim, wbrake = 0.1, 0.98, 1000.0, 0.0
-    md.toGPU('MDparams', np.array([dt, damp, flim, wbrake], dtype=np.float32), byte_offset=0)
-    # reference: harness production path
-    md.toGPU('apos', apos0.reshape(-1))
-    md.toGPU('avel', np.zeros(nvec*4, dtype=np.float32))
+    md.toGPU('MDparams', np.tile(np.array([dt, damp, flim, wbrake], dtype=np.float32), NS))
+    upload_state()
     md.run_MD_PN(200)
-    p_ref = md.download_buf('apos').astype(np.float32).reshape(1, nvec, 4)[0].copy()
-    f_ref2 = md.download_buf('aforce').astype(np.float32).reshape(1, nvec, 4)[0].copy()
-    # replica: same start, one launch nsub=200
-    md.toGPU('apos', apos0.reshape(-1))
-    md.toGPU('avel', np.zeros(nvec*4, dtype=np.float32))
-    launch_replica(md, prg, excl_buf, shifts_buf, 1, 200, 0, 1, bc)
-    p_rep = md.download_buf('apos').astype(np.float32).reshape(1, nvec, 4)[0].copy()
-    f_rep2 = md.download_buf('aforce').astype(np.float32).reshape(1, nvec, 4)[0].copy()
+    p_ref = md.download_buf('apos').astype(np.float32).reshape(NS, nvec, 4).copy()
+    upload_state()
+    launch_replica(md, prg, excl_buf, shifts_buf, NS, 200, 0, 1, bc)
+    p_rep = md.download_buf('apos').astype(np.float32).reshape(NS, nvec, 4).copy()
+    dp = np.linalg.norm(p_rep[:, :, :3] - p_ref[:, :, :3], axis=2)
+    print(f"TEST2 TRAJECTORY PARITY 200 damped steps: max|dp|={dp.max():.3e} A over {NS} replicas")
+    ok2 = dp.max() < 5e-2
 
-    dp = np.linalg.norm(p_rep[:, :3] - p_ref[:, :3], axis=1)
-    dF2 = np.linalg.norm(f_rep2[:, :3] - f_ref2[:, :3], axis=1)
-    print(f"TRAJECTORY PARITY after 200 damped steps: max|dp|={dp.max():.3e} A, max|dF|={dF2.max():.3e} eV/A (positions converge to same minimum => contractive)")
-    fmax_ref = np.linalg.norm(f_ref2[:, :3], axis=1).max()
-    print(f"  reference maxF at end: {fmax_ref:.3e}")
+    # ---- TEST 3: chunking invariance, thermostatted — same total steps must give same positions for nsub=1/10/100 ----
+    md.set_langevin(300.0, 0.1)
+    td = md.download_buf('TDrives').astype(np.float32).reshape(NS, 4).copy()   # set_langevin filled all systems with distinct seeds
+    def thermal_run(launches):
+        upload_state()
+        md.toGPU('TDrives', td.reshape(-1))
+        step0 = 0
+        for nsub in launches:
+            launch_replica(md, prg, excl_buf, shifts_buf, NS, nsub, step0, 1, bc)
+            step0 += nsub
+        return md.download_buf('apos').astype(np.float32).reshape(NS, nvec, 4).copy()
+    dt_th = 0.05
+    md.toGPU('MDparams', np.tile(np.array([dt_th, 1.0, 1000.0, 1.0], dtype=np.float32), NS))
+    p_a = thermal_run([100])
+    p_b = thermal_run([10]*10)
+    p_c = thermal_run([1]*100)
+    d_ab = np.abs(p_a[:, :, :3] - p_b[:, :, :3]).max()
+    d_ac = np.abs(p_a[:, :, :3] - p_c[:, :, :3]).max()
+    print(f"TEST3 CHUNKING INVARIANCE (thermostatted 100 steps): |dp| 1x100 vs 10x10 = {d_ab:.3e}, vs 100x1 = {d_ac:.3e}")
+    ok3 = d_ab < 1e-5 and d_ac < 1e-5
 
-    ok1 = dF.max()/scale < 5e-4   # f32 non-associative summation order; strict-ish
-    ok2 = dp.max() < 5e-2         # contractive relaxation — loose but sensitive to real physics errors
-    print(f"verdict: force parity {'PASS' if ok1 else 'FAIL'} | trajectory parity {'PASS' if ok2 else 'FAIL'}")
+    # ---- TEST 4: thermostatted trajectory parity vs harness, 20 steps (chaotic divergence limit) ----
+    upload_state()
+    md.toGPU('TDrives', td.reshape(-1))
+    step0 = int(md._md_step)
+    md.run_MD_PN(20)
+    p_refT = md.download_buf('apos').astype(np.float32).reshape(NS, nvec, 4).copy()
+    upload_state()
+    md.toGPU('TDrives', td.reshape(-1))
+    launch_replica(md, prg, excl_buf, shifts_buf, NS, 20, step0, 1, bc)
+    p_repT = md.download_buf('apos').astype(np.float32).reshape(NS, nvec, 4).copy()
+    dpT = np.linalg.norm(p_repT[:, :, :3] - p_refT[:, :, :3], axis=2)
+    print(f"TEST4 THERMAL TRAJECTORY PARITY 20 steps: max|dp|={dpT.max():.3e} A (chaotic — loose bound)")
+    ok4 = dpT.max() < 2e-1
+
+    print(f"verdict: forces {'PASS' if ok1 else 'FAIL'} | damped {'PASS' if ok2 else 'FAIL'} | chunking {'PASS' if ok3 else 'FAIL'} | thermal {'PASS' if ok4 else 'FAIL'}")
     assert ok1, "force parity FAIL"
-    assert ok2, "trajectory parity FAIL"
+    assert ok2, "damped trajectory parity FAIL"
+    assert ok3, "chunking invariance FAIL"
+    assert ok4, "thermal trajectory parity FAIL"
     print("MDREPLICA_PARITY PASS")
 
 
 def cmd_bench(nSys=1024, nsub=100):
-    pass  # cl imported globally
     mm, info = build_xylitol()
     bc = info['bconfig']
     nvec = int(mm.nvecs)
@@ -325,6 +378,7 @@ def cmd_bench(nSys=1024, nsub=100):
     est_mb = nSys * nvec * 16 * 8 / 1e6
     print(f"bench: nSys={nSys} nsub={nsub} — state footprint ~{est_mb:.0f} MB")
     md = setup_harness(mm, bc, nSys)
+    replicate_params(md, nSys)
     prg, dims = compile_replica(md, mm, bc)
     excl_buf, shifts_buf = make_aux_bufs(md, mm, NR, ND)
     replicate_state(md, nSys, nvec)

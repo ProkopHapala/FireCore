@@ -92,7 +92,7 @@ def _migrate_csv(csv_path):
     print(f'migrated CSV (added ff=mmff); backup: {bak}')
 
 
-def run_one(system, mode, nSys, nsteps, nwarm, ff, stripe=1):
+def run_one(system, mode, nSys, nsteps, nwarm, ff, stripe=0):  # T2: tiled default — striped is opt-in
     if system not in INPUTS: raise KeyError(f'unknown system {system}; choose {sorted(INPUTS)}')
     if mode not in MODES: raise ValueError(f'mode must be one of {MODES}')
     if ff not in FFS: raise ValueError(f'ff must be one of {FFS}')

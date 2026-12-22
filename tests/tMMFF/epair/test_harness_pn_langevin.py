@@ -35,11 +35,18 @@ def kinetic_T():
 
 md.run_MD_PN(1500)   # equilibrate
 T1, v1 = kinetic_T()
-md.run_MD_PN(1500)   # measure
+# time-averaged kinetic temperature over the measurement window — single-snapshot T fluctuates
+# ~sqrt(2/dof) (~12% here), averaging over 60 decorrelated samples tightens statistics to a few %,
+# so a +-15% bound is a real thermostat test rather than a formality (review 2026-12-22: 150-500K accepted anything)
+Ts = []
+for _ in range(60):
+    md.run_MD_PN(25)
+    Ts.append(kinetic_T()[0])
 T2, v2 = kinetic_T()
+Tavg = float(np.mean(Ts)); Tstd = float(np.std(Ts))
 print(f"step counter after 3000 integrating steps: {md._md_step} (must be 3000)")
-print(f"kinetic T: {T1:.1f} K / {T2:.1f} K  (target 300, statistics-limited window ~20%)")
+print(f"kinetic T: snapshot {T1:.1f}/{T2:.1f} K, time-averaged {Tavg:.1f} +- {Tstd:.1f} K (target 300, bound +-15%)")
 assert md._md_step == 3000, "step counter not advancing per integrating step"
 assert np.isfinite(v2).all(), "non-finite velocities"
-assert 150.0 < T2 < 500.0, f"kinetic temperature {T2} implausible — thermostat broken"
+assert 255.0 < Tavg < 345.0, f"time-averaged kinetic temperature {Tavg} K outside +-15% of 300 K — thermostat broken"
 print("HARNESS_PN_LANGEVIN PASS")
