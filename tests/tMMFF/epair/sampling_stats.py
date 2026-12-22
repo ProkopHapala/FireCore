@@ -58,19 +58,25 @@ def torsion_cos_sin(pos, tors):
 
 
 def pooled_autocorr(series, nlag):
-    """series: (ntime, nrep, ...) float — observable values. Global mean/variance over ALL replicas and times.
-    Returns normalized autocorrelation C(lag) averaged over trailing dims, lags 0..nlag-1.
-    The global (not per-replica!) mean is the whole point: each replica samples the same equilibrium distribution,
-    so the mean is a property of the ensemble, and pooling replicas x times kills the noise that forced
-    the old per-replica-mean subtraction."""
-    mu = series.reshape(len(series), -1).mean()
+    """series: (ntime, nrep[, nchan]) float — observable values. Returns normalized autocorrelation C(lag),
+    lags 0..nlag-1, averaged over replicas and channels.
+    Mean subtraction is PER CHANNEL but pooled over replicas x times (third review 2026-12-22): a single scalar
+    mean over all channels is wrong whenever channel equilibrium means differ (e.g. cos<t> != 0 vs sin<t> == 0) —
+    the unsubtracted offset never decorrelates and fakes an infinite tau (synthetic tau=100 read as NOT CONVERGED).
+    Per-replica means stay forbidden: they are noisy estimates of the equilibrium mean and erase slow modes."""
+    if series.ndim == 2: series = series[:, :, None]
+    nt, nr, nc = series.shape
+    mu = series.mean(axis=(0, 1), keepdims=True)          # (1,1,nc) — ensemble estimate of each channel's equilibrium mean
     x = series - mu
-    var = float((x ** 2).mean())
-    if var < 1e-30: return np.zeros(nlag)   # frozen observable — zero variance means no decorrelation information
-    flat = x.reshape(len(series), -1)   # (ntime, nseries)
+    var = (x ** 2).mean(axis=(0, 1))                      # (nc,) per-channel variance
+    live = var > 1e-30
+    if not live.any(): return np.zeros(nlag)              # frozen observable — zero variance means no decorrelation information
     ac = np.zeros(nlag)
+    cnt = np.zeros(nlag)
     for lag in range(nlag):
-        ac[lag] = float((flat[:len(flat) - lag] * flat[lag:]).mean() / var)
+        num = (x[:nt - lag] * x[lag:]).mean(axis=(0, 1))  # (nc,) per-channel unnormalized autocovariance pooled over replicas
+        w = live.astype(float)
+        ac[lag] = float((num * w / np.where(live, var, 1.0)).sum() / w.sum())
     return ac
 
 

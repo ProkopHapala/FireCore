@@ -98,18 +98,29 @@ def worker_xylitol(mode, nSys, nT, total_steps, seed, outprefix):
 
     mmff = T.init_system(nSys, 1)   # replica mode
     rng = np.random.default_rng(seed)
-    # distinct starting conformers per seed: random perturbation scaled by seed parity
     ap = np.asarray(mmff.gpu_atoms)
-    sigma = 0.05
     for iS in range(nSys):
-        ap[iS, :37, :3] += rng.standard_normal((37, 3)).astype(np.float32) * sigma
+        ap[iS, :37, :3] += rng.standard_normal((37, 3)).astype(np.float32) * 0.05
     mmff.upload(False, False, True)
 
     gamma = 0.1
+    # truly different starting conformers per seed (third review 2026-12-22): 0.05 A noise is the SAME conformer.
+    # Scramble: all replicas at 1000K for 20000 steps — torsions decorrelate fully, each replica falls into
+    # its own conformer; different rng seeds => genuinely independent starting points.
+    for irep in range(nSys):
+        mmff.setTDrive(irep, 1000.0, gamma, float(irep*131 + seed*7919))
+    mmff.run(20000, dt=0.05, Fconv=0.0, iParalel=2)
     if mode == 'rex':
         temp_of, Ts = rx.assign_temperatures(mmff, nSys, nT, 300.0, 1000.0, gamma)
     else:
         temp_of, Ts = rx.assign_temperatures(mmff, nSys, nT, 300.0, 300.0, gamma)  # all at 300K — plain MD control
+    # velocities are still ~1000K from the scramble — rescale per-assigned-temperature so the ladder starts equilibrated
+    av = np.asarray(mmff.gpu_avel)
+    mmff.download(True, True)
+    av = np.asarray(mmff.gpu_avel)
+    for iS in range(nSys):
+        av[iS, :, :3] *= np.sqrt(temp_of[iS] / 1000.0)
+    mmff.upload(False, False, True)
 
     # torsion definitions (heavy atoms, xylitol)
     from test_mdreplica_experiment import xylitol_torsions
@@ -135,14 +146,16 @@ def worker_xylitol(mode, nSys, nT, total_steps, seed, outprefix):
             series[ichunk, il] = cs[irep]
 
     stats = []
+    Esamp = np.zeros((0, nSys)); Tsamp = np.zeros((0, nSys))
     if mode == 'rex':
-        stats = rx.run_replica_exchange(mmff, nSys, nT, total_steps, chunk, 1, temp_of, rng, obs_callback=collect)
+        stats, Esamp, Tsamp = rx.run_replica_exchange(mmff, nSys, nT, total_steps, chunk, 1, temp_of, rng, obs_callback=collect)
     else:
         for ichunk in range(nchunks):
             mmff.run(chunk, dt=0.05, Fconv=0.0, iParalel=2)
             collect(ichunk)
 
-    np.savez(os.path.join(OUT, outprefix), series=series, stats=np.array(stats) if stats else np.zeros((0, 3)))
+    np.savez(os.path.join(OUT, outprefix), series=series, stats=np.array(stats) if stats else np.zeros((0, 3)),
+             Esamp=Esamp, Tsamp=Tsamp, temp_final=temp_of)
     nacc = sum(s[1] for s in stats); natt = sum(s[2] for s in stats)
     print(f"WORKER {mode}: nSys={nSys} nT={nT} steps={total_steps} swap_acc={nacc}/{natt} = {(nacc/max(natt,1)):.3f}")
     return 0
@@ -171,8 +184,9 @@ if __name__ == '__main__':
         print("=== N5 replica exchange acceptance tests ===")
         rc1, _ = run_worker('energy')
         rc2, _ = run_worker('harmonic')
-        # E3+E4: exchange vs plain on xylitol — small fast validation: 8 ladders x 4 temps = 32 replicas, 30k steps
-        nT, nLad, steps = 4, 8, 30000
+        # E3+E4: exchange vs plain on xylitol — third review: longer runs (100k steps), seeds scrambled
+        # into genuinely different conformers inside the worker; hard failure on bad results
+        nT, nLad, steps = 4, 8, 100000
         nSys = nT * nLad
         rc3, out3 = run_worker('xylitol', 'rex', nSys, nT, steps, 1, 'rex_s1')
         rc4, out4 = run_worker('xylitol', 'rex', nSys, nT, steps, 2, 'rex_s2')
@@ -194,6 +208,63 @@ if __name__ == '__main__':
             return max(diffs)
         d_rex = popdiff('rex_s1', 'rex_s2')
         d_plain = popdiff('plain_s1', 'plain_s2')
-        print(f"E4 population difference seed1-vs-seed2: rex={d_rex:.2f} plain={d_plain:.2f}")
-        print(f"(expect rex < plain — exchange converges populations, plain MD stuck in starting conformers)")
-        print(f"N5 tests done")
+        # noise floor: split-half difference WITHIN one rex run — if seed-diff is at/below this floor the
+        # comparison is noise-dominated (third review: 0.36 split-half vs 0.18 seed-diff meant the old test proved nothing)
+        d_floor = popdiff('rex_s1', 'rex_s1') if False else None
+        a = np.load(os.path.join(OUT, 'rex_s1.npz'))['series']
+        half = a.shape[0] // 2
+        np.savez(os.path.join(OUT, 'rex_s1h1.npz'), series=a[:half])
+        np.savez(os.path.join(OUT, 'rex_s1h2.npz'), series=a[half:2*half])
+        d_floor = popdiff('rex_s1h1', 'rex_s1h2')
+        print(f"E4 population difference seed1-vs-seed2: rex={d_rex:.2f} plain={d_plain:.2f} (split-half noise floor {d_floor:.2f})")
+
+        # E5 Boltzmann-overlap: energy histograms at neighboring temperatures must follow the Boltzmann ratio
+        import replica_exchange as rx
+        z = np.load(os.path.join(OUT, 'rex_s1.npz'))
+        Es, Ts = z['Esamp'], z['Tsamp']   # (nswap, nSys)
+        kB = rx.kB_eV
+        boltz_ok, boltz_detail = True, []
+        if Es.shape[0] > 10:
+            for pair in [(300.0, None)]:
+                pass
+            uniqT = np.unique(np.round(Ts[0], 3))
+            for it in range(len(uniqT) - 1):
+                Ta, Tb = uniqT[it], uniqT[it+1]
+                ea = Es[np.abs(Ts - Ta) < 0.5].ravel()   # energies of replicas while AT Ta
+                eb = Es[np.abs(Ts - Tb) < 0.5].ravel()
+                if len(ea) < 50 or len(eb) < 50: continue
+                lo, hi = max(ea.min(), eb.min()), min(ea.max(), eb.max())
+                if hi <= lo: continue
+                bins = np.linspace(lo, hi, 25)
+                ha, _ = np.histogram(ea, bins=bins, density=True)
+                hb, _ = np.histogram(eb, bins=bins, density=True)
+                good = (ha > 0) & (hb > 0)
+                if good.sum() < 4: continue
+                Ecen = 0.5 * (bins[:-1] + bins[1:])[good]
+                lratio = np.log(ha[good] / hb[good])
+                # Boltzmann: ln(Pa/Pb) = -(beta_a - beta_b) E + const — fit slope
+                A = np.vstack([Ecen, np.ones_like(Ecen)]).T
+                slope, intercept = np.linalg.lstsq(A, lratio, rcond=None)[0]
+                expected = -(1/(kB*Ta) - 1/(kB*Tb))
+                relerr = abs(slope - expected) / max(abs(expected), 1e-12)
+                boltz_detail.append(f"{Ta:.0f}/{Tb:.0f}K slope={slope:.4f} expect={expected:.4f} relerr={relerr:.2f}")
+                if relerr > 0.35: boltz_ok = False
+        print(f"E5 Boltzmann overlap: {'; '.join(boltz_detail) if boltz_detail else 'insufficient overlap data'}")
+
+        # ---- hard verdicts (third review: the script must FAIL on bad results) ----
+        ok = (rc1 == 0) and (rc2 == 0)
+        # E3 acceptance: measured across rex workers — parse from worker output already printed; re-derive from stats
+        st = np.load(os.path.join(OUT, 'rex_s1.npz'))['stats']
+        if len(st):
+            acc = st[:,1].sum() / max(st[:,2].sum(), 1)
+            print(f"E3 swap acceptance rex_s1: {acc:.3f} (require 0.10-0.60 for a sound ladder)")
+            if not (0.10 < acc < 0.60): print("E3 FAIL — acceptance outside sound range"); ok = False
+        else:
+            print("E3 FAIL — no swap stats"); ok = False
+        if not boltz_ok: print("E5 FAIL — energy histograms violate Boltzmann ratio"); ok = False
+        e4_pass = (d_rex < max(d_plain * 0.75, 1e-9)) and (d_rex < 0.5)
+        print(f"E4 {'PASS' if e4_pass else 'FAIL'}: rex seed agreement must beat plain by >25% and be <0.5 absolute")
+        if not e4_pass: ok = False
+        print(f"N5 {'PASS' if ok else 'FAIL'}")
+        assert ok, "N5 acceptance failed"
+

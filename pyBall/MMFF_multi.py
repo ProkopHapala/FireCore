@@ -247,7 +247,7 @@ def getBuffs( NEIGH_MAX=4 ):
         selection = getIBuff( "selection",  (natoms) )
     
     # --- GPU buffers (multi-replicas)
-    global gpu_neighs,gpu_neighCell,gpu_bkNeighs,  gpu_atoms, gpu_aforces, gpu_avel, gpu_constr,  gpu_REQs, gpu_MMpars, gpu_BLs, gpu_BKs, gpu_Ksp, gpu_Kpp, gpu_lvecs, gpu_ilvecs
+    global gpu_neighs,gpu_neighCell,gpu_bkNeighs,  gpu_atoms, gpu_aforces, gpu_avel, gpu_constr, gpu_constrK, gpu_REQs, gpu_MMpars, gpu_BLs, gpu_BKs, gpu_Ksp, gpu_Kpp, gpu_lvecs, gpu_ilvecs
     gpu_neighs    = getIBuff ( "gpu_neighs",    (nSys,nvecs,4)  )
     gpu_neighCell = getIBuff ( "gpu_neighCell", (nSys,nvecs,4)  ) 
     gpu_bkNeighs  = getIBuff ( "gpu_bkNeighs",  (nSys,nvecs,4)  ) 
@@ -256,6 +256,8 @@ def getBuffs( NEIGH_MAX=4 ):
     gpu_aforces   = getfBuff ( "gpu_aforces",   (nSys,nvecs,4)  ) 
     gpu_avel      = getfBuff ( "gpu_avel",      (nSys,nvecs,4)  ) 
     gpu_constr    = getfBuff ( "gpu_constr",    (nSys,natoms,4) )
+    try:    gpu_constrK = getfBuff ( "gpu_constrK",   (nSys,natoms,4) )   # exported only by newer libs; None keeps pre/post regression captures working across the transition
+    except ValueError: gpu_constrK = None
 
     gpu_REQs      = getfBuff ( "gpu_REQs",      (nSys,natoms,4) )
     gpu_MMpars    = getfBuff ( "gpu_MMpars",    (nSys,nnode,4)  ) 

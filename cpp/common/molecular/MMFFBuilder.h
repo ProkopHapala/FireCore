@@ -3741,9 +3741,12 @@ static inline bool pn_excl_less( int a, int b ){
 }
 
 /// Cap/back-neighbor slots often lack Bond.ipbc-derived neighCell; fill gaps from reciprocal (−T) or self-image.
+/// Fills unset neighCell entries for bonded neighbors. Must run ALWAYS, not only under PBC (2026-12-22 third review):
+/// without PBC the entries stay -1 and the bonded kernels read pbc_shifts[-1] — bytes before the shift buffer (in practice
+/// velocities), corrupting bond vectors by a memory-layout-dependent amount (the nSys=1024 mdReplica thermostat overheating).
+/// After filling, any bonded neighbor still at negative cell is a hard error — the kernel has no valid index for it.
 static inline void fillNeighCellGaps( int natoms, Quat4i* neighs, Quat4i* neighCell, Vec3i nPBC ){
     if(!neighs || !neighCell) return;
-    if(!((nPBC.x>0)||(nPBC.y>0)||(nPBC.z>0))) return;
     const int ipbc0 = pn_ijk_to_ipbc(0,0,0, nPBC);
     for(int ia=0; ia<natoms; ia++){
         for(int k=0;k<4;k++){
@@ -3760,6 +3763,14 @@ static inline void fillNeighCellGaps( int natoms, Quat4i* neighs, Quat4i* neighC
                 break;
             }
             neighCell[ia].array[k] = (filled>=0) ? filled : ipbc0;
+        }
+    }
+    for(int ia=0; ia<natoms; ia++){
+        for(int k=0;k<4;k++){
+            if( (neighs[ia].array[k]>=0) && (neighCell[ia].array[k]<0) ){
+                printf("ERROR fillNeighCellGaps(): atom %i bonded neighbor %i still has negative cell after filling — kernels would read pbc_shifts[-1] (out-of-bounds) => Exit()\n", ia, neighs[ia].array[k] );
+                exit(1);
+            }
         }
     }
 }
@@ -3840,8 +3851,8 @@ void makeSecondNeighsPN( MMFFsp3_loc& ff, Vec3i nPBC=Vec3i{0,0,0} ){
         const int npbc = (2*nPBC.x+1)*(2*nPBC.y+1)*(2*nPBC.z+1);
         if(npbc>254){ printf("ERROR makeSecondNeighsPN: npbc=%i >254 (uint8-safe excl image range, keys are unsigned ((ipbc+1)<<24)|atom) nPBC(%i,%i,%i) => Exit()\n", npbc, nPBC.x,nPBC.y,nPBC.z); exit(1); }
         if(!ff.neighCell){ printf("ERROR makeSecondNeighsPN: neighCell null under nPBC(%i,%i,%i) => Exit()\n", nPBC.x,nPBC.y,nPBC.z); exit(1); }
-        fillNeighCellGaps(ff.natoms, ff.neighs, ff.neighCell, nPBC);
     }
+    if(ff.neighCell) fillNeighCellGaps(ff.natoms, ff.neighs, ff.neighCell, nPBC);   // unconditional — non-PBC -1 entries read pbc_shifts[-1] in kernels
     _realloc(ff.excl, ff.natoms*EXCL_MAX);
     packSecondNeighs(ff.natoms, ff.neighs, ff.neighCell, ff.excl, nPBC, true);
     if(bImg) printf("MM::Builder::makeSecondNeighsPN() image-aware excl nPBC(%i,%i,%i) natoms=%i\n", nPBC.x,nPBC.y,nPBC.z, ff.natoms);
@@ -4105,8 +4116,8 @@ void makeSecondNeighsPN_UFF( UFF& ff, Vec3i nPBC=Vec3i{0,0,0} ){
         const int npbc = (2*nPBC.x+1)*(2*nPBC.y+1)*(2*nPBC.z+1);
         if(npbc>254){ printf("ERROR makeSecondNeighsPN_UFF: npbc=%i >254 (uint8-safe excl image range) => Exit()\n", npbc); exit(1); }
         if(!ff.neighCell){ printf("ERROR makeSecondNeighsPN_UFF: neighCell null under PBC => Exit()\n"); exit(1); }
-        fillNeighCellGaps(ff.natoms, ff.neighs, ff.neighCell, nPBC);
     }
+    if(ff.neighCell) fillNeighCellGaps(ff.natoms, ff.neighs, ff.neighCell, nPBC);   // unconditional — non-PBC -1 entries read pbc_shifts[-1] in kernels
     _realloc(ff.excl, ff.natoms*EXCL_MAX);
     for(int ia=0; ia<ff.natoms; ia++){
         int* row = ff.excl + ia*EXCL_MAX;

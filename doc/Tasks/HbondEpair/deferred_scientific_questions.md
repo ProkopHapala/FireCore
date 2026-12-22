@@ -330,6 +330,24 @@ naming replica and atom (`check_forces_finite`) — a zeroed-lattice replica abo
 of freezing silently. Ice thermal/melting runs in the harness can be trusted as far as the integrator is
 concerned.
 
+## 2026-12-22 (late): mdReplica thermostat overheating at nSys=1024 — RESOLVED: pbc_shifts[-1] out-of-bounds read
+
+**RESOLVED (third review round).** The overheating (T~3000K instead of 300K in replica mode at exactly
+nSys=1024, deterministic, seed-independent, all other counts fine) was NOT a thermostat, noise-hash,
+race, or host-memory-corruption bug: without PBC `neighCell` stayed -1 for every bond, and the bonded
+kernels read `pbc_shifts[ipbc0+(-1)]` — bytes BEFORE the shift buffer, in practice velocities. Forces
+were corrupted by a memory-layout-dependent amount (exact-1024 because the layout there places velocity
+bytes in the read spot; zero velocities made it invisible — which is why early force-parity tests passed
+at machine precision while thermostatted runs overheated). The tiled path was hit too (replica 0 only,
+up to 1.2 eV/A). Fix: `fillNeighCellGaps` now runs unconditionally (not only under PBC) filling -1 with
+the self-image index 0, and aborts if any bonded neighbor still has a negative cell
+(`MMFFBuilder.h`). Regression test: `tests/tMMFF/epair/test_neighcell_1024.py` — nonzero initial
+velocities at 1023/1024/1025 in BOTH paths (pre-fix signature: 1.4 eV/A force error, T=4202K at 1024
+replica mode; post-fix: 299.8-330K everywhere). Lesson for the debugging rules: the count-dependent
+mid-run bit-divergence evidence pointed at memory corruption, but the assumption "host-side WRITE
+overrun" was wrong — it was a GPU-side READ of uninitialized-index memory; the velocities-as-garbage
+mechanism also explains why heating required noise and scaled with gamma.
+
 ## 2026-12-22 (late): nnode 22 vs 15 — quantified waste, fix deferred
 
 Python harness builds xylitol with nnode=15 (5C + 5O + 5 donor-H), C++ production builds 22 (every real atom).

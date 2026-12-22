@@ -1170,9 +1170,15 @@ void printPBCshifts(){
         int iret  = builder.insertFlexibleMolecule( imol, {0,0,0}, Mat3dIdentity, -1 );
         int ifrag = builder.frags.size()-1;
         */
+        // N6 fix (2026-12-22): capping types must be registered BEFORE insertion — insertAtom() creates
+        // atom confs at insert time (npi=0 passed by loadXYZ_Atoms) and consults capping_types right there;
+        // registering after insertion meant every atom already had a conf and the capping never fired,
+        // so carbon-bound one-neighbor H stayed nodes (xylitol nnode=22 vs python's 15 — pure waste:
+        // +13% rows, +47% bonded span, +1.8kB/replica mdReplica local memory). Donor-H types stay nodes
+        // via the ePairType exemption inside addCappingTypesByIz (sigma holes require node status).
+        builder.addCappingTypesByIz(1);   // Find all hydrogen cappings — must precede insertion (conf creation is insert-time)
         int ifrag = insertMolecule( name, pivotPoint, pivotRot );
         //builder.printAtomConfs(false, true );
-        builder.addCappingTypesByIz(1);   // Find all hydrogen cappings
         builder.tryAddConfsToAtoms( 0, -1 );
         //builder.printAtomConfs(false, true );
         builder.cleanPis();

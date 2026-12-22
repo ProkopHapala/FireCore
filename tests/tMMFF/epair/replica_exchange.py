@@ -80,10 +80,13 @@ def attempt_swaps(mmff, temp_of, E, nT, ladder_parity, rng):
 
 def run_replica_exchange(mmff, nSys, nT, total_steps, chunk_steps, swap_every, temp_of, rng, obs_callback=None):
     """Main N5 loop: run chunk_steps mdReplica steps per chunk; attempt swaps every swap_every chunks.
-    obs_callback(ichunk) called per chunk AFTER the MD run (before swaps) for observable collection."""
+    obs_callback(ichunk) called per chunk AFTER the MD run (before swaps) for observable collection.
+    Returns (stats, Esamp, Tsamp): per-swap-round energies/temperatures — the Boltzmann-overlap validation
+    (third review): histograms at neighboring temperatures must follow the Boltzmann ratio."""
     nLadders = nSys // nT
     nchunks = total_steps // chunk_steps
     stats = []
+    Esamp, Tsamp = [], []
     step = 0
     ichunk_swap = 0
     for ichunk in range(nchunks):
@@ -93,10 +96,11 @@ def run_replica_exchange(mmff, nSys, nT, total_steps, chunk_steps, swap_every, t
             obs_callback(ichunk)
         if (ichunk + 1) % swap_every == 0:
             E = eval_energies(mmff, nSys)
+            Esamp.append(E.copy()); Tsamp.append(temp_of.copy())
             nacc, natt = attempt_swaps(mmff, temp_of, E, nT, ichunk_swap % 2, rng)
             ichunk_swap += 1
             stats.append((step, nacc, natt))
-    return stats
+    return stats, np.array(Esamp), np.array(Tsamp)
 
 
 # ---------- validation tests ----------

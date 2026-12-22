@@ -139,6 +139,7 @@ class MolWorld_sp3_multi : public MolWorld_sp3, public MultiSolverInterface { pu
 
     Quat4f* constr     =0;
     Quat4f* constrK    =0;
+    int     ipicked_gpu=-1;  // row currently overridden by picking in iSystemCur (-1 none) — picked2GPU restores only this row on unpick, never the whole block
     cl_Mat3*  bboxes   =0;
 
     Quat4i* neighs     =0;
@@ -1484,6 +1485,13 @@ double evalVFs( double Fconv, int nacc ){
             // FIRE adaptation (dt/cv updates) and the velocity brake are relaxation machinery that would strangle the
             // thermostat (brake fires constantly since thermal <v|f> fluctuates around 0). The mover already applies the
             // exact OU update for driven atoms and ignores cv — so here we simply skip adaptation and never brake.
+            // BUT the nonfinite check must NOT be skipped (third review 2026-12-22): a NaN replica in a thermostatted
+            // ensemble previously went unnoticed in BOTH paths because the check lived inside evalVF_summary.
+            const Quat4f sum = cvfSum[2*isys];
+            if( !finite_f32(sum.x) || !finite_f32(sum.y) || !finite_f32(sum.z) || !finite_f32(sum.w) || (sum.w!=0.0f) ){
+                printf("ERROR evalVFs(): nonfinite reduction input in THERMOSTATTED replica %i sum=(%g,%g,%g,%g) — forces/velocities went NaN/Inf; refusing to continue => Exit()\n", isys, sum.x,sum.y,sum.z,sum.w );
+                exit(EXIT_FAILURE);
+            }
             bBrakes[isys]   = 0;
             brakeMask[isys] = 0;
         }else{
@@ -2282,18 +2290,26 @@ void picked2GPU(int ipick, float K){
             acon.w = K;
             aconK = Quat4f{K,K,K,K};
         }else{
-            for(int i=0; i<ocl.nAtoms; i++){ constr[i0a + i].w=-1.0;  };
-            for(int i=0; i<ocl.nAtoms; i++){ constrK[i0a + i]=Quat4fZero; };
-            //for(int i: constrain_list     ){ constr[i0a + i].w=Kfix;  };
-            for(int ia=0; ia<ocl.nAtoms; ia++){
-                int iaa = i0a + ia;
-                constr [iaa]=(Quat4f)ffls[iSystemCur].constr [ia];
-                constrK[iaa]=(Quat4f)ffls[iSystemCur].constrK[ia];
-            };
+            // third review 2026-12-22: the wholesale template restore here wiped every constraint of system iSystemCur
+            // (default 0) that python/users had written into the flat GPU-mirror arrays — ffls[].constr are stale init
+            // copies (-1), so replica 0 silently lost constraints added after the first run in BOTH paths while other
+            // replicas kept working. Correct semantics: only the single row previously overridden by picking needs
+            // restoring; when no pick is active this must be a no-op (the flat arrays are the production interface).
+            if( ipicked_gpu>=0 ){
+                int iaa = i0a + ipicked_gpu;
+                constr [iaa]=(Quat4f)ffls[iSystemCur].constr [ipicked_gpu];
+                constrK[iaa]=(Quat4f)ffls[iSystemCur].constrK[ipicked_gpu];
+                ipicked_gpu=-1;
+                ocl.upload( ocl.ibuff_constr,  constr  );
+                ocl.upload( ocl.ibuff_constrK, constrK );
+            }
         }
         //for(int i=0; i<ocl.nAtoms; i++){ printf( "CPU:constr[%i](%7.3f,%7.3f,%7.3f |K= %7.3f) \n", i, constr[i0a+i].x,constr[i0a+i].y,constr[i0a+i].z,  constr[i0a+i].w   ); }
-        ocl.upload( ocl.ibuff_constr,  constr  );   // ToDo: instead of updating the whole buffer we may update just relevant part?
-        ocl.upload( ocl.ibuff_constrK, constrK );
+        if( ipick>=0 ){
+            ipicked_gpu = ipick;
+            ocl.upload( ocl.ibuff_constr,  constr  );   // ToDo: instead of updating the whole buffer we may update just relevant part?
+            ocl.upload( ocl.ibuff_constrK, constrK );
+        }
     }
 }
 
@@ -2724,6 +2740,15 @@ int run_ocl_opt( int niter, double Fconv=1e-6, double dt=-1.0, double damping=-1
 
     int err=0;
     if( task_MMFF==0)setup_MMFFf4_ocl();
+
+    if( replicaMode ){
+        // rescan constraints/walls at every run() entry (third review 2026-12-22): bConstrReplica was scanned once in
+        // setup_replica_ocl, so constraints added after the first run were silently ignored in replica mode (the kernel
+        // skipped the whole constraint block — atom ended 1.47 A from anchor vs 0.004 A in the tiled path)
+        bConstrReplica=0;
+        for(int i=0; i<nSystems*ffl.natoms && !bConstrReplica; i++){ if( constr[i].w>0.f ) bConstrReplica=1; }
+        for(int isys=0; isys<nSystems && !bConstrReplica; isys++){ if( bboxes[isys].c.s[2]>0.f ) bConstrReplica=1; }
+    }
 
     // dt/damping wiring (2026-12-21): lib.run() always HAD these parameters but they were silently dropped —
     // run_ocl_opt didn't even accept them, so production MMFF GPU relaxation ran with whatever dt/damp_max

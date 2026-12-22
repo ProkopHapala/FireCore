@@ -46,6 +46,7 @@ void init_buffers(){
         fbuffers.insert( { "gpu_aforces",  (float*)W.aforces } );
         fbuffers.insert( { "gpu_avel",     (float*)W.avel    } );
         fbuffers.insert( { "gpu_constr",   (float*)W.constr  } );
+        fbuffers.insert( { "gpu_constrK",  (float*)W.constrK } );
 
         fbuffers.insert( { "gpu_REQs",     (float*)W.REQs   } );
         fbuffers.insert( { "gpu_srParams", (float*)W.srParams } );
@@ -114,6 +115,7 @@ void init_buffers_UFF(){
         fbuffers.insert( { "gpu_aforces",  (float*)W.aforces } );
         fbuffers.insert( { "gpu_avel",     (float*)W.avel    } );
         fbuffers.insert( { "gpu_constr",   (float*)W.constr  } );
+        fbuffers.insert( { "gpu_constrK",  (float*)W.constrK } );
         fbuffers.insert( { "gpu_REQs",     (float*)W.REQs    } );
         if(W.srParams) fbuffers.insert( { "gpu_srParams", (float*)W.srParams } );
         if(W.excl)     ibuffers.insert( { "gpu_excl",     (int*)W.excl       } );

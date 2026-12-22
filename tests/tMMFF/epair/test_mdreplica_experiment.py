@@ -467,7 +467,7 @@ def cmd_thermal(nSys=1024, nsub=10, nlaunch=200):
     ac_max = np.zeros(nlag)
     ac_mean = np.zeros(nlag)
     for it in range(ntors):
-        ch = series[:, :, it, :].reshape(nlaunch, nSys * 2)   # cos+sin channels pooled, replicas pooled — per-torsion curve
+        ch = series[:, :, it, :]   # (nlaunch, nSys, 2) — per-channel means subtracted inside pooled_autocorr (third review: cos/sin must not share one mean)
         ac_it = ss.pooled_autocorr(ch, nlag)
         ac_max = np.maximum(ac_max, ac_it)
         ac_mean += ac_it / ntors
