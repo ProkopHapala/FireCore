@@ -305,7 +305,7 @@ def cmd_parity():
     p_rep = md.download_buf('apos').astype(np.float32).reshape(NS, nvec, 4).copy()
     dp = np.linalg.norm(p_rep[:, :, :3] - p_ref[:, :, :3], axis=2)
     print(f"TEST2 TRAJECTORY PARITY 200 damped steps: max|dp|={dp.max():.3e} A over {NS} replicas")
-    ok2 = dp.max() < 5e-2
+    ok2 = dp.max() < 1e-5   # tightened from 5e-2 (third review): real error is 1e-6 — a loose bound passes real bugs
 
     # ---- TEST 3: chunking invariance, thermostatted — same total steps must give same positions for nsub=1/10/100 ----
     md.set_langevin(300.0, 0.1)
@@ -340,7 +340,7 @@ def cmd_parity():
     p_repT = md.download_buf('apos').astype(np.float32).reshape(NS, nvec, 4).copy()
     dpT = np.linalg.norm(p_repT[:, :, :3] - p_refT[:, :, :3], axis=2)
     print(f"TEST4 THERMAL TRAJECTORY PARITY 20 steps: max|dp|={dpT.max():.3e} A (chaotic — loose bound)")
-    ok4 = dpT.max() < 2e-1
+    ok4 = dpT.max() < 1e-5   # tightened from 2e-1 (third review) — real error 1e-6
 
     print(f"verdict: forces {'PASS' if ok1 else 'FAIL'} | damped {'PASS' if ok2 else 'FAIL'} | chunking {'PASS' if ok3 else 'FAIL'} | thermal {'PASS' if ok4 else 'FAIL'}")
     assert ok1, "force parity FAIL"

@@ -279,6 +279,34 @@ class MolWorld_sp3_multi : public MolWorld_sp3, public MultiSolverInterface { pu
         if( bMILAN    ){ printf("ERROR setup_replica_ocl(): MILAN exploring/inter-system bonds not supported in replica mode => Exit()\n"); exit(1); }
         if( !bNonBonded ){ printf("ERROR setup_replica_ocl(): bNonBonded=false — replica kernel always evaluates nonbonded => Exit()\n"); exit(1); }
         if( ffl.ndum>ffl.idum0 ){ printf("ERROR setup_replica_ocl(): ndum=%i > idum0=%i => Exit()\n", ffl.ndum, ffl.idum0 ); exit(1); }
+        // N3b: bonded/topology parameters are SHARED in the kernel (system-0 copy, BOND_IS=0 — identical molecule is a hard
+        // restriction; per-replica bonded params measured -20% throughput because 12MB of param traffic misses L2). Silent use
+        // of replica 0 is not acceptable — compare every replica against replica 0 and abort on the first difference.
+        // bkNeighs_new is the unshifted back-neighbor copy (bkNeighs legitimately differs by per-system fneigh offsets).
+        {
+            int nbad=0;
+            for(int isys=1; isys<nSystems && !nbad; isys++){
+                const int i0n=isys*ocl.nnode, i0a=isys*ocl.nAtoms, i0v=isys*ocl.nvecs;
+                for(int i=0; i<ocl.nnode && !nbad; i++){
+                    if( memcmp( MMpars+i0n+i, MMpars+i, sizeof(Quat4f) ) ){ printf("ERROR setup_replica_ocl(): replica %i MMpars[%i] differs from replica 0 — replica mode requires identical bonded parameters in all replicas (per-replica indexing not implemented; it costs ~20%% throughput) => Exit()\n", isys, i ); nbad=1; break; }
+                    if( memcmp( BLs+i0n+i, BLs+i, sizeof(Quat4f) ) || memcmp( BKs+i0n+i, BKs+i, sizeof(Quat4f) ) || memcmp( Ksp+i0n+i, Ksp+i, sizeof(Quat4f) ) || memcmp( Kpp+i0n+i, Kpp+i, sizeof(Quat4f) ) ){ printf("ERROR setup_replica_ocl(): replica %i bond stiffness/length params[%i] differ from replica 0 => Exit()\n", isys, i ); nbad=1; break; }
+                }
+                for(int i=0; i<ocl.nAtoms && !nbad; i++){
+                    if( memcmp( neighs+i0a+i, neighs+i, sizeof(Quat4i) ) || memcmp( neighCell+i0a+i, neighCell+i, sizeof(Quat4i) ) ){ printf("ERROR setup_replica_ocl(): replica %i topology (neighs/neighCell)[%i] differs from replica 0 => Exit()\n", isys, i ); nbad=1; break; }
+                }
+                for(int i=0; i<ocl.nvecs && !nbad; i++){
+                    if( memcmp( bkNeighs_new+i0v+i, bkNeighs_new+i, sizeof(Quat4i) ) ){ printf("ERROR setup_replica_ocl(): replica %i bkNeighs[%i] differs from replica 0 => Exit()\n", isys, i ); nbad=1; break; }
+                }
+            }
+            if(nbad) exit(1);
+        }
+        // N3e: local-memory budget guard — T4.9 rule 3 measured >8kB/replica costs a third of throughput; refuse silently slow configs
+        {
+            const int NV=ocl.nvecs, NN=ffl.nnode, NR=ffl.idum0, ND=ffl.ndum;
+            const int localBytes = 16*(3*NV + 8*NN + NR) + 8*ND + 32*(16+4);
+            if( localBytes > 8192 ){ printf("ERROR setup_replica_ocl(): local memory %i B/replica exceeds the 8kB budget (T4.9 rule 3: >8kB costs ~1/3 throughput). nvec=%i nnode=%i — cap one-neighbor nodes (N6) or use the tiled path => Exit()\n", localBytes, NV, NN ); exit(1); }
+            printf( "setup_replica_ocl(): local memory %i B/replica (budget 8192)\n", localBytes );
+        }
         ocl.makeKernels_Replica( "common_resources/cl", ffl.sr_model, ffl.idum0, ffl.ndum, ffl.nnode, ocl.nvecs, ffl.natoms );
         if(!task_mdReplica){
             const float iSRcut2 = (float)( 1.0/(ffl.SRcut*ffl.SRcut) );

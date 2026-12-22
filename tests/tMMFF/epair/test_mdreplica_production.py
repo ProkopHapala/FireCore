@@ -65,19 +65,35 @@ def worker(mode, nsteps, nSys, outprefix, seed=1, Fconv=0.0):
     mmff = init_system(nSys, mode)
     if nvf_env:=os.environ.get('NPERVFS'): mmff.setNPerVFs(int(nvf_env))
     distort(mmff, nSys, seed=seed, sigma=0.05 if seed == 1 else 0.02)
+    if os.environ.get('CHARGE_RAND'):
+        # per-replica random charges +-10% — REQs are per-replica in replica mode by design (T4.9 rule 4)
+        rng = np.random.default_rng(7)
+        rq = np.asarray(mmff.gpu_REQs)
+        for iS in range(nSys):
+            rq[iS, :, 2] *= (1.0 + 0.1 * rng.standard_normal(rq.shape[1]).astype(np.float32))
+        mmff.upload(True, False, False)
+    if os.environ.get('THERMO'):
+        mmff.setTDriveAll(300.0, 0.1, 1.0)   # exact Langevin on all replicas, distinct seeds
+    if os.environ.get('HUGE_DISTORT'):
+        ap = np.asarray(mmff.gpu_atoms)
+        ap[1, 5, :3] = np.nan   # inject NaN directly into replica 1 row 5 — tests the detection machinery (evalVFs must abort with replica+atom), not physical divergence
+        mmff.upload(False, False, True)
     t0 = time.perf_counter()
     ndone = mmff.run(nsteps, dt=0.1, Fconv=Fconv, iParalel=2)
     wall = time.perf_counter() - t0
+    if os.environ.get('THERMO'):
+        mmff.download(True, True)   # run() downloads atoms/forces only — thermostat test needs actual GPU velocities
     ap = np.asarray(mmff.gpu_atoms).copy()
     fa = np.asarray(mmff.gpu_aforces).copy()
-    np.savez(outprefix, apos=ap, aforce=fa, ndone=ndone, wall=wall)
+    av = np.asarray(mmff.gpu_avel).copy()
+    np.savez(outprefix, apos=ap, aforce=fa, avel=av, ndone=ndone, wall=wall)
     print(f"WORKER mode={mode} nsteps={nsteps} ndone={ndone} wall={wall:.3f}s -> {outprefix}.npz")
 
 
 def run_worker(mode, nsteps, nSys, tag, seed=1, Fconv=0.0):
     out = os.path.join(OUT, f'prod_{tag}')
     cmd = [sys.executable, os.path.abspath(__file__), 'worker', str(mode), str(nsteps), str(nSys), out, str(seed), str(Fconv)]
-    r = subprocess.run(cmd, capture_output=True, text=True, cwd=HERE)
+    r = subprocess.run(cmd, capture_output=True, text=True, cwd=HERE, env={**os.environ})
     if r.returncode != 0 or not os.path.exists(out + '.npz'):
         print(f"WORKER FAILED mode={mode} tag={tag}:\nSTDOUT tail:\n" + '\n'.join(r.stdout.splitlines()[-15:]) + "\nSTDERR tail:\n" + '\n'.join(r.stderr.splitlines()[-8:]))
         raise RuntimeError(f"worker failed mode={mode}")
@@ -117,6 +133,72 @@ def main():
     ok3 = conv and fmax < 0.05
     print("TEST3:", "PASS" if ok3 else "FAIL")
 
+    # ---- TEST5: thermal chunking invariance — thermostat on, same total steps at nPerVFs 1/10/100 must give
+    # bit-identical positions (noise keyed to absolute step counter nloop; thermostatted systems skip FIRE adaptation) ----
+    os.environ['THERMO'] = '1'
+    try:
+        ps = {}
+        for nvf in (1, 10, 100):
+            os.environ['NPERVFS'] = str(nvf)
+            ps[nvf] = run_worker(1, 100, NS, f't5_nvf{nvf}')['apos']
+        d1 = np.abs(ps[1][:, :, :3] - ps[10][:, :, :3]).max()
+        d2 = np.abs(ps[1][:, :, :3] - ps[100][:, :, :3]).max()
+        print(f"TEST5 CHUNKING INVARIANCE (thermostatted 100 steps): |dp| nvf1-vs-10={d1:.2e}, nvf1-vs-100={d2:.2e}")
+        ok5 = (d1 == 0.0) and (d2 == 0.0)
+    finally:
+        os.environ.pop('THERMO', None); os.environ.pop('NPERVFS', None)
+    print("TEST5:", "PASS" if ok5 else "FAIL")
+
+    # ---- TEST6: kinetic temperature at 1024 replicas, 300K thermostat ----
+    os.environ['THERMO'] = '1'
+    try:
+        d = run_worker(1, 2000, 1024, 't6_tkin')
+    finally:
+        os.environ.pop('THERMO', None)
+    av = d['avel']
+    # DOF-corrected kinetic temperature: atom rows have 3 kinetic DOF, pi rows only 2 (velocities live on the unit-sphere
+    # tangent plane — the mover projects out the radial component). Measured: tiled AND replica paths both read exactly
+    # 300.1K on atoms and ~196K=300*(2/3) on pi rows — the thermostat is exact; naive all-rows averaging (261K) was a
+    # measurement-definition error, not a thermostat bug.
+    natoms_r = 37   # xylitol production natoms — atom rows are [0:natoms)
+    v2 = (av[:, :, :3] ** 2).sum(-1)
+    kB = 8.617333262145e-5
+    Ta = float(v2[:, :natoms_r].mean() / 3.0 / kB)
+    Tp = float(v2[:, natoms_r:].mean() / 2.0 / kB)   # 2 tangent DOF
+    Tkin = Ta
+    print(f"TEST6 THERMOSTAT 1024 replicas x 2000 steps: Tkin(atoms)={Ta:.1f} K  Tkin(pi,2DOF)={Tp:.1f} K (target 300 +- 10)")
+    ok6 = abs(Tkin - 300.0) < 10.0
+    print("TEST6:", "PASS" if ok6 else "FAIL")
+
+    # ---- TEST7: NaN abort — massively overlapping atoms in replica 1 must abort loudly (nonzero exit) ----
+    os.environ['HUGE_DISTORT'] = '1'
+    try:
+        out = os.path.join(OUT, 't7_nan')
+        cmd = [sys.executable, os.path.abspath(__file__), 'worker', '1', '50', '4', out, '1', '0.0']
+        r = subprocess.run(cmd, capture_output=True, text=True, cwd=HERE, env={**os.environ})
+        aborted = (r.returncode != 0) and ('nonfinite' in (r.stdout + r.stderr).lower() or 'NaN' in (r.stdout + r.stderr))
+        msg = (r.stdout + r.stderr)
+        import re as _re
+        m = _re.search(r'nonfinite[^\n]*replica[^\n]*', msg, _re.IGNORECASE)
+        print(f"TEST7 NaN ABORT: returncode={r.returncode}, message excerpt: {(m.group(0)[:120] if m else 'none found')}")
+        ok7 = aborted
+    finally:
+        os.environ.pop('HUGE_DISTORT', None)
+    print("TEST7:", "PASS" if ok7 else "FAIL")
+
+    # ---- TEST8: per-replica charges — forces must still match tiled path (REQs/srParams are per-replica by design) ----
+    os.environ['CHARGE_RAND'] = '1'
+    try:
+        a = run_worker(0, 1, NS, 't8_tiled')
+        b = run_worker(1, 1, NS, 't8_replica')
+    finally:
+        os.environ.pop('CHARGE_RAND', None)
+    dF = np.linalg.norm(b['aforce'][:, :, :3] - a['aforce'][:, :, :3], axis=2)
+    scale = np.linalg.norm(a['aforce'][:, :, :3], axis=2).max()
+    print(f"TEST8 PER-REPLICA CHARGES 1-step force parity: max|dF|={dF.max():.3e} (scale {scale:.1f})")
+    ok8 = dF.max() / scale < 1e-5
+    print("TEST8:", "PASS" if ok8 else "FAIL")
+
     # ---- TEST4: throughput at 8192 replicas (the design-doc scale; ~46 MB state — trivial for GPU) ----
     # NOTE: speedup here is ~2.6x, below the 3.2-4x python-experiment figure, because production xylitol carries
     # nnode=22 vs the harness 15 — the 7 one-neighbor carbon-H nodes (no angular terms possible, documented waste)
@@ -134,8 +216,8 @@ def main():
     print("TEST4:", "PASS" if ok4 else "FAIL", "(design target 3x pending nnode cap)" if speedup < 3.0 else "")
 
     print()
-    print(f"=== BATTERY {'PASS' if (ok1 and ok2 and ok3 and ok4) else 'FAIL'} ===")
-    return 0 if (ok1 and ok2 and ok3 and ok4) else 1
+    print(f"=== BATTERY {'PASS' if all([ok1,ok2,ok3,ok4,ok5,ok6,ok7,ok8]) else 'FAIL'} ===")
+    return 0 if all([ok1,ok2,ok3,ok4,ok5,ok6,ok7,ok8]) else 1
 
 
 if __name__ == '__main__':
