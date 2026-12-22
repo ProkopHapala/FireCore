@@ -642,7 +642,16 @@ class MMFF:
                     else:
                         self.Ksp[ia, k] = 0.0
                     if atom_type.Kpp > 0 and jtyp.Kpp > 0:
-                        self.Kpp[ia, k] = np.sqrt(atom_type.Kpp * jtyp.Kpp) * Ksp_Scale
+                        kppv = np.sqrt(atom_type.Kpp * jtyp.Kpp) * Ksp_Scale
+                        # third review 2026-12-22 (mirror of the C++ MMFFBuilder guard): pi-pi terms are meaningful only
+                        # when BOTH endpoints can conjugate (npi>0 or lone pairs ne>0); nonzero otherwise is a type-table
+                        # data error (Paolo C_3 Kpp=1.3 copied from C_R — false 3.9 eV terms on saturated C-C bonds).
+                        ne_i = int(getattr(atom_type, 'nepair', 0)); ne_j = int(getattr(jtyp, 'nepair', 0))
+                        npi_j = max(int(getattr(jtyp, 'npi', 0)), int(npi_list[int(ngi[k])]) if 0 <= int(ngi[k]) < len(npi_list) else 0)
+                        oki = (conf_npi > 0) or (ne_i > 0); okj = (npi_j > 0) or (ne_j > 0)
+                        if not (oki and okj):
+                            raise ValueError(f"Kpp guard: bond {ia}-{int(ngi[k])} ({atom_type.name}-{jtyp.name}) nonzero pi-pi {kppv} but an endpoint cannot conjugate (npi/ne: i={conf_npi}/{ne_i} j={npi_j}/{ne_j}) — type-table data error")
+                        self.Kpp[ia, k] = kppv
                     else:
                         self.Kpp[ia, k] = 0.0
 

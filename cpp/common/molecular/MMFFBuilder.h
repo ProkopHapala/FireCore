@@ -4036,6 +4036,20 @@ void toMMFFsp3_loc( MMFFsp3_loc& ff, bool bRealloc=true, bool bEPairs=true, bool
                     int nej  = getAtom_ne (ja);
                     int npij = getAtom_npi(ja);
                     Kpp[k]   = sqrt( atyp.Kpp * jtyp.Kpp )*Ksp_Scale;
+                    // third review 2026-12-22: pi-pi planarization terms are meaningful only when BOTH endpoints can
+                    // conjugate — i.e. each carries pi orbitals (npi>0) or lone pairs (ne>0). A nonzero Kpp on any other
+                    // bond is a type-table data error, not physics: Paolo's C_3 Kpp=1.3 (copied from C_R in the original
+                    // bundle) put false 3.9 eV two-well terms on every saturated C-C bond and 2.16 eV on C-O, locking
+                    // xylitol/diacid torsions and corrupting Boltzmann statistics. Abort loudly rather than silently zero.
+                    if( Kpp[k]!=0.0 ){
+                        const bool oki = (conf.npi>0)||(ne_type>0);
+                        const bool okj = (npij    >0)||(nej     >0);
+                        if( !oki || !okj ){
+                            printf( "ERROR assign_atomtypes_or_whatever Kpp: bond %i-%i (%s-%s) gets nonzero pi-pi term %g but %s endpoint cannot conjugate (npi=%i,ne=%i) — type-table Kpp data error => Exit()\n",
+                                ia, ja, atyp.name, jtyp.name, Kpp[k], oki?"j":"i", oki?npij:conf.npi, oki?nej:ne_type );
+                            exit(EXIT_FAILURE);
+                        }
+                    }
                 }
 
                 // makeConfGeom has no nb==4 branch — when PN already inserted epairs, conf.nbond can be 4 and
