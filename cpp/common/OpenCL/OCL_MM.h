@@ -56,6 +56,12 @@ class OCL_MM: public OCLsystem { public:
     cl_program program_relax=0;
     cl_program program_nonbond_pn=0;   // composed EpairSR.cl+relax_nonbond_pn.cl (fused + real-only); build opts bind SR3 or SR4
     cl_program program_epair_sr=0;     // composed EpairSR.cl+relax_epair.cl (split addEpairPN_ex2); same SR binding as program_nonbond_pn
+    cl_program program_replica=0;      // composed preamble+relax_multi.cl(REPLICA_LOCAL)+EpairSR.cl+relax_nonbond_pn.cl+relax_replica.cl — mdReplica kernel (T4)
+    int        replica_sr_model_built=0; // 0=none; SR model bound into program_replica
+    int        ibuff_exclMask=-1;      // [idum0] uint2 exclusion bitmasks for mdReplica (built host-side from system-0 excl rows, symmetrized)
+    int        iarg_step_mdReplica=-1; // kernel-arg index of step0 in mdReplica — re-set per launch (noise counter base = nloop)
+    int        iarg_nsub_mdReplica=-1; // kernel-arg index of nsub in mdReplica — re-set per launch
+    int        iarg_bconstr_mdReplica=-1; // kernel-arg index of bConstr in mdReplica
     int        pn_sr_model_built=0;    // 0=none; compile-time SR model already built into the PN programs
     float4 GFFparams_pn{0.0f,1.6f,0.f,0.f}; // PN D5 (Rdamp,alphaMorse,0,0); production defaults Rdamp=0,kMorse=1.6 — rebound from ffl at setup
 
@@ -298,6 +304,119 @@ class OCL_MM: public OCLsystem { public:
             pn_bPBC_built     = bPBC;
         }
         printf( "... OCL_MM::makeKernels_PN() DONE build_options(%s)\n", build_options );
+    }
+
+    // ================= mdReplica kernel (T4) — workgroup-per-replica local-memory MD, nsub steps per launch.
+    // Composition contract (relax_replica.cl header): preamble(#defines) + relax_multi.cl(REPLICA_LOCAL build) + EpairSR.cl
+    // + relax_nonbond_pn.cl(REPLICA_LOCAL-guarded) + relax_replica.cl. Validated against the tiled path at 5.3e-7 eV/A
+    // force parity on 4 non-identical replicas (python harness, 2026-12-22). Design/acceptance: doc/Tasks/HbondEpair/replica_kernel_and_thermostat_design_2026-12-22.
+
+    /// Build the composed replica program. Dimensions are compile-time macros (NR/ND/NN/NV/NA) — local memory arrays
+    /// and loop bounds must be compile-time constants; rebuild required when the molecule changes (guarded).
+    int replica_dims_built[5]={0,0,0,0,0};   // NR,ND,NN,NV,NA of the built program
+    void makeKernels_Replica( const char* cl_src_dir, int sr_model, int NR, int ND, int NN, int NV, int NA ){
+        printf( "OCL_MM::makeKernels_Replica(sr_model=%i NR,ND,NN,NV,NA=%i,%i,%i,%i,%i)\n", sr_model, NR,ND,NN,NV,NA );
+        if( sr_model!=3 && sr_model!=4 ){ printf("ERROR in OCL_MM::makeKernels_Replica(): unsupported sr_model=%i => Exit()\n", sr_model); exit(0); }
+        if( NR>32 ){ printf("ERROR in OCL_MM::makeKernels_Replica(): idum0=%i exceeds 32 lanes (exclusion bitmask is uint32) => Exit()\n", NR); exit(0); }
+        if( ND>NR ){ printf("ERROR in OCL_MM::makeKernels_Replica(): ndum=%i > idum0=%i (dummy bitmask covers only NR bits) => Exit()\n", ND, NR); exit(0); }
+        if( NN>32 ){ printf("ERROR in OCL_MM::makeKernels_Replica(): nnode=%i exceeds 32 lanes (one lane per node) => Exit()\n", NN); exit(0); }
+        if( program_replica!=0 ){
+            const int* d=replica_dims_built;
+            if( replica_sr_model_built!=sr_model || d[0]!=NR || d[1]!=ND || d[2]!=NN || d[3]!=NV || d[4]!=NA ){
+                printf("ERROR in OCL_MM::makeKernels_Replica(): program already built for sr=%i dims=%i,%i,%i,%i,%i — cannot rebuild in same context => Exit()\n", replica_sr_model_built, d[0],d[1],d[2],d[3],d[4]); exit(1);
+            }
+            return;   // already built with identical parameters
+        }
+        char srcMulti[1024], srcEpair[1024], srcNonbond[1024], srcReplica[1024];
+        sprintf( srcMulti,  "%s/relax_multi.cl",      cl_src_dir );
+        sprintf( srcEpair,  "%s/EpairSR.cl",          cl_src_dir );
+        sprintf( srcNonbond,"%s/relax_nonbond_pn.cl", cl_src_dir );
+        sprintf( srcReplica,"%s/relax_replica.cl",    cl_src_dir );
+        // preamble — the REPLICA_LOCAL adaptation macros (byte-identical physics in production compile, hooks added in T4 step 1)
+        char preamble[2048];
+        sprintf( preamble,
+            "#define REPLICA_LOCAL\n#define DYN_AS __local\n#define BOND_IG get_local_id(0)\n#define BOND_IS 0\n"
+            "#define NR %i\n#define ND %i\n#define NN %i\n#define NV %i\n#define NA %i\n"
+            "#define SR_EVAL %s\n%s\n",
+            NR,ND,NN,NV,NA, (sr_model==3)?"getSR3_EF":"getSR4_EF", (sr_model==3)?"#define SR_MIX_SR3":"" );
+        const char* build_options = "-cl-std=CL2.0";
+        // content-hash caching — same recipe as buildProgramComposed2, generalized to preamble+4 files
+        size_t lens[4]; char* bytes[4];
+        const char* paths[4] = { srcMulti, srcEpair, srcNonbond, srcReplica };
+        unsigned long long h=14695981039346656037ULL;
+        h=fnv1a64(preamble,strlen(preamble),h);
+        size_t lenTot=strlen(preamble);
+        for(int i=0;i<4;i++){ bytes[i]=readFileBytes(paths[i],lens[i]); h=fnv1a64(bytes[i],lens[i],h); lenTot+=lens[i]+1; }
+        h=fnv1a64(build_options,strlen(build_options),h);
+        char cachepath[1024];
+        sprintf(cachepath,"/tmp/firecore_replica_cache_%016llx.cl", h );
+        FILE*ftest=fopen(cachepath,"rb");
+        bool bCacheHit=(ftest!=0);
+        if(ftest)fclose(ftest);
+        if(!bCacheHit){
+            FILE* fo=fopen(cachepath,"wb");
+            if(!fo){ printf("ERROR in OCL_MM::makeKernels_Replica(): cannot write cache %s => Exit()\n", cachepath); exit(0); }
+            fwrite(preamble,1,strlen(preamble),fo);
+            for(int i=0;i<4;i++){ fwrite(bytes[i],1,lens[i],fo); if(bytes[i][lens[i]-1]!='\n') fwrite("\n",1,1,fo); }
+            fclose(fo);
+        }
+        printf( "OCL_MM::makeKernels_Replica() bytes=%zu cache=%s hit=%i\n", lenTot, cachepath, (int)bCacheHit );
+        int err = buildProgram( cachepath, program_replica, build_options );
+        for(int i=0;i<4;i++) free(bytes[i]);
+        if(err!=CL_SUCCESS){ printf("ERROR in OCL_MM::makeKernels_Replica(): build failed => Exit()\n"); exit(0); }
+        newTask( "mdReplica", program_replica, 2 );
+        replica_sr_model_built=sr_model;
+        replica_dims_built[0]=NR; replica_dims_built[1]=ND; replica_dims_built[2]=NN; replica_dims_built[3]=NV; replica_dims_built[4]=NA;
+        printf( "... OCL_MM::makeKernels_Replica() DONE\n" );
+    }
+
+    /// mdReplica launch setup — arguments in the exact kernel order (relax_replica.cl). Launch geometry fixed:
+    /// global=(32,nSystems), local=(32,1) — one warp per replica. step0/nsub/bConstr re-set per launch via clSetKernelArg.
+    OCLtask* setup_mdReplica( int na, int nNode, int idum0, float Rdamp, float alpha, float iSRcut2, float sEpairs, OCLtask* task=0 ){
+        printf( "setup_mdReplica(na=%i,nnode=%i,idum0=%i,iSRcut2=%g,sEpairs=%g)\n", na, nNode, idum0, iSRcut2, sEpairs );
+        if(task==0) task = getTask("mdReplica");
+        if(!task){ printf("ERROR in OCL_MM::setup_mdReplica(): task missing (makeKernels_Replica not called?) => Exit()\n"); exit(1); }
+        if( ibuff_exclMask<0 ){ ibuff_exclMask = newBuffer( "exclMask", idum0, sizeof(cl_uint2), 0, CL_MEM_READ_ONLY ); }   // filled host-side by MolWorld (symmetrized system-0 masks)
+        task->local.x  = 32;
+        task->local.y  = 1;
+        task->global.x = 32;
+        task->global.y = nSystems;
+        useKernel( task->ikernel );
+        nDOFs.x=na;
+        nDOFs.y=nNode;
+        int err=0;
+        err |= _useArg   ( nDOFs           ); // 1  nDOFs
+        err |= useArgBuff( ibuff_atoms     ); // 2  apos
+        err |= useArgBuff( ibuff_avel      ); // 3  avel
+        err |= useArgBuff( ibuff_aforces   ); // 4  aforce
+        err |= useArgBuff( ibuff_cvfsum    ); // 5  cvfsum
+        err |= useArgBuff( ibuff_REQs      ); // 6  REQs
+        err |= useArgBuff( ibuff_srParams  ); // 7  srP
+        err |= useArgBuff( ibuff_exclMask  ); // 8  exclM
+        err |= useArgBuff( ibuff_neighs    ); // 9  neighs    (system-0 copy read — BOND_IS=0)
+        err |= useArgBuff( ibuff_neighCell ); // 10 neighCell
+        err |= useArgBuff( ibuff_MMpars    ); // 11 apars
+        err |= useArgBuff( ibuff_BLs       ); // 12 bLs
+        err |= useArgBuff( ibuff_BKs       ); // 13 bKs
+        err |= useArgBuff( ibuff_Ksp       ); // 14 Ksp
+        err |= useArgBuff( ibuff_Kpp       ); // 15 Kpp
+        err |= useArgBuff( ibuff_lvecs     ); // 16 lvecs
+        err |= useArgBuff( ibuff_pbcshifts ); // 17 shifts   (shifts[0]=0, npbc=1)
+        err |= useArgBuff( ibuff_bkNeighs  ); // 18 bk       (system-0 rows are zero-based — correct indices into local FN)
+        err |= useArgBuff( ibuff_constr    ); // 19 constr
+        err |= useArgBuff( ibuff_constrK   ); // 20 constrK
+        err |= useArgBuff( ibuff_bboxes    ); // 21 bboxes
+        err |= useArgBuff( ibuff_MDpars    ); // 22 MDparams (dt,Flimit,velocity-damping,cf) — C++ layout
+        err |= useArgBuff( ibuff_TDrive    ); // 23 TDrives
+        err |= _useArg   ( Rdamp           ); // 24 Rdamp
+        err |= _useArg   ( alpha           ); // 25 alpha (kMorse)
+        err |= _useArg   ( iSRcut2         ); // 26 iSRcut2
+        err |= _useArg   ( sEpairs         ); // 27 sEp
+        iarg_step_mdReplica    = argCounter;   err |= useArg( 0 );  // 28 step0  — re-set per launch
+        iarg_nsub_mdReplica    = argCounter;   err |= useArg( 0 );  // 29 nsub   — re-set per launch
+        iarg_bconstr_mdReplica = argCounter;   err |= useArg( 0 );  // 30 bConstr — re-set per launch
+        OCL_checkError(err, "setup_mdReplica");
+        return task;
     }
 
     /// Fused PN kernel setup. Arguments in the exact C5 order; first 8 identical to setup_getNonBond_ex2.

@@ -2,6 +2,7 @@
 // Legacy comparator provenance: cpp/common_resources/cl/relax_multi.cl::getNonBond_ex2 and getLJQH.
 // D5 real-real law provenance: doc/Tasks/HbondEpair/task_master.md contract v4, section C2.
 
+#ifndef REPLICA_LOCAL   // REPLICA_LOCAL composition: relax_multi.cl compiled before this file already provides cl_Mat3/float4Zero/float3Zero/COULOMB_CONST/EXCL_MAX
 typedef struct __attribute__ ((packed)){
     float4 a;
     float4 b;
@@ -15,6 +16,7 @@ typedef struct __attribute__ ((packed)){
 #define COULOMB_CONST 14.3996448915f       // [ eV*Ang/e^2 ]
 #define float4Zero  (float4){0.f,0.f,0.f,0.f}
 #define float3Zero  (float3){0.f,0.f,0.f}
+#endif // REPLICA_LOCAL (header typedef/macros)
 
 // Legacy device pair law copied from relax_multi.cl::getLJQH; REQ.x is additive radius, REQ.yz are multiplicative epsilon-root and charge products. REQ.w is intentionally unused by this legacy kernel.
 inline float4 getLJQH_legacy_pn( float3 dp, float4 REQ, float4 GFFParams ){
@@ -59,6 +61,7 @@ inline float4 getRealRealD5_pn( float3 dp, float4 REQ, float4 GFFParams ){
     return (float4){ dp*fr, EMorse+Ec };
 }
 
+#ifndef REPLICA_LOCAL   // tiled-traversal kernels are not part of the replica build — mdReplica has its own rotation pair loop
 // Shared corrected tiled traversal. All lanes, including padded and inactive destination lanes, execute every tile iteration and both barriers.
 // The launch contract is local x=32, y=1; global x is rounded up to 32 and global y is the system count. jlimit is uniform within each workgroup.
 // Exclusion rows are sorted by atom id. Entries outside the source range cannot be candidates in a range-limited pass and are skipped before comparison.
@@ -484,3 +487,4 @@ __kernel void getNonBondPN_ex2(
     if(bActiveDest){ aforce[iav] = fe; }
 }
 #endif
+#endif // REPLICA_LOCAL (traversal kernels)

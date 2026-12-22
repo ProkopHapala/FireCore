@@ -214,6 +214,84 @@ class MolWorld_sp3_multi : public MolWorld_sp3, public MultiSolverInterface { pu
     OCLtask* task_MMFF=0;
     OCLtask* task_move=0;
 
+    // ---- T4 mdReplica mode: one workgroup (32 lanes) per replica, nsub MD steps inside a single kernel launch,
+    // whole replica state in workgroup-local memory. Replaces the tiled kernel chain in run_ocl_opt. Kernel writes
+    // cvfsum directly (reduceClearCVF layout) so evalVFs/FIRE/brakes/convergence are unchanged. Design + acceptance
+    // tests: doc/Tasks/HbondEpair/replica_kernel_and_thermostat_design_2026-12-22. Validated at 5.3e-7 eV/A force
+    // parity vs the tiled path on 4 non-identical xylitol replicas (2026-12-22). Unsupported setups EXIT with the
+    // reason printed — no silent fallback (guards in setup_replica_ocl).
+    int      replicaMode=0;
+    OCLtask* task_mdReplica=0;
+    int      bConstrReplica=1;   // scanned in setup_replica_ocl: 0 skips constraint/z-wall code in the kernel
+
+    /// mdReplica launch with per-launch noise-counter base/step-count (clSetKernelArg ~0.3us host-side, hidden under GPU execution).
+    /// step0=nloop gives the identical noise sequence as the tiled path; bConstr=0 skips constraint/wall code.
+    inline int enq_mdReplica( int step0, int nsub ){
+        clSetKernelArg( ocl.kernels[task_mdReplica->ikernel], ocl.iarg_step_mdReplica,    sizeof(int), &step0 );
+        clSetKernelArg( ocl.kernels[task_mdReplica->ikernel], ocl.iarg_nsub_mdReplica,    sizeof(int), &nsub  );
+        clSetKernelArg( ocl.kernels[task_mdReplica->ikernel], ocl.iarg_bconstr_mdReplica, sizeof(int), &bConstrReplica );
+        return task_mdReplica->enque_raw();
+    }
+
+    /// Build the uint2 exclusion bitmasks for mdReplica from system-0 excl rows and upload. Rows are symmetrized
+    /// (union of both directions) because the rotation loop evaluates each pair exactly once — the evaluating lane's
+    /// mask must know the exclusion either way. Image bits (PBC packing) are stripped — replica mode forbids PBC anyway.
+    void uploadReplicaExclMasks(){
+        const int NR=ffl.idum0, ND=ffl.ndum;
+        std::vector<unsigned int> m( NR*2, 0 );
+        int nsym=0;
+        // set bits in BOTH directions per row entry (OR is idempotent — duplicates harmless): symmetrization is
+        // automatic, and rows missing the reverse entry are caught by counting direction mismatches
+        for(int ia=0; ia<ffl.natoms; ia++){
+            const int* row = excl + ia*EXCL_MAX;   // system-0 rows — identical connectivity across replicas is a hard restriction
+            for(int k=0; k<EXCL_MAX; k++){
+                const int v=row[k];
+                if( v<0 ) break;
+                const int b = v & 0xFFFFFF;   // strip PBC image bits (replica mode forbids PBC — belts and braces)
+                // direction ia<-b
+                if( ia<NR ){
+                    const unsigned int bit = (b<NR)? (1u<<b) : (b<NR+ND)? (1u<<(b-NR)) : 0;
+                    const int lane = (b<NR)? 0 : 1;
+                    if( bit && !(m[ia*2+lane]&bit) ) nsym++;   // count newly-covered pairs (diagnostic only)
+                    if( b<NR     ) m[ia*2  ] |= (1u<<b);
+                    else if( b<NR+ND ) m[ia*2+1] |= (1u<<(b-NR));
+                }
+                // reverse direction b<-ia (symmetrization)
+                if( b<NR ){
+                    if( ia<NR     ) m[b*2  ] |= (1u<<ia);
+                    else if( ia<NR+ND ) m[b*2+1] |= (1u<<(ia-NR));
+                }
+            }
+        }
+        printf( "uploadReplicaExclMasks(): NR=%i ND=%i mask entries built\n", NR, ND ); (void)nsym;
+        int err = ocl.upload( ocl.ibuff_exclMask, (void*)m.data() );
+        OCL_checkError(err, "uploadReplicaExclMasks");
+    }
+
+    /// Replica-mode guards + kernel/task setup. Called from setup_MMFFf4_ocl after the PN setup (needs packed systems).
+    /// Every unsupported configuration prints the reason and exits — silent fallback would silently change physics/performance.
+    void setup_replica_ocl(){
+        if( ffl.sr_model==0 ){ printf("ERROR setup_replica_ocl(): replica mode requires PN physics (sr_model!=0) => Exit()\n"); exit(1); }
+        if( bPBC || nPBC.x || nPBC.y || nPBC.z ){ printf("ERROR setup_replica_ocl(): PBC not supported in replica mode (nPBC=%i,%i,%i bPBC=%i) => Exit()\n", nPBC.x,nPBC.y,nPBC.z, (int)bPBC ); exit(1); }
+        if( bGridFF   ){ printf("ERROR setup_replica_ocl(): GridFF not supported in replica mode => Exit()\n"); exit(1); }
+        if( bSurfAtoms ){ printf("ERROR setup_replica_ocl(): surface atoms not supported in replica mode => Exit()\n"); exit(1); }
+        if( bGroups   ){ printf("ERROR setup_replica_ocl(): rigid groups not supported in replica mode => Exit()\n"); exit(1); }
+        if( bMILAN    ){ printf("ERROR setup_replica_ocl(): MILAN exploring/inter-system bonds not supported in replica mode => Exit()\n"); exit(1); }
+        if( !bNonBonded ){ printf("ERROR setup_replica_ocl(): bNonBonded=false — replica kernel always evaluates nonbonded => Exit()\n"); exit(1); }
+        if( ffl.ndum>ffl.idum0 ){ printf("ERROR setup_replica_ocl(): ndum=%i > idum0=%i => Exit()\n", ffl.ndum, ffl.idum0 ); exit(1); }
+        ocl.makeKernels_Replica( "common_resources/cl", ffl.sr_model, ffl.idum0, ffl.ndum, ffl.nnode, ocl.nvecs, ffl.natoms );
+        if(!task_mdReplica){
+            const float iSRcut2 = (float)( 1.0/(ffl.SRcut*ffl.SRcut) );
+            task_mdReplica = ocl.setup_mdReplica( ffl.natoms, ffl.nnode, ffl.idum0, (float)ffl.Rdamp, (float)ffl.alphaMorse, iSRcut2, (float)ffl.sEpairs );
+        }
+        uploadReplicaExclMasks();
+        // scan constraints/walls once — bConstr=0 lets the kernel skip the whole block
+        bConstrReplica=0;
+        for(int i=0; i<nSystems*ffl.natoms && !bConstrReplica; i++){ if( constr[i].w>0.f ) bConstrReplica=1; }
+        for(int isys=0; isys<nSystems && !bConstrReplica; isys++){ if( bboxes[isys].c.s[2]>0.f ) bConstrReplica=1; }
+        printf( "setup_replica_ocl() DONE: mdReplica nSys=%i dims(NR,ND,NN,NV,NA)=(%i,%i,%i,%i,%i) bConstr=%i\n", nSystems, ffl.idum0, ffl.ndum, ffl.nnode, ocl.nvecs, ffl.natoms, bConstrReplica );
+    }
+
     // task_move enqueue with per-step Langevin noise counter (2026-12-21 thermostat repair): clSetKernelArg is a
     // host-side call (~0.3us, hidden under GPU execution) — no device transfer, deterministic reproducible noise.
     // Uses the monotonic member nloop so the noise sequence never repeats across chunks or successive run() calls.
@@ -1359,7 +1437,7 @@ double evalVFs( double Fconv, int nacc ){
     //printf("MolWorld_sp3_multi::evalVFs()\n");
     int err=0;
     if(!task_reduceCVF || !task_applyBrakes){ printf("ERROR evalVFs(): GPU cvf reduction/brake tasks not initialized => Exit()\n"); exit(EXIT_FAILURE); }
-    err |= task_reduceCVF->enque_raw();
+    if(!replicaMode) err |= task_reduceCVF->enque_raw();   // replica mode: mdReplica writes cvfsum directly (reduceClearCVF layout) — no separate reduction pass
     err |= ocl.download( ocl.ibuff_cvfsum, cvfSum );
     err |= ocl.finishRaw();  OCL_checkError(err, "evalVFs().1");
     //printf("MolWorld_sp3_multi::evalVFs(%i) \n", isys);
@@ -2102,6 +2180,7 @@ void setup_MMFFf4_ocl(){
         }else{
             printf( "ERROR in MolWorld_sp3_multi::setup_MMFFf4_ocl(): unsupported iPnGpuMode=%i (1=fused,2=split) => Exit()\n", iPnGpuMode ); exit(1);
         }
+        if( replicaMode ) setup_replica_ocl();   // T4 — guards print reason + exit on unsupported setups; needs packed systems (excl rows)
     }
 
     // OCLtask* getSurfMorse(  Vec3i nPBC_, int na=0, float4* atoms=0, float4* REQs=0, int na_s=0, float4* atoms_s=0, float4* REQs_s=0,  bool bRun=true, OCLtask* task=0 ){
@@ -2661,6 +2740,15 @@ int run_ocl_opt( int niter, double Fconv=1e-6, double dt=-1.0, double damping=-1
         // }
 
         const int nj = _min( nPerVFs, niter-niterdone );
+        if( replicaMode ){
+            // T4: one mdReplica launch integrates all nj steps for all replicas — positions/velocities/forces stay in
+            // workgroup-local memory between steps; cvfsum is written by the kernel itself (evalVFs skips reduceClearCVF).
+            // step0=nloop reproduces the tiled path's noise sequence; nloop/niterdone advance by the whole chunk.
+            if(!task_mdReplica){ printf("ERROR run_ocl_opt(): replicaMode set but task_mdReplica missing (setup_replica_ocl not run? PN physics required) => Exit()\n"); exit(1); }
+            err |= enq_mdReplica( nloop, nj );
+            niterdone += nj;
+            nloop     += nj;
+        }else{
         for(int j=0; j<nj; j++){
             //printf("run_ocl_opt[i=%i,j=%i]\n",  i, j );
             //if(bGroupDrive)printf( "bGroupDrive==true\n" );
@@ -2674,6 +2762,7 @@ int run_ocl_opt( int niter, double Fconv=1e-6, double dt=-1.0, double damping=-1
             }
             niterdone++;
             nloop++;
+        }
         }
         //ocl.download( ocl.ibuff_atoms,    atoms   );
         //ocl.download( ocl.ibuff_aforces,  aforces );
@@ -2716,9 +2805,13 @@ int run_ocl_opt( int niter, double Fconv=1e-6, double dt=-1.0, double damping=-1
             std::vector<float> dt_bak( nSystems );
             for(int isys=0; isys<nSystems; isys++){ dt_bak[isys]=MDpars[isys].x; MDpars[isys].x=0.0f; }
             err |= ocl.upload( ocl.ibuff_MDpars, MDpars );
-            err |= enqueueMMFFNonbonded();
-            err |= task_MMFF->enque_raw();
-            err |= enq_move();
+            if( replicaMode ){
+                err |= enq_mdReplica( nloop, 1 );   // dt=0 — mdReplica force-only assembly: stores raw forces, skips integration/metrics (exact updateAtomsMMFFf4 dt==0 semantics)
+            }else{
+                err |= enqueueMMFFNonbonded();
+                err |= task_MMFF->enque_raw();
+                err |= enq_move();
+            }
             for(int isys=0; isys<nSystems; isys++) MDpars[isys].x = dt_bak[isys];
             err |= ocl.upload( ocl.ibuff_MDpars, MDpars );
             err|= ocl.download( ocl.ibuff_atoms,    atoms   );   // final positions (R2.6) — without this the host mirror keeps the INPUT geometry

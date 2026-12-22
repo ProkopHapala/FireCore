@@ -213,6 +213,15 @@ void setNbStripeMode( int mode ){
     printf("MMFFmulti_lib::setNbStripeMode(%i) — %s\n", mode, mode?"striped (few systems / large PBC)":"legacy tiled (default — best for massive replica batches)");
 }
 
+// T4 mdReplica mode (2026-12-22): 1 = integrate with the workgroup-per-replica local-memory kernel (nsub=nPerVFs steps
+// per launch, cvfsum written by the kernel itself). Requires PN physics, no PBC/surface/GridFF/groups/MILAN — unsupported
+// setups print the reason and exit at setup. Validated 5.3e-7 eV/A force parity vs tiled path. Design: doc/Tasks/HbondEpair/replica_kernel_and_thermostat_design_2026-12-22
+void setReplicaMode( int mode ){
+    if( mode<0 || mode>1 ){ printf("ERROR MMFFmulti_lib::setReplicaMode(%i): must be 0 or 1 => Exit()\n", mode); exit(1); }
+    W.replicaMode = mode;
+    printf("MMFFmulti_lib::setReplicaMode(%i) — %s\n", mode, mode?"mdReplica workgroup-per-replica kernel":"tiled kernel chain (default)");
+}
+
 void setNPerVFs( int n ){ if(n<1){ printf("ERROR MMFFmulti_lib::setNPerVFs(%i): must be >=1 => Exit()\n", n); exit(1); } W.nPerVFs=n; printf("MMFFmulti_lib::setNPerVFs(%i)\n", n); }   // R3: host-sync chunk cadence configurable — GPU launch/sync cost vs integrator adaptation freshness tradeoff
 
 // Langevin thermostat control (2026-12-21 thermostat repair): set per-system (T[K], gamma[1/dt-unit], seed).

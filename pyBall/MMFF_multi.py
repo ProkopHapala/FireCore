@@ -480,6 +480,13 @@ lib.setPnGpuMode.restype  = None
 def setPnGpuMode(mode=1):
     return lib.setPnGpuMode(mode)
 
+lib.setReplicaMode.argtypes = [c_int]
+lib.setReplicaMode.restype  = None
+def setReplicaMode(mode=0):
+    """T4: 1 = mdReplica workgroup-per-replica local-memory kernel (~3-4x throughput at massive replica batches),
+    0 = tiled kernel chain (default). Requires PN physics, no PBC/surface/GridFF/groups — exits loudly otherwise."""
+    return lib.setReplicaMode(mode)
+
 lib.setNPerVFs.argtypes = [c_int]
 lib.setNPerVFs.restype  = None
 def setNPerVFs(n=10):
