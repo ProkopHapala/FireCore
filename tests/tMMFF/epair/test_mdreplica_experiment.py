@@ -388,17 +388,35 @@ def cmd_bench(nSys=1024, nsub=100):
     print("MDREPLICA_BENCH DONE")
 
 
+def xylitol_torsions():
+    """Heavy-atom torsion definitions for xylitol, from the xyz elements + harness bond list."""
+    from epair_system import load_fragment
+    from paolo_sr import load_paolo_atom_types
+    atom_types = load_paolo_atom_types(repo)
+    XY = os.path.join(this_dir, 'Paolos_Data', 'mol_xyzs_scale', 'xylitol_paolo.xyz')
+    fr = load_fragment(XY, atom_types)
+    els = [ln.split()[0] for ln in open(XY).readlines()[2:] if len(ln.split()) >= 4]
+    z = np.array([1 if e == 'H' else 8 for e in els], dtype=np.int32)   # only Z>1 matters (heavy)
+    from sampling_stats import heavy_torsions_from_bonds
+    tors = heavy_torsions_from_bonds(np.asarray(fr['bonds']), z)
+    return tors
+
+
 def cmd_thermal(nSys=1024, nsub=10, nlaunch=200):
-    """T5: real thermal sampling benchmark — thermostat ON at 300 K.
-    Measures: replica-steps/s, kinetic temperature of real atoms, and the decorrelation time of a
-    collective coordinate (end-to-end distance of the carbon backbone) -> INDEPENDENT SAMPLES per second,
-    which is the only meaningful throughput metric for sampling (review 2026-12-22)."""
+    """T5/N4: honest thermal sampling benchmark — thermostat ON at 300 K.
+    Metric per next_steps_after_T4 N4 (2026-12-22): observables are cos/sin of ALL heavy-atom torsions;
+    global mean/variance over all replicas and times (never per-replica means); NOT CONVERGED reported
+    when correlation does not die within a third of the run; speed reported with AND without downloads."""
+    import sampling_stats as ss
     mm, info = build_xylitol()
     bc = info['bconfig']
-    nvec, natoms = int(mm.nvecs), int(mm.natoms)
-    NR, ND = int(mm.idum0), int(mm.ndum)
-    est_mb = nSys * nvec * 16 * 8 / 1e6
-    print(f"thermal bench: nSys={nSys} nsub={nsub} nlaunch={nlaunch} ({nsub*nlaunch} steps/replica) — footprint ~{est_mb:.0f} MB")
+    nvec = int(mm.nvecs)
+    NR = int(mm.idum0)
+    ND = int(mm.ndum)
+    tors = xylitol_torsions()
+    ntors = len(tors)
+    est_series_mb = nlaunch * nSys * ntors * 2 * 4 / 1e6
+    print(f"thermal bench: nSys={nSys} nsub={nsub} nlaunch={nlaunch} ({nsub*nlaunch} steps/replica) — {ntors} heavy torsions, series {est_series_mb:.0f} MB")
     md = setup_harness(mm, bc, nSys)
     replicate_params(md, nSys)
     prg, dims = compile_replica(md, mm, bc)
@@ -411,52 +429,67 @@ def cmd_thermal(nSys=1024, nsub=10, nlaunch=200):
     md.toGPU('MDparams', np.tile(np.array([dt, 1.0, 1000.0, 1.0], dtype=np.float32), nSys))
     md.set_langevin(300.0, 0.1)
 
-    # equilibrate: 500 steps
     for i in range(50):
         launch_replica(md, prg, excl_buf, shifts_buf, nSys, 10, i*10, 1, bc)
 
-    # measurement: nlaunch launches of nsub steps; download positions each launch for the observable
-    # collective coordinate: distance between first and last real atom (backbone end-to-end)
-    i0a, i1a = 0, NR - 1
-    series = np.zeros((nlaunch, nSys), dtype=np.float32)   # memory: nlaunch*nSys*4B — bounded: 200*8192*4 = 6.5 MB max
-    t0 = time.perf_counter()
+    # --- raw speed WITHOUT downloads (pure kernel throughput) ---
     step0 = 500
+    t0 = time.perf_counter()
+    for il in range(nlaunch):
+        launch_replica(md, prg, excl_buf, shifts_buf, nSys, nsub, step0, 1, bc)
+        step0 += nsub
+    md.queue.finish()
+    wall_nodl = time.perf_counter() - t0
+    rsps_nodl = nSys * nsub * nlaunch / wall_nodl
+
+    # --- measurement pass WITH downloads: collect torsion cos/sin per launch ---
+    series = np.zeros((nlaunch, nSys, ntors, 2), dtype=np.float32)
+    t0 = time.perf_counter()
     for il in range(nlaunch):
         launch_replica(md, prg, excl_buf, shifts_buf, nSys, nsub, step0, 1, bc)
         step0 += nsub
         apos = md.download_buf('apos').astype(np.float32).reshape(nSys, nvec, 4)
-        d = apos[:, i1a, :3] - apos[:, i0a, :3]
-        series[il] = np.linalg.norm(d, axis=1)
-    wall = time.perf_counter() - t0
+        series[il] = ss.torsion_cos_sin(apos[:, :NR, :3], tors)
+    md.queue.finish()
+    wall_dl = time.perf_counter() - t0
+    rsps_dl = nSys * nsub * nlaunch / wall_dl
     total_steps = nsub * nlaunch
-    rsps = nSys * total_steps / wall
 
-    # kinetic temperature from final velocities (real atoms only)
+    # kinetic temperature — atom rows 3 DOF (pi rows have 2 tangent DOF — N3 battery lesson; atoms are the physical T)
     avel = md.download_buf('avel').astype(np.float32).reshape(nSys, nvec, 4)
     v2 = (avel[:, :NR, :3]**2).sum(-1)
     Tkin = float(v2.mean() / 3.0 / 8.617333262145e-5)
 
-    # autocorrelation time of the end-to-end distance, in steps (per-replica, then median)
-    x = series - series.mean(axis=0, keepdims=True)
-    var = (x**2).mean(axis=0) + 1e-12
-    # average normalized autocorrelation over replicas (linalg-free, bounded sizes)
-    nlag = min(nlaunch // 4, 100)
-    ac = np.zeros(nlag)
-    for lag in range(nlag):
-        ac[lag] = float((x[:nlaunch-lag] * x[lag:]).mean() / var.mean())
-    # integrated autocorrelation time (cut at first negative)
-    tau = 0.0
-    for lag in range(1, nlag):
-        if ac[lag] <= 0: break
-        tau += ac[lag]
-    tau_steps = (1.0 + 2.0 * tau) * nsub   # in MD steps
-    indep_per_replica = total_steps / max(tau_steps, nsub)
-    isps = rsps / max(tau_steps, 1.0)
-    print(f"mdReplica thermal: {wall:.1f}s wall for {total_steps} steps x {nSys} replicas = {rsps/1e6:.2f} M replica-steps/s")
-    print(f"kinetic T (real atoms, final frame): {Tkin:.1f} K (target 300)")
-    print(f"end-to-end autocorr time: {tau_steps:.0f} steps ({tau_steps*dt:.1f} time units) | independent samples: {isps/1e6:.2f} M/s ({indep_per_replica:.1f} per replica in this run)")
-    print(f"autocorr[lag in launches]: {[round(float(a),2) for a in ac[:10]]}")
-    print("MDREPLICA_THERMAL DONE")
+    # --- N4 autocorrelation per torsion: mean/variance over all replicas and times (never per-replica).
+    # The honest worst case is the SLOWEST torsion channel — pooling all channels into one curve would dilute
+    # slow backbone modes with fast-decorrelating ones and fake convergence (xylitol: 51 heavy torsions, very different timescales).
+    nlag = nlaunch // 2
+    ac_max = np.zeros(nlag)
+    ac_mean = np.zeros(nlag)
+    for it in range(ntors):
+        ch = series[:, :, it, :].reshape(nlaunch, nSys * 2)   # cos+sin channels pooled, replicas pooled — per-torsion curve
+        ac_it = ss.pooled_autocorr(ch, nlag)
+        ac_max = np.maximum(ac_max, ac_it)
+        ac_mean += ac_it / ntors
+    tau, conv, detail = ss.estimate_tau(ac_max, nsub, total_steps)
+    detail = "[slowest torsion] " + detail
+
+    # --- first-half vs second-half torsion populations ---
+    ang = np.arctan2(series[..., 1], series[..., 0])   # (nlaunch, nSys, ntors)
+    half = nlaunch // 2
+    maxpopdiff = 0.0
+    for it in range(ntors):
+        h1, _ = np.histogram(ang[:half, :, it].ravel(), bins=12, range=(-np.pi, np.pi), density=True)
+        h2, _ = np.histogram(ang[half:, :, it].ravel(), bins=12, range=(-np.pi, np.pi), density=True)
+        maxpopdiff = max(maxpopdiff, float(np.abs(h1 - h2).max() / (h1.max() + 1e-12)))
+
+    print(f"THROUGHPUT: {rsps_nodl/1e6:.1f}M replica-steps/s without downloads, {rsps_dl/1e6:.1f}M with downloads")
+    print(f"Tkinetic(real atoms) = {Tkin:.1f} K (target 300)")
+    print(f"TORSION AUTOCORRELATION: {detail}")
+    print(f"FIRST vs SECOND HALF torsion populations: max relative bin difference {maxpopdiff:.2f}")
+    if conv:
+        print(f"INDEPENDENT SAMPLES: total {nSys * total_steps / tau / 1e3:.1f}k (tau={tau:.0f} steps) — valid because runlen/ntau >= 10")
+    print(f"THERMAL_N4 {'CONVERGED' if conv else 'NOT_CONVERGED'}")
 
 
 if __name__ == '__main__':
