@@ -211,7 +211,7 @@ In `MolWorld_sp3_multi.h`:
 | no PBC (`nPBC = 0`) | no image loop |
 | no surface, GridFF, groups or inter-system bonds | need per-step external kernels |
 | PN layout with `bExclusion2`, `iPnGpuMode == 2`, no vdW subtraction | the only physics implemented |
-| parameters identical in all replicas | one shared copy; compare the packed host arrays with replica 0 |
+| parameters identical in all replicas | one shared copy; compare the packed host arrays with replica 0 (not needed if parameters are read per replica, see T4.9 rule 4) |
 
 For the last check compare `REQs`, `srParams`, `excl`, `neighs`, `neighCell`, `MMpars`, `BLs`, `BKs`, `Ksp`, `Kpp`, and `bkNeighs` after removing the system offset. Repeat it whenever parameters are uploaded. Positions, velocities, `MDpars`, `TDrive`, constraints and walls may differ per replica.
 
@@ -241,6 +241,73 @@ New file `tests/tMMFF/epair/test_replica_kernel.py`, in this order:
 9. **Throughput** through the C++ loop at 8192 replicas, 300 K: at least **3×** the tiled kernels measured in the same session.
 
 If test 1 fails, stop and fix it before looking at any timing.
+
+### T4.9 Measured design rules and inventory of earlier local-memory kernels (2026-12-22, second round)
+
+All numbers: RTX 3090, xylitol + epairs (37 sites, 15 nodes), 8192 replicas, 300 K unless noted, kernel files of commit `9bb83b0d` (T3 included). Forces of every `mdReplica` variant agree with the tiled kernels to 2e-7 eV/Å.
+
+#### The tiled pipeline is not DRAM-saturated
+Test: same kernels, same 8192 replicas, but all of them aliased onto 256 memory slots (~3 MB, fits in L2). Arithmetic is the same, DRAM traffic is almost gone.
+
+| ns per replica-step | clean | nonbonded | epair SR | bonded | mover | sum |
+|---|---|---|---|---|---|---|
+| normal | 2.5 | 12.0 | 18.5 | 7.9 | 10.2 | **51.1** |
+| aliased (L2 only) | 1.3 | 10.4 | 17.5 | 4.2 | 3.1 | **36.5** |
+
+Memory traffic costs at most ~29 %, mostly in the mover and bonded kernels. The two pair kernels (60 % of the step) hardly change. Cost per replica also keeps *falling* beyond the L2 size (69 ns at 1024 replicas, 51 at 8192, 48 at 16384); a DRAM limit would make it rise. So T4 must reduce **both** global traffic and pair work.
+
+#### What each T4 choice is worth
+M replica-steps/s at `nsub` = 1 / 10 / 100. Registers and spills are from standalone `ptxas` (CUDA 12.2, sm_86); the driver's own compiler may differ slightly.
+
+| Variant | nsub 1 | 10 | 100 | Registers | `__local` |
+|---|---|---|---|---|---|
+| **base (Appendix A)** | 48.4 | 63.0 | **64.1** | 140 | 4.9 kB |
+| every pair computed twice (2023 style) | 38.9 | 45.0 | 45.8 | 156 | 4.9 kB |
+| one parameter copy per replica | 47.7 | 60.6 | 62.3 | 156 | 4.9 kB |
+| bonded parameters kept in registers (2023 style) | 46.1 | 60.0 | 61.5 | 135 | 4.9 kB |
+| velocities in registers | 47.5 | 60.5 | 63.7 | 140 | 4.1 kB |
+| +3 kB unused `__local` | 47.2 | 58.1 | 57.3 | 158 | 8.0 kB |
+| +7 kB unused `__local` | 34.8 | 41.9 | 42.7 | 190 | 12.1 kB |
+| +19 kB unused `__local` | 22.2 | 26.8 | 27.3 | 190 | 24.3 kB |
+
+No variant spills. Rules that follow:
+
+1. **Rotation (each pair once) matters most: +40 %.** Keep it.
+2. **`nsub` = 10 already gives 98 % of the speed.** Relaxation can keep `nPerVFs = 10`. Even `nsub` = 1 gives 75 %, so features that need another kernel between steps are still worthwhile.
+3. **Local memory is the scarce resource, not registers.** 48 kB per SM allows ~9 replicas at 4.9 kB; 140 registers would allow ~14. Budget: **≤ 6 kB is safe, 8 kB costs ~10 %, 12 kB a third, 24 kB more than half.**
+
+       bytes = 16*(3*NV + 8*NN + NR) + 8*ND
+
+   Harness xylitol 4.9 kB; C++ xylitol (`nnode` = 22) 6.1 kB; 64 real atoms, all nodes, 32 dummies ~17 kB. So before extending to 64 atoms, shrink `FN` (it holds 8 `float4` per node, half of them pi recoils that are often zero).
+4. **Sharing parameters between replicas gains only ~3 %.** If the identical-parameters check (T4.6) is a burden, read per-replica parameters instead and drop that restriction. This also allows different charges or parameters per replica. **Recommended for the first version.** `bkNeighs` then needs its system offset removed, or a shared copy.
+5. Where parameters or velocities live changes little (≤ 4 %). Do not spend time there.
+
+#### Inventory of earlier local-memory kernels
+| Kernel | Status | Result |
+|---|---|---|
+| `evalMMFFf4_local1`, `_local2` (`relax_multi.cl`, 2023) | **Compile, registered in `OCL_MM.h`, callable** via `run_ocl_loc` / `eval_MMFFf4_ocl(itest)` | **2.1× faster** than separate kernels (below) |
+| `relax_multi_local.cl`, `relax_multi_local_2.cl` (2023) | Sketches, not referenced by host code | none |
+| `localMD` in `eFF.cl` | Used; one workgroup per molecule, many steps, atom-parallel gather | force errors found and fixed during porting (`8045a2a9`); no timing found |
+| XPDB / XPBD cluster solvers | Used for tests | correct, no timing found |
+| Tiled 3D convolution (`a41eb5f4`) | Tested | no clear speedup |
+| `getNonBond_GridFF_Bspline` (`096829e1`) | Fixed | **deadlock**: some work-items returned before a barrier |
+| Tile width 64/128 (OPT-2 in the performance report) | Rejected | too few workgroups to fill the GPU |
+
+The 2023 kernels, re-measured with the same legacy LJ+Coulomb physics on the same 37 sites (niter = 100):
+
+| | M replica-steps/s | Registers |
+|---|---|---|
+| separate kernels | 21.2 | |
+| `evalMMFFf4_local1` (one atom per lane) | 30.8 | 183 |
+| `evalMMFFf4_local2` (node + cap atom per lane) | **44.8** | 211 |
+
+So the 2023 idea worked. What stopped it was correctness, and T4 must not repeat it:
+- pi orbitals never rotate: the mover does `hp.xyz += hp.xyz*dt` instead of `vp.xyz*dt` (lines 5780 and 6137 of `relax_multi.cl` in `9bb83b0d`). The 2023 commit message (`0654d422`) already notes "pi-planes does not seem to rotate".
+- `local2` writes cap atoms back to `apos[ica]` instead of `apos[icv]`, which is wrong for every replica except the first.
+- forces and `cvf` were never written, so convergence fired immediately with |F| = 0.
+- different physics: legacy pair law, no epairs.
+
+Lessons for T4: compare **all** replicas, not only replica 0; include pi rows in parity; write `aforce` and `cvfsum`; and never `return` from a lane before a barrier (use flags such as `bR`).
 
 ---
 

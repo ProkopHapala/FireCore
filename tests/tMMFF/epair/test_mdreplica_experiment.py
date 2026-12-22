@@ -408,6 +408,77 @@ def cmd_bench(nSys=1024, nsub=100):
     print("MDREPLICA_BENCH DONE")
 
 
+def cmd_thermal(nSys=1024, nsub=10, nlaunch=200):
+    """T5: real thermal sampling benchmark — thermostat ON at 300 K.
+    Measures: replica-steps/s, kinetic temperature of real atoms, and the decorrelation time of a
+    collective coordinate (end-to-end distance of the carbon backbone) -> INDEPENDENT SAMPLES per second,
+    which is the only meaningful throughput metric for sampling (review 2026-12-22)."""
+    mm, info = build_xylitol()
+    bc = info['bconfig']
+    nvec, natoms = int(mm.nvecs), int(mm.natoms)
+    NR, ND = int(mm.idum0), int(mm.ndum)
+    est_mb = nSys * nvec * 16 * 8 / 1e6
+    print(f"thermal bench: nSys={nSys} nsub={nsub} nlaunch={nlaunch} ({nsub*nlaunch} steps/replica) — footprint ~{est_mb:.0f} MB")
+    md = setup_harness(mm, bc, nSys)
+    replicate_params(md, nSys)
+    prg, dims = compile_replica(md, mm, bc)
+    excl_buf, shifts_buf = make_aux_bufs(md, mm, NR, ND)
+    replicate_state(md, nSys, nvec)
+    dt = 0.05
+    mm.dt = dt
+    if hasattr(md, 'mmff_list') and md.mmff_list:
+        for m in md.mmff_list: m.dt = dt
+    md.toGPU('MDparams', np.tile(np.array([dt, 1.0, 1000.0, 1.0], dtype=np.float32), nSys))
+    md.set_langevin(300.0, 0.1)
+
+    # equilibrate: 500 steps
+    for i in range(50):
+        launch_replica(md, prg, excl_buf, shifts_buf, nSys, 10, i*10, 1, bc)
+
+    # measurement: nlaunch launches of nsub steps; download positions each launch for the observable
+    # collective coordinate: distance between first and last real atom (backbone end-to-end)
+    i0a, i1a = 0, NR - 1
+    series = np.zeros((nlaunch, nSys), dtype=np.float32)   # memory: nlaunch*nSys*4B — bounded: 200*8192*4 = 6.5 MB max
+    t0 = time.perf_counter()
+    step0 = 500
+    for il in range(nlaunch):
+        launch_replica(md, prg, excl_buf, shifts_buf, nSys, nsub, step0, 1, bc)
+        step0 += nsub
+        apos = md.download_buf('apos').astype(np.float32).reshape(nSys, nvec, 4)
+        d = apos[:, i1a, :3] - apos[:, i0a, :3]
+        series[il] = np.linalg.norm(d, axis=1)
+    wall = time.perf_counter() - t0
+    total_steps = nsub * nlaunch
+    rsps = nSys * total_steps / wall
+
+    # kinetic temperature from final velocities (real atoms only)
+    avel = md.download_buf('avel').astype(np.float32).reshape(nSys, nvec, 4)
+    v2 = (avel[:, :NR, :3]**2).sum(-1)
+    Tkin = float(v2.mean() / 3.0 / 8.617333262145e-5)
+
+    # autocorrelation time of the end-to-end distance, in steps (per-replica, then median)
+    x = series - series.mean(axis=0, keepdims=True)
+    var = (x**2).mean(axis=0) + 1e-12
+    # average normalized autocorrelation over replicas (linalg-free, bounded sizes)
+    nlag = min(nlaunch // 4, 100)
+    ac = np.zeros(nlag)
+    for lag in range(nlag):
+        ac[lag] = float((x[:nlaunch-lag] * x[lag:]).mean() / var.mean())
+    # integrated autocorrelation time (cut at first negative)
+    tau = 0.0
+    for lag in range(1, nlag):
+        if ac[lag] <= 0: break
+        tau += ac[lag]
+    tau_steps = (1.0 + 2.0 * tau) * nsub   # in MD steps
+    indep_per_replica = total_steps / max(tau_steps, nsub)
+    isps = rsps / max(tau_steps, 1.0)
+    print(f"mdReplica thermal: {wall:.1f}s wall for {total_steps} steps x {nSys} replicas = {rsps/1e6:.2f} M replica-steps/s")
+    print(f"kinetic T (real atoms, final frame): {Tkin:.1f} K (target 300)")
+    print(f"end-to-end autocorr time: {tau_steps:.0f} steps ({tau_steps*dt:.1f} time units) | independent samples: {isps/1e6:.2f} M/s ({indep_per_replica:.1f} per replica in this run)")
+    print(f"autocorr[lag in launches]: {[round(float(a),2) for a in ac[:10]]}")
+    print("MDREPLICA_THERMAL DONE")
+
+
 if __name__ == '__main__':
     mode = sys.argv[1] if len(sys.argv) > 1 else 'parity'
     if mode == 'dump':
@@ -418,5 +489,10 @@ if __name__ == '__main__':
         nSys = int(sys.argv[2]) if len(sys.argv) > 2 else 1024
         nsub = int(sys.argv[3]) if len(sys.argv) > 3 else 100
         cmd_bench(nSys, nsub)
+    elif mode == 'thermal':
+        nSys = int(sys.argv[2]) if len(sys.argv) > 2 else 1024
+        nsub = int(sys.argv[3]) if len(sys.argv) > 3 else 10
+        nl   = int(sys.argv[4]) if len(sys.argv) > 4 else 200
+        cmd_thermal(nSys, nsub, nl)
     else:
         print(f"unknown mode {mode}"); sys.exit(1)

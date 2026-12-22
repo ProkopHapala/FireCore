@@ -1,5 +1,18 @@
 # Striped GPU kernels, f32 precision repair, and production throughput — 2026-12-22
 
+> **CORRECTION 2026-12-22 (second round, aliasing experiment):** the "DRAM-saturated" framing used in
+> discussion of these results is wrong. Re-running the identical tiled pipeline with all replicas aliased
+> onto ~3 MB of L2-resident memory (same arithmetic, almost no DRAM traffic) only dropped the step from
+> 51.1 to 36.5 ns/replica — memory traffic costs at most ~29%, concentrated in the mover/bonded kernels;
+> the two pair kernels (60% of the step) hardly change, and cost per replica keeps FALLING beyond the L2
+> size (69 ns at 1024 replicas, 51 at 8192, 48 at 16384) where a DRAM limit would make it rise. The correct
+> framing: the pipeline is compute/latency-bound with a moderate memory contribution — which is why the
+> mdReplica kernel's advantage comes from BOTH eliminating memory round-trips AND halving pair work
+> (rotation scheme), and why the crossover behaviors below are only partly explained by bandwidth.
+> See T4.9 in `replica_kernel_and_thermostat_design_2026-12-22.md` for the full measurement tables.
+
+
+
 ## CORRECTIONS (2026-12-22, second review — read these first)
 
 1. **The BAOA thermostat was wrong** (§4 below is incorrect as written): it applied only a half force kick.
