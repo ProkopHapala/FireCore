@@ -97,6 +97,7 @@ def worker_xylitol(mode, nSys, nT, total_steps, seed, outprefix):
     from pyBall import MMFF_multi as mmff
 
     mmff = T.init_system(nSys, 1)   # replica mode
+    if mode == 'rex_false': set_false_pipi(mmff, T.XYLITOL); mode = 'rex'
     mmff.setNPerVFs(200)   # chunking-invariant bit-exact (production TEST5) — 20x fewer host round trips
     # torsion extraction BEFORE any distortion — position matching to xyz requires bit-identical initial positions
     import sampling_stats as ss
@@ -192,71 +193,58 @@ def worker_canonical(Ttar, outname):
     print(f"WORKER canonical T={Ttar}: mean {E.mean():.3f} std {E.std():.3f} n={E.size}")
     return 0
 
-def strict_boltzmann_analysis(npz_path, nT, nLad):
-    """Task-2 strict test (fourth review 2026-12-22): neighboring-temperature Boltzmann validation with error bars
-    from WHOLE LADDERS — noise units are independent ladders, never correlated time samples.
-
-    ESTIMATOR NOTE (measured 2026-12-22, canonical-control experiments): direct slope estimators of
-    ln(Pa/Pb) vs E — logistic regression AND Poisson-weighted histogram fits — are artifact-dominated at
-    achievable per-ladder sample sizes: applied to KNOWN-canonical reference samples (plain single-T MD,
-    exact by construction) they read 1.10-1.13 instead of 1.00 even at n=400+400 pooled, because both are
-    tail-sensitive and the tails are noise/Jensen-bias corrupted. An estimator that fails its own canonical
-    control cannot validate anything. The statistically sound exact relation is the Zwanzig reweighting
-    identity: for canonical marginals, <E>_b = <E w>_a / <w>_a with w = exp(-(beta_b-beta_a) E) EXACTLY,
-    and equally in reverse. It is bin-free, uses all samples, is dominated by well-sampled overlap regions,
-    and was verified sharp on the same canonical controls. Pass criterion: per-pair mean reweighting
-    residual (both directions) consistent with zero within ladder error bars, grand mean |residual| < 0.02 eV
-    (~10% of the inter-slot mean-energy spacing 0.2 eV — a swap-bookkeeping or marginal corruption bug shifts
-    marginals by a large fraction of a slot). Diagnostic slope fits are printed for information only."""
+def ml_slope(ea, eb, Ta, Tb, nboot=20):
+    """Maximum-likelihood (logistic) estimate of (beta_a-beta_b)/exact from canonical samples ea,eb: (nladder, nsamples); exact Boltzmann => 1.
+    All ladders are pooled in one fit (binned per-ladder fits are biased by nearly empty tail bins); error = bootstrap over whole ladders."""
     kB = 8.617333262145e-5
-    z = np.load(npz_path)
-    Es, Ts = z['Esamp'], z['Tsamp']   # (nrounds, nSys)
-    def reweight_resid(ea, eb, Ta, Tb):
-        """<E at Tb> predicted from Ta samples minus actual — exact zero for canonical marginals."""
-        dB = (1 / (kB * Tb)) - (1 / (kB * Ta))
-        w = np.exp(-dB * (ea - ea.mean()))
-        return np.sum(ea * w) / np.sum(w) - eb.mean()
-    def hist_slope(ea, eb):
-        lo = max(np.percentile(ea, 1), np.percentile(eb, 1)); hi = min(np.percentile(ea, 99), np.percentile(eb, 99))
-        if hi - lo < 0.2: return np.nan
-        bins = np.linspace(lo, hi, 25)
-        ha, _ = np.histogram(ea, bins=bins); hb, _ = np.histogram(eb, bins=bins)
-        good = (ha >= 3) & (hb >= 3)
-        if good.sum() < 5: return np.nan
-        Ecen = 0.5 * (bins[:-1] + bins[1:])[good]
-        lr = np.log(ha[good] / hb[good])
-        w = 1.0 / (1.0 / ha[good] + 1.0 / hb[good])
-        A = np.vstack([Ecen, np.ones_like(Ecen)]).T
-        return np.linalg.solve(A.T @ np.diag(w) @ A, A.T @ np.diag(w) @ lr)[0]
-    uniqT = np.unique(np.round(Ts[0], 3))
-    pair_res, pair_sems, pair_slopes = [], [], []
-    print("strict Boltzmann per-pair reweighting residuals [eV] (mean+-sem over whole ladders):")
-    for it in range(len(uniqT) - 1):
-        Ta, Tb = uniqT[it], uniqT[it + 1]
-        res, slopes = [], []
-        for il in range(nLad):
-            idx = np.arange(il * nT, (il + 1) * nT)
-            subE = Es[:, idx]; subT = Ts[:, idx]
-            ea = subE[np.abs(subT - Ta) < 0.5].ravel()
-            eb = subE[np.abs(subT - Tb) < 0.5].ravel()
-            if len(ea) < 20 or len(eb) < 20: continue
-            r1 = reweight_resid(ea, eb, Ta, Tb)   # forward a->b
-            r2 = -reweight_resid(eb, ea, Tb, Ta)  # reverse b->a, sign-flipped to same convention
-            res.append(0.5 * (r1 + r2))
-            s = hist_slope(ea, eb)
-            if np.isfinite(s): slopes.append(s / (-(1 / (kB * Ta) - 1 / (kB * Tb))))
-        res = np.array(res)
-        m, se = res.mean(), res.std() / max(np.sqrt(len(res)), 1)
-        pair_res.append(m); pair_sems.append(se)
-        sm = np.mean(slopes) if slopes else float('nan')
-        pair_slopes.append(sm)
-        print(f"  {Ta:.0f}/{Tb:.0f}K: resid {m:+.4f} +- {se:.4f} eV ({len(res)} ladders)   [diagnostic slope ratio {sm:.3f} — artifact-prone, not part of verdict]")
-    pair_res = np.array(pair_res); pair_sems = np.array(pair_sems)
-    gm = pair_res.mean()
-    gm_se = np.sqrt((pair_sems ** 2).sum()) / len(pair_sems)
-    worst = np.abs(pair_res).max()
-    print(f"strict Boltzmann: grand mean resid {gm:+.4f} +- {gm_se:.4f} eV, worst pair {worst:.4f} eV — require |resid| < 0.02 eV per pair AND grand mean within 0.02")
-    return gm, gm_se, pair_res, pair_sems
+    def fit(a, b):
+        x = np.concatenate([a.ravel(), b.ravel()]); m, s = x.mean(), x.std(); x = (x - m) / s
+        y = np.r_[np.zeros(a.size), np.ones(b.size)]; w = np.zeros(2)
+        for _ in range(12):
+            p = 1 / (1 + np.exp(-(w[0] * x + w[1]))); q = p * (1 - p)
+            H = np.array([[(q * x * x).sum(), (q * x).sum()], [(q * x).sum(), q.sum()]])
+            w += np.linalg.solve(H, np.array([((y - p) * x).sum(), (y - p).sum()]))
+        return w[0] / s / (1 / (kB * Ta) - 1 / (kB * Tb))
+    r = np.random.default_rng(0); n = len(ea)
+    ix = [r.integers(0, n, n) for _ in range(nboot)]   # same ladder resampling for ea, eb and every pair -> averages over pairs get a correct joint error
+    return fit(ea, eb), np.array([fit(ea[i], eb[i]) for i in ix])
+
+def strict_boltzmann_analysis(npz_path, nT, nLad, nskip=100):
+    """Neighbouring temperatures must obey Boltzmann statistics; independent units are whole ladders. Two estimators, both must pass:
+      1) reweighting identity <E>_b = <E w>_a/<w>_a, w=exp(-(beta_b-beta_a)E), both directions: chi2 over pairs p>0.01, |grand mean|<0.02 eV
+      2) pooled ML slope of ln(Pa/Pb) vs E relative to exact: within 0.015 of 1 (3 independent seeds gave 1.001, 1.000, 1.002, sigma 0.003), and sigma<0.005
+    The first nskip rounds are discarded: replicas start from 1000 K conformers and the cold slots need ~100k steps to equilibrate (slope 0.97-0.98 in that part).
+    The run with false pi-pi terms ('rex_false') is the negative control: it MUST fail. Returns True if Boltzmann statistics holds."""
+    from scipy.stats import chi2
+    kB = 8.617333262145e-5
+    z = np.load(npz_path); Es, Ts = z['Esamp'], z['Tsamp']   # (nrounds, nSys)
+    uT = np.unique(np.round(Ts[0], 3)); assert len(uT) == nT and Es.shape[1] == nT * nLad, f"{npz_path}: unexpected shape {Es.shape}"
+    order = np.argsort(Ts.reshape(-1, nLad, nT), axis=2)
+    E = np.take_along_axis(Es.reshape(-1, nLad, nT), order, axis=2).transpose(2, 1, 0)   # (nT, nLad, nrounds) energies sorted by temperature slot
+    def resid(ea, eb, Ta, Tb):
+        w = np.exp(-(1 / (kB * Tb) - 1 / (kB * Ta)) * (ea - ea.mean(1, keepdims=True)))
+        return (ea * w).sum(1) / w.sum(1) - eb.mean(1)
+    E = E[:, :, nskip:]; assert E.shape[2] >= 100, f'{npz_path}: only {E.shape[2]} rounds after equilibration'
+    pm, ps, sl = np.zeros((3, nT - 1)); boots = []
+    for i in range(nT - 1):
+        r = 0.5 * (resid(E[i], E[i+1], uT[i], uT[i+1]) - resid(E[i+1], E[i], uT[i+1], uT[i]))
+        pm[i], ps[i] = r.mean(), r.std(ddof=1) / np.sqrt(nLad); sl[i], bt = ml_slope(E[i], E[i+1], uT[i], uT[i+1]); boots.append(bt)
+        print(f"  {uT[i]:.0f}/{uT[i+1]:.0f}K: reweighting residual {pm[i]:+.4f}+-{ps[i]:.4f} eV   slope/exact {sl[i]:.3f}+-{bt.std():.3f}")
+    c = ((pm / ps)**2).sum(); p = float(chi2.sf(c, nT - 1)); gm = pm.mean()
+    s = sl.mean(); ds = np.mean(boots, axis=0).std()
+    ok_r = p > 0.01 and abs(gm) < 0.02; ok_s = abs(s - 1) < 0.015 and ds < 0.005
+    print(f"  reweighting: chi2 {c:.1f}/{nT-1}, p={p:.2g}, grand mean {gm:+.4f} eV -> {'ok' if ok_r else 'VIOLATED'};  slope/exact {s:.3f}+-{ds:.3f} -> {'ok' if ok_s else 'VIOLATED'}")
+    return ok_r and ok_s
+
+def set_false_pipi(mmff, xyz_path):
+    """Negative control: put back the false pi-pi terms of the old C_3 Kpp=1.3 (C-C 3.90 eV, C-O 2.16 eV) on all heavy bonds of xylitol."""
+    K = np.asarray(mmff.gpu_Kpp); N = np.asarray(mmff.gpu_neighs).ravel()[:mmff.natoms * 4].reshape(-1, 4); nn = mmff.nnode   # heavy atoms = nodes
+    xyz = [l.split() for l in open(xyz_path).readlines()[2:] if len(l.split()) >= 4]; X = np.array([[float(q) for q in l[1:4]] for l in xyz])
+    A = np.asarray(mmff.gpu_atoms)[0, :nn, :3]; isO = [xyz[int(np.linalg.norm(X - a, axis=1).argmin())][0][0] == 'O' for a in A]
+    for i in range(nn):
+        for k in range(4):
+            if 0 <= N[i, k] < nn: K[:, i, k] = 2.16 if (isO[i] or isO[N[i, k]]) else 3.90
+    mmff.upload(True, False, False)
 
 def run_worker(*args):
     cmd = [sys.executable, os.path.abspath(__file__), 'worker'] + [str(a) for a in args]
@@ -285,18 +273,23 @@ if __name__ == '__main__':
         if analyze_only:
             rc1 = rc2 = 0
         else:
-            rc1, _ = run_worker('energy')
-            rc2, _ = run_worker('harmonic')
+            pass   # all workers are started together below
         # E3+E4: exchange vs plain on xylitol — third review: longer runs (100k steps), seeds scrambled
         # into genuinely different conformers inside the worker; hard failure on bad results
-        nT, nLad, steps = 16, 4, 100000   # 8%% spacing required for overlap (sigma/kBT=10.6); nSys=64
+        nT, nLad, steps = 16, 32, 100000   # ~8% temperature spacing for overlap; 32 ladders = 32 cold replicas (4 gave a population noise floor of 0.57, useless)
         nSys = nT * nLad
         if not analyze_only:
-            rc3, out3 = run_worker('xylitol', 'rex', nSys, nT, steps, 1, 'rex_s1')
-            rc4, out4 = run_worker('xylitol', 'rex', nSys, nT, steps, 2, 'rex_s2')
-            rc5, out5 = run_worker('xylitol', 'plain', nSys, nT, steps, 1, 'plain_s1')
-            rc7, out7 = run_worker('canonical', 1000.0, 'canon1000')   # E5 noise-robust reference at ladder top
-            rc6, out6 = run_worker('xylitol', 'plain', nSys, nT, steps, 2, 'plain_s2')
+            from concurrent.futures import ThreadPoolExecutor
+            jobs = [('energy',), ('harmonic',), ('xylitol', 'rex', nSys, nT, steps, 1, 'rex_s1'), ('xylitol', 'rex', nSys, nT, steps, 2, 'rex_s2'),
+                    ('xylitol', 'plain', nSys, nT, steps, 1, 'plain_s1'), ('xylitol', 'plain', nSys, nT, steps, 2, 'plain_s2'), ('canonical', 1000.0, 'canon1000'),
+                    ('xylitol', 'rex', 1024, 16, 300000, 3, 'rex_strict'), ('xylitol', 'rex_false', 1024, 16, 300000, 3, 'rex_false')]
+            for j in jobs:   # a crashed worker must never pass on results of an older run
+                for ext in ('.npz', '.npy'):
+                    p = os.path.join(OUT, str(j[-1]) + ext)
+                    if len(j) > 1 and os.path.exists(p): os.remove(p)
+            with ThreadPoolExecutor(3) as ex: rcs = [r[0] for r in ex.map(lambda j: run_worker(*j), jobs)]   # 3 processes at a time share the GPU
+            rc1, rc2 = rcs[:2]
+            assert not any(rcs), f"workers failed: {[j for j, r in zip(jobs, rcs) if r]}"
 
         # E4 population comparison: torsion populations at 300K — seed1 vs seed2 must agree for rex, disagree for plain
         import sampling_stats as ss
@@ -390,21 +383,11 @@ if __name__ == '__main__':
         e4_pass = (d_rex < max(d_plain * 0.75, 1e-9)) and (d_rex < 1.5 * d_floor)
         print(f"E4 {'PASS' if e4_pass else 'FAIL'}: rex seed agreement must beat plain by >25% and be within 1.5x the noise floor (rex={d_rex:.2f} floor={d_floor:.2f} plain={d_plain:.2f})")
         if not e4_pass: ok = False
-        # ---- strict Boltzmann validation (fourth review task 2): 64 ladders, per-ladder error bars ----
-        if not analyze_only:
-            rc8, out8 = run_worker('xylitol', 'rex', 1024, 16, steps, 3, 'rex_strict')
-        gm, gm_se, pm, ps = strict_boltzmann_analysis(os.path.join(OUT, 'rex_strict.npz'), 16, 64)
-        # statistically correct aggregate: chi2 of per-pair z-scores (resid/sem). A fixed per-pair eV threshold is
-        # miscalibrated — with 15 pairs the noisiest pair (large sem) dominates and 2.6-sigma excursions occur in
-        # ~30% of perfect runs. chi2 uses the ladder error bars as intended: exact Boltzmann => chi2/dof ~ 1.
-        from scipy.stats import chi2 as _chi2dist
-        zsc = pm / np.maximum(ps, 1e-12)
-        chi2v = float((zsc ** 2).sum()); ndof = len(zsc)
-        pv = float(_chi2dist.sf(chi2v, ndof))
-        strict_ok = (abs(gm) < 0.02) and (pv > 0.01)
-        print(f"STRICT_BOLTZMANN chi2 {chi2v:.1f}/{ndof} dof = {chi2v/ndof:.2f}, p={pv:.3f} (require p>0.01), grand mean {gm:+.4f} +- {gm_se:.4f} eV, worst pair {np.abs(pm).max():.4f} eV")
-        print(f"STRICT_BOLTZMANN {'PASS' if strict_ok else 'FAIL'}")
-        if not strict_ok: ok = False
+        # ---- strict Boltzmann validation: 64 ladders, all neighbouring temperatures, plus negative control ----
+        print("STRICT_BOLTZMANN production force field:");               s_ok  = strict_boltzmann_analysis(os.path.join(OUT, 'rex_strict.npz'), 16, 64)
+        print("STRICT_BOLTZMANN negative control (false pi-pi terms):"); s_neg = strict_boltzmann_analysis(os.path.join(OUT, 'rex_false.npz'), 16, 64)
+        print(f"STRICT_BOLTZMANN {'PASS' if s_ok else 'FAIL'}; negative control {'detected' if not s_neg else 'NOT DETECTED - test has no power'}")
+        if s_neg or not s_ok: ok = False
         print(f"N5 {'PASS' if ok else 'FAIL'}")
         assert ok, "N5 acceptance failed"
 

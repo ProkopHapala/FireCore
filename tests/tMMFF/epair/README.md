@@ -41,6 +41,12 @@ python3 -u test_uff_first_call_distinct_poses.py --per-replica
 python3 -u test_uff_oute_parity.py                # UFF outE ↔ CPU + FD
 # python3 -u test_uff_oute_parity.py Paolos_Data/mol_xyzs/HCOOH.xyz  # separate process
 
+# Force-field rule + sampling gates (run after any change of type table, builder or MD kernel)
+python3 -u test_conjugation_planarity.py          # COOH/amide/phenol/aniline/pyrrole planar, alcohols/amines free (~30 s)
+python3 -u test_kpp_conjugation.py                # no pi-pi terms on sp3 carbon
+python3 -u test_replica_exchange.py               # strict Boltzmann statistics + negative control (~30 s)
+python3 -u test_picking_constraints.py            # user constraints survive picking
+
 # CPU PBC MMFFsp3+PN
 python3 -u test_driver.py cpp_pbc
 

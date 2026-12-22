@@ -4043,10 +4043,10 @@ void toMMFFsp3_loc( MMFFsp3_loc& ff, bool bRealloc=true, bool bEPairs=true, bool
                     // xylitol/diacid torsions and corrupting Boltzmann statistics. Abort loudly rather than silently zero.
                     if( Kpp[k]!=0.0 ){
                         const bool oki = (conf.npi>0)||(ne_type>0);
-                        const bool okj = (npij    >0)||(nej     >0);
+                        const bool okj = (npij    >0)||(jtyp.nepair>0); // OLD: (nej>0) - conf.ne is ZEROED by autoConfEPi (see G.1.5 above), so it aborted on O/N next to a pi system (HCOOH, phenol, aniline)
                         if( !oki || !okj ){
-                            printf( "ERROR assign_atomtypes_or_whatever Kpp: bond %i-%i (%s-%s) gets nonzero pi-pi term %g but %s endpoint cannot conjugate (npi=%i,ne=%i) — type-table Kpp data error => Exit()\n",
-                                ia, ja, atyp.name, jtyp.name, Kpp[k], oki?"j":"i", oki?npij:conf.npi, oki?nej:ne_type );
+                            printf( "ERROR MM::Builder::toMMFFsp3_loc() Kpp: bond %i-%i (%s-%s) gets nonzero pi-pi term %g but %s endpoint cannot conjugate (npi=%i,ne=%i) — type-table Kpp data error => Exit()\n",
+                                ia, ja, atyp.name, jtyp.name, Kpp[k], oki?"j":"i", oki?npij:conf.npi, oki?(int)jtyp.nepair:ne_type );
                             exit(EXIT_FAILURE);
                         }
                     }

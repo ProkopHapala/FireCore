@@ -18,28 +18,33 @@ of all flexible saturated molecules in their starting states.
 (C++ `MMFFBuilder.h`, python mirror): a bond receiving nonzero Kpp where an endpoint has neither pi
 orbitals nor lone pairs aborts with a precise error — negative-tested with the broken table.
 
+**Correction (final review):** the first C++ guard (`4bfaa5fc`) read the neighbour's lone pairs from `conf.ne`, which is zeroed once
+lone-pair dummies are inserted. It therefore aborted on HCOOH, phenol and N1-type aniline, i.e. exactly the intended O/N conjugation.
+Now it uses the type table (`jtyp.nepair`), like the i-side.
+
+**Behaviour test (`test_conjugation_planarity.py` PASS), 300 K, X-H groups started twisted by 55 deg, median out-of-plane angle:**
+- planar (3-12 deg): HCOOH, acetamide, phenol, aniline (N4 and N1), pyrrole
+- free (42-48 deg): methanol, ethanol, methylamine
+The python builder gives the same Kpp on all nine molecules.
+
 **Validation (`test_kpp_conjugation.py` PASS):**
 - xylitol: all Kpp zero — changed bonds O0-C1, C1-C2, C2-O3, C2-C4, C4-O5, C4-C6, C6-O7, C6-C8, C8-O9
 - CG/AT positive control: conjugated bonds retain terms; AT thymine methyl C13-C20 correctly zeroed
   (sp3 methyl on a pi system rotates freely — correct per the rule)
 
-## 2. Strict Boltzmann validation (review task 2) — PASS
+## 2. Strict Boltzmann validation (review task 2) - PASS
 
-64 ladders x 16 temperatures, 100k steps, neighboring-pair validation with error bars from whole ladders.
+64 ladders x 16 temperatures (300-1000 K), 300k steps, first 100k discarded, all 15 neighbouring pairs, error bars from whole ladders.
+Both estimators must pass:
 
-**Estimator caution (measured):** direct slope estimators of ln(Pa/Pb) vs E (logistic regression,
-Poisson-weighted histogram fits) are artifact-dominated at achievable per-ladder sample sizes — on
-EXACT-canonical control samples (plain single-T MD, correct by construction) the weighted-histogram slope
-reads 0.726 at n=100/ensemble — statistically indistinguishable from what it reads on the rex data (0.72).
-An estimator that fails its own canonical control cannot validate anything. The correct exact relation is
-the Zwanzig reweighting identity `<E>_b = <E w>_a/<w>_a`, `w = exp(-(beta_b-beta_a)E)`, exact for canonical
-marginals, bin-free, dominated by well-sampled overlap regions.
+- **Pooled maximum-likelihood slope** of ln(Pa/Pb) vs E relative to exact: **1.002 +- 0.004**; three more seeds: 1.001 +- 0.002, 1.000 +- 0.003, 1.002 +- 0.004.
+- **Reweighting identity** `<E>_b = <E w>_a/<w>_a`: chi2 24.7/15, p = 0.055, grand mean -0.003 eV.
+- **Negative control** (old false pi-pi terms put back): slope 0.921 +- 0.008, detected. The reweighting test alone misses it (p = 0.18).
 
-**Result:** grand mean residual +0.0001 +- 0.0021 eV over all 15 neighboring pairs (both reweighting
-directions averaged); chi2/dof = 0.95, p = 0.51 — marginals statistically exact across the whole 300-1000 K
-ladder. Independent confirmation: rex marginal at 1000 K vs plain-canonical reference — mean within
-0.047 eV, std ratio 1.002; the apparent 923-vs-900K mean offset is exactly the 23 K temperature
-difference times the heat capacity. Diagnostic slope fits are printed but excluded from the verdict.
+**Correction:** an earlier version of this section said slope estimators are artifact-dominated and dropped them from the verdict. That holds only
+for binned fits done per ladder with ~100 samples (nearly empty tail bins). The pooled ML slope is unbiased and is the more sensitive test.
+
+**Practical rule:** starting from 1000 K conformers the cold slots need ~100k steps to equilibrate (slope 0.97-0.98 before that). Discard them in production.
 
 ## 3. Corrected sampling conclusions (review task 3) — N4/E4 rerun
 
@@ -54,11 +59,11 @@ a real bond: xylitol has **12 real heavy torsions**.
 
 The conclusion that raw speed alone cannot sample xylitol at 300 K stands — but the interpretation changes:
 with the Kpp artifact removed, saturated-bond torsion barriers are only nonbonded (~0.1 eV ~ 4 kT at 300 K),
-so the residual locking is most plausibly the real intramolecular H-bond network of the sugar alcohol in
-vacuum, not a force-field artifact. (Reviewer measurement: at 1000 K torsion memory after 40k steps drops
+so the residual locking comes from intramolecular electrostatics (H-bonds). Measured, slowest-torsion memory after 40k steps at 300 K:
+0.64 with charges, 0.05 with all charges set to zero. (Reviewer measurement: at 1000 K torsion memory after 40k steps drops
 from 0.32 pre-fix to 0.006 post-fix — high-T rotation is now free.) The practical conclusion is unchanged
 and strengthened: replica exchange is required, and it works — E4 with correct torsions: rex seed-population
-agreement 0.52 at the estimator noise floor 0.57 (converged within noise), plain MD 1.20 (clearly not).
+difference 0.15 (noise floor 0.26), plain MD 0.45, with 32 cold replicas (the first version used 4, noise floor 0.57).
 
 ## 4. Picking bugs (review task 4) — fixed, tested
 
@@ -66,7 +71,9 @@ agreement 0.52 at the estimator noise floor 0.57 (converged within noise), plain
   overridden row is now restored before applying the new override.
 - UFF branch unpick wholesale-erased all constraint rows of system 0 on every run() entry — now only the
   picked row is released. (The equivalent MMFF-branch erase was fixed in the previous batch.)
-- `test_picking_constraints.py` PASS: 18/18 checks both modes via the new `test_pick_atom` harness binding.
+- Final review: picking an atom that itself carries a user constraint destroyed that constraint. `picked2GPU` now saves the overridden row and puts it back
+  (one code path for MMFF and UFF, also safe when `iSystemCur` changes).
+- `test_picking_constraints.py` PASS in both modes, including this case.
 
 ## 5. Impact on earlier results for flexible saturated molecules (review task 5)
 
@@ -95,3 +102,7 @@ flips will essentially never occur in MD. That is a calibration question for Pao
 2. Tell Paolo about the C_3 Kpp table error (comment is in the fixed file).
 3. The engine itself is validated: strict Boltzmann exact, constraints/picking correct, NaN loud,
    thermostat correct, forces bit-consistent across chunking.
+4. Tests that need files not in this repo: `test_g5_hcooh_ranking`, `test_hcooh_deformation`, `test_g43_channel_forces`, `test_f64_force_gates`
+   (hard-coded `/home/prokophapala/...` reference scans), `test_parity_e2e` (fixtures exported by `run_cpu_parity.py`, same path problem).
+5. `test_gpu_fused` compares with bit hashes of the first kernel version and cannot pass any more; `test_gpu_fused_vs_split` covers the same kernels.
+6. `test_topology` (first-wave layout: untyped water, 0.5 A dummies, no donor-H dummies) no longer matches the production layout; `test_topology_typed` (10/10 PASS) replaces it.

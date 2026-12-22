@@ -152,7 +152,7 @@ if __name__ == '__main__':
         r = subprocess.run([sys.executable, os.path.abspath(__file__), 'worker', mol], capture_output=True, text=True, timeout=600)
         lines = [l for l in r.stdout.splitlines() if l.startswith('KPPMAP') or l.startswith('  NZ')]
         print('\n'.join(lines))
-        if not os.path.exists(os.path.join(OUT, f'kpp_{mol}.pkl')):
+        if r.returncode != 0:   # OLD: checked only that the pickle exists - a crashed worker passed on the pickle of an older run
             print(f"worker {mol} FAILED:\n" + r.stdout[-600:] + r.stderr[-400:]); ok=False; continue
         bonds = pickle.load(open(os.path.join(OUT, f'kpp_{mol}.pkl'), 'rb'))
         if not analyze(mol, bonds): ok = False

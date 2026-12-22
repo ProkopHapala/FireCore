@@ -139,7 +139,8 @@ class MolWorld_sp3_multi : public MolWorld_sp3, public MultiSolverInterface { pu
 
     Quat4f* constr     =0;
     Quat4f* constrK    =0;
-    int     ipicked_gpu=-1;  // row currently overridden by picking in iSystemCur (-1 none) — picked2GPU restores only this row on unpick, never the whole block
+    int     ipicked_gpu=-1;  // absolute row in constr[]/constrK[] currently overridden by picking (-1 none), see picked2GPU()
+    Quat4f  picked_constr0=Quat4fZero, picked_constrK0=Quat4fZero;  // original content of that row, put back on release
     cl_Mat3*  bboxes   =0;
 
     Quat4i* neighs     =0;
@@ -2256,83 +2257,104 @@ void setup_NBFF_ocl(){
     if(!task_NBFF   )task_NBFF   = ocl.setup_getNonBond       ( ffl.natoms, ffl.nnode, nPBC  );
 }
 
+/// Harmonic pull on one picked atom of iSystemCur (ipick<0 = nothing picked). The overridden constraint row is saved on pick and put back
+/// on release / switch / change of iSystemCur, so user constraints (also one on the picked atom itself) always survive. No-op when nothing is picked.
 void picked2GPU(int ipick, float K){
-    //printf( "MolWorld_sp3_multi::picked2GPU(ipick=%i,K=%g)\n", ipick, K );
-    if(bUFF){
-        int i0a = uff_ocl->nAtoms*iSystemCur;
-        if(ipick>=0){
-            // same pick-switch fix as the MMFF branch: UFF has no per-system template, so the previously picked
-            // row can only be disabled (w=-1) — but OTHER rows (user constraints) must never be touched (third review)
-            if( ipicked_gpu>=0 && ipicked_gpu!=ipick ){
-                constr [i0a + ipicked_gpu].w = -1.0f;
-                constrK[i0a + ipicked_gpu]   = Quat4fZero;
-            }
-            Quat4f& acon  = constr [i0a + ipick];
-            Quat4f& aconK = constrK[i0a + ipick];
-            Vec3f hray   = (Vec3f)pick_hray;
-            Vec3f ray0   = (Vec3f)pick_ray0;
-            const Quat4f& atom = atoms [i0a + ipick];
-            float c = hray.dot( atom.f ) - hray.dot( ray0 );
-            acon.f = ray0 + hray*c;
-            acon.w = K;
-            aconK = Quat4f{K,K,K,K};
-            ipicked_gpu = ipick;
-            uff_ocl->upload( uff_ocl->ibuff_constr,  constr  );
-            uff_ocl->upload( uff_ocl->ibuff_constrK, constrK );
-        }else{
-            // was: wholesale erase of ALL rows of iSystemCur on every unpicked run() — user constraints written
-            // to the flat arrays were wiped exactly like the MMFF branch bug. Now: only the picked row is released.
-            if( ipicked_gpu>=0 ){
-                constr [i0a + ipicked_gpu].w = -1.0f;
-                constrK[i0a + ipicked_gpu]   = Quat4fZero;
-                ipicked_gpu=-1;
-                uff_ocl->upload( uff_ocl->ibuff_constr,  constr  );
-                uff_ocl->upload( uff_ocl->ibuff_constrK, constrK );
-            }
-        }
-    }else{
-        int i0a = ocl.nAtoms*iSystemCur;
-        int i0v = ocl.nvecs *iSystemCur;
-        if(ipick>=0){
-            // third review 2026-12-22: switching directly from one picked atom to another left the FIRST one
-            // constrained forever — restore the previously overridden row before applying the new override
-            if( ipicked_gpu>=0 && ipicked_gpu!=ipick ){
-                int iaa = i0a + ipicked_gpu;
-                constr [iaa]=(Quat4f)ffls[iSystemCur].constr [ipicked_gpu];
-                constrK[iaa]=(Quat4f)ffls[iSystemCur].constrK[ipicked_gpu];
-            }
-            Quat4f& acon  = constr [i0a + ipick];
-            Quat4f& aconK = constrK[i0a + ipick];
-            Vec3f hray   = (Vec3f)pick_hray;
-            Vec3f ray0   = (Vec3f)pick_ray0;
-            const Quat4f& atom = atoms [i0v + ipick];
-        float c = hray.dot( atom.f ) - hray.dot( ray0 );
-        acon.f = ray0 + hray*c;
-            acon.w = K;
-            aconK = Quat4f{K,K,K,K};
-        }else{
-            // third review 2026-12-22: the wholesale template restore here wiped every constraint of system iSystemCur
-            // (default 0) that python/users had written into the flat GPU-mirror arrays — ffls[].constr are stale init
-            // copies (-1), so replica 0 silently lost constraints added after the first run in BOTH paths while other
-            // replicas kept working. Correct semantics: only the single row previously overridden by picking needs
-            // restoring; when no pick is active this must be a no-op (the flat arrays are the production interface).
-            if( ipicked_gpu>=0 ){
-                int iaa = i0a + ipicked_gpu;
-                constr [iaa]=(Quat4f)ffls[iSystemCur].constr [ipicked_gpu];
-                constrK[iaa]=(Quat4f)ffls[iSystemCur].constrK[ipicked_gpu];
-                ipicked_gpu=-1;
-                ocl.upload( ocl.ibuff_constr,  constr  );
-                ocl.upload( ocl.ibuff_constrK, constrK );
-            }
-        }
-        //for(int i=0; i<ocl.nAtoms; i++){ printf( "CPU:constr[%i](%7.3f,%7.3f,%7.3f |K= %7.3f) \n", i, constr[i0a+i].x,constr[i0a+i].y,constr[i0a+i].z,  constr[i0a+i].w   ); }
-        if( ipick>=0 ){
-            ipicked_gpu = ipick;
-            ocl.upload( ocl.ibuff_constr,  constr  );   // ToDo: instead of updating the whole buffer we may update just relevant part?
-            ocl.upload( ocl.ibuff_constrK, constrK );
-        }
+    const int i0a  = ( bUFF ? uff_ocl->nAtoms : ocl.nAtoms )*iSystemCur;
+    const int i0v  = bUFF ? i0a : ocl.nvecs*iSystemCur;
+    const int irow = (ipick>=0) ? i0a+ipick : -1;
+    if( (irow<0)&&(ipicked_gpu<0) ) return;
+    if( (ipicked_gpu>=0)&&(ipicked_gpu!=irow) ){ constr[ipicked_gpu]=picked_constr0; constrK[ipicked_gpu]=picked_constrK0; ipicked_gpu=-1; }
+    if( irow>=0 ){
+        if( ipicked_gpu<0 ){ picked_constr0=constr[irow]; picked_constrK0=constrK[irow]; ipicked_gpu=irow; }
+        const Vec3f hray = (Vec3f)pick_hray;
+        const Vec3f ray0 = (Vec3f)pick_ray0;
+        constr [irow].f = ray0 + hray*( hray.dot( atoms[i0v+ipick].f ) - hray.dot( ray0 ) );
+        constr [irow].w = K;
+        constrK[irow]   = Quat4f{K,K,K,K};
     }
+    if(bUFF){ uff_ocl->upload( uff_ocl->ibuff_constr, constr ); uff_ocl->upload( uff_ocl->ibuff_constrK, constrK ); }
+    else    { ocl.upload( ocl.ibuff_constr, constr );           ocl.upload( ocl.ibuff_constrK, constrK );           }
 }
+
+// OLD picked2GPU (before 2026-12-22): restored from ffls[] template / w=-1, which lost a user constraint sitting on the picked atom
+//void picked2GPU(int ipick, float K){
+//    //printf( "MolWorld_sp3_multi::picked2GPU(ipick=%i,K=%g)\n", ipick, K );
+//    if(bUFF){
+//        int i0a = uff_ocl->nAtoms*iSystemCur;
+//        if(ipick>=0){
+//            // same pick-switch fix as the MMFF branch: UFF has no per-system template, so the previously picked
+//            // row can only be disabled (w=-1) — but OTHER rows (user constraints) must never be touched (third review)
+//            if( ipicked_gpu>=0 && ipicked_gpu!=ipick ){
+//                constr [i0a + ipicked_gpu].w = -1.0f;
+//                constrK[i0a + ipicked_gpu]   = Quat4fZero;
+//            }
+//            Quat4f& acon  = constr [i0a + ipick];
+//            Quat4f& aconK = constrK[i0a + ipick];
+//            Vec3f hray   = (Vec3f)pick_hray;
+//            Vec3f ray0   = (Vec3f)pick_ray0;
+//            const Quat4f& atom = atoms [i0a + ipick];
+//            float c = hray.dot( atom.f ) - hray.dot( ray0 );
+//            acon.f = ray0 + hray*c;
+//            acon.w = K;
+//            aconK = Quat4f{K,K,K,K};
+//            ipicked_gpu = ipick;
+//            uff_ocl->upload( uff_ocl->ibuff_constr,  constr  );
+//            uff_ocl->upload( uff_ocl->ibuff_constrK, constrK );
+//        }else{
+//            // was: wholesale erase of ALL rows of iSystemCur on every unpicked run() — user constraints written
+//            // to the flat arrays were wiped exactly like the MMFF branch bug. Now: only the picked row is released.
+//            if( ipicked_gpu>=0 ){
+//                constr [i0a + ipicked_gpu].w = -1.0f;
+//                constrK[i0a + ipicked_gpu]   = Quat4fZero;
+//                ipicked_gpu=-1;
+//                uff_ocl->upload( uff_ocl->ibuff_constr,  constr  );
+//                uff_ocl->upload( uff_ocl->ibuff_constrK, constrK );
+//            }
+//        }
+//    }else{
+//        int i0a = ocl.nAtoms*iSystemCur;
+//        int i0v = ocl.nvecs *iSystemCur;
+//        if(ipick>=0){
+//            // third review 2026-12-22: switching directly from one picked atom to another left the FIRST one
+//            // constrained forever — restore the previously overridden row before applying the new override
+//            if( ipicked_gpu>=0 && ipicked_gpu!=ipick ){
+//                int iaa = i0a + ipicked_gpu;
+//                constr [iaa]=(Quat4f)ffls[iSystemCur].constr [ipicked_gpu];
+//                constrK[iaa]=(Quat4f)ffls[iSystemCur].constrK[ipicked_gpu];
+//            }
+//            Quat4f& acon  = constr [i0a + ipick];
+//            Quat4f& aconK = constrK[i0a + ipick];
+//            Vec3f hray   = (Vec3f)pick_hray;
+//            Vec3f ray0   = (Vec3f)pick_ray0;
+//            const Quat4f& atom = atoms [i0v + ipick];
+//        float c = hray.dot( atom.f ) - hray.dot( ray0 );
+//        acon.f = ray0 + hray*c;
+//            acon.w = K;
+//            aconK = Quat4f{K,K,K,K};
+//        }else{
+//            // third review 2026-12-22: the wholesale template restore here wiped every constraint of system iSystemCur
+//            // (default 0) that python/users had written into the flat GPU-mirror arrays — ffls[].constr are stale init
+//            // copies (-1), so replica 0 silently lost constraints added after the first run in BOTH paths while other
+//            // replicas kept working. Correct semantics: only the single row previously overridden by picking needs
+//            // restoring; when no pick is active this must be a no-op (the flat arrays are the production interface).
+//            if( ipicked_gpu>=0 ){
+//                int iaa = i0a + ipicked_gpu;
+//                constr [iaa]=(Quat4f)ffls[iSystemCur].constr [ipicked_gpu];
+//                constrK[iaa]=(Quat4f)ffls[iSystemCur].constrK[ipicked_gpu];
+//                ipicked_gpu=-1;
+//                ocl.upload( ocl.ibuff_constr,  constr  );
+//                ocl.upload( ocl.ibuff_constrK, constrK );
+//            }
+//        }
+//        //for(int i=0; i<ocl.nAtoms; i++){ printf( "CPU:constr[%i](%7.3f,%7.3f,%7.3f |K= %7.3f) \n", i, constr[i0a+i].x,constr[i0a+i].y,constr[i0a+i].z,  constr[i0a+i].w   ); }
+//        if( ipick>=0 ){
+//            ipicked_gpu = ipick;
+//            ocl.upload( ocl.ibuff_constr,  constr  );   // ToDo: instead of updating the whole buffer we may update just relevant part?
+//            ocl.upload( ocl.ibuff_constrK, constrK );
+//        }
+//    }
+//}
 
 // ==================================
 //           eval @GPU

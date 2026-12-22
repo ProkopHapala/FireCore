@@ -80,6 +80,14 @@ def worker(mode):
     check(con[0, 8, 3] != 2.0, f"[{mode}] unpicked atom 8 released (w={con[0,8,3]:.3f})")
     check(abs(con[0, iu, 3] - 0.5) < 1e-6, f"[{mode}] user row SURVIVES unpick (w={con[0,iu,3]:.3f}) — bug2 if -1.0")
 
+    # pick the atom that itself carries the user constraint: overridden while picked, put back exactly on release and on switch
+    for release in (-1, 8):
+        mmff.test_pick_atom(iu, 2.0); mmff.test_pick_atom(iu, 2.0)   # twice = dragging over several frames
+        check(abs(con[0, iu, 3] - 2.0) < 1e-6, f"[{mode}] user-constrained atom picked (w={con[0,iu,3]:.3f} expect 2.0)")
+        mmff.test_pick_atom(release, 2.0)
+        check(np.array_equal(con[0, iu], user_row_before) and (conK is None or np.allclose(conK[0, iu], 0.5)), f"[{mode}] user row on picked atom restored exactly after {'unpick' if release<0 else 'switch'} {con[0,iu]}")
+    mmff.test_pick_atom(-1, 0.0)
+
     # and a second no-active-pick pass must not erase either
     if bUFF:
         mmff.test_pick_atom(-1, 0.0)

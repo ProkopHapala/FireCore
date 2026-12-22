@@ -276,8 +276,9 @@ def pair_d5(dp, req, rdamp, alpha):
     ir2d = 1.0 / (r2 + rdamp * rdamp)
     u = np.exp(-alpha * (r - req[0]))
     ec = COULOMB_CONST * req[2] * np.sqrt(ir2d)
-    emorse = req[1] * (u * u - 2.0 * u)
-    fr = -2.0 * alpha * req[1] * u * (u - 1.0) / r - ec * ir2d
+    sH = 1.0 - min(req[3], 0.0)   # H-bond amplification of the attractive branch, in the kernel since a47004ca (S4)
+    emorse = req[1] * (u * u - 2.0 * u * sH)
+    fr = -2.0 * alpha * req[1] * u * (u - sH) / r - ec * ir2d
     return dp * fr, emorse + ec
 
 
@@ -494,7 +495,7 @@ def main():
     build_log = prg.get_build_info(device, cl.program_build_info.LOG)
     kernels = sorted(k.function_name for k in prg.all_kernels())
     print(f"Compilation complete. kernels={kernels} build_log={build_log!r}", flush=True)
-    expected_kernels = ["getNonBondReal_ex2", "getNonBondSafe_ex2"]
+    expected_kernels = ["getNonBondRealStripe", "getNonBondReal_ex2", "getNonBondSafe_ex2"]   # Stripe added in 9bb83b0d
     if kernels != expected_kernels:
         raise AssertionError(f"unexpected kernel inventory {kernels}, expected {expected_kernels}")
     kmeta = kernel_metadata(prg, device, source)
