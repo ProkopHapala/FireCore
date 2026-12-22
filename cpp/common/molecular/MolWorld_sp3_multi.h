@@ -887,39 +887,42 @@ void upload_sys( int isys, bool bParams=false, bool bForces=0, bool bVel=true, b
     int i0v   = isys * ocl.nvecs;
     int i0a   = isys * ocl.nAtoms;
     int err=0;
-    err|= ocl.upload( ocl.ibuff_atoms,  atoms,    ocl.nvecs,  i0v );
-    err|= ocl.upload( ocl.ibuff_constr,  constr,  ocl.nAtoms, i0a );
-    err|= ocl.upload( ocl.ibuff_constrK, constrK, ocl.nAtoms, i0a );
-    err|= ocl.upload( ocl.ibuff_bboxes,  bboxes, 1, isys  );
-    if(bForces){ err|= ocl.upload( ocl.ibuff_aforces, aforces, ocl.nvecs, i0v ); }
+    // N2 fix (2026-12-22): OCLBuffer::toGPU applies i0 only on the GPU side — the host pointer MUST be shifted by the
+    // caller. Every line here previously passed the system-0 base pointer, i.e. upload_sys(isys) wrote replica 0's data
+    // into slot isys. Caught by tests/tMMFF/epair/test_upload_sys_n2.py (replica 1 received exact replica-0 positions).
+    err|= ocl.upload( ocl.ibuff_atoms,  atoms+i0v,    ocl.nvecs,  i0v );
+    err|= ocl.upload( ocl.ibuff_constr,  constr+i0a,  ocl.nAtoms, i0a );
+    err|= ocl.upload( ocl.ibuff_constrK, constrK+i0a, ocl.nAtoms, i0a );
+    err|= ocl.upload( ocl.ibuff_bboxes,  bboxes+isys, 1, isys  );
+    if(bForces){ err|= ocl.upload( ocl.ibuff_aforces, aforces+i0v, ocl.nvecs, i0v ); }
     if(bVel   ){
-        err|= ocl.upload( ocl.ibuff_avel,    avel,    ocl.nvecs, i0v );
-        err|= ocl.upload( ocl.ibuff_cvf,     cvfs,    ocl.nvecs, i0v );
+        err|= ocl.upload( ocl.ibuff_avel,    avel+i0v,    ocl.nvecs, i0v );
+        err|= ocl.upload( ocl.ibuff_cvf,     cvfs+i0v,    ocl.nvecs, i0v );
     }
     if(blvec){
         int i0pbc = isys * ocl.npbc;
-        err|= ocl.upload( ocl.ibuff_lvecs,     lvecs     , 1, isys  );
-        err|= ocl.upload( ocl.ibuff_ilvecs,    ilvecs    , 1, isys  );
-        err|= ocl.upload( ocl.ibuff_pbcshifts, pbcshifts , ocl.npbc, i0pbc );
+        err|= ocl.upload( ocl.ibuff_lvecs,     lvecs+isys     , 1, isys  );
+        err|= ocl.upload( ocl.ibuff_ilvecs,    ilvecs+isys    , 1, isys  );
+        err|= ocl.upload( ocl.ibuff_pbcshifts, pbcshifts+i0pbc, ocl.npbc, i0pbc );
     }
     if(bParams){
         int i0n   = isys * ocl.nnode;
         int i0bk  = isys * ocl.nbkng;
-        err|= ocl.upload( ocl.ibuff_neighs,    neighs    , ocl.nAtoms, i0a  );
-        err|= ocl.upload( ocl.ibuff_neighCell, neighCell , ocl.nAtoms, i0a  );
+        err|= ocl.upload( ocl.ibuff_neighs,    neighs+i0a    , ocl.nAtoms, i0a  );
+        err|= ocl.upload( ocl.ibuff_neighCell, neighCell+i0a , ocl.nAtoms, i0a  );
         if(bExclusion2){
-            err|= ocl.upload( ocl.ibuff_excl,      excl      , ocl.nAtoms*EXCL_MAX, i0a*EXCL_MAX  );
+            err|= ocl.upload( ocl.ibuff_excl,      excl+i0a*EXCL_MAX, ocl.nAtoms*EXCL_MAX, i0a*EXCL_MAX  );
         }
-        err|= ocl.upload( ocl.ibuff_bkNeighs,     bkNeighs    , ocl.nvecs, i0v  );  // buffer is nSystems*nvecs elements
-        err|= ocl.upload( ocl.ibuff_bkNeighs_new, bkNeighs_new, ocl.nvecs, i0v  );
+        err|= ocl.upload( ocl.ibuff_bkNeighs,     bkNeighs+i0v    , ocl.nvecs, i0v  );  // buffer is nSystems*nvecs elements
+        err|= ocl.upload( ocl.ibuff_bkNeighs_new, bkNeighs_new+i0v, ocl.nvecs, i0v  );
         //err|= ocl.upload( ocl.ibuff_neighForce, neighForce  );
-        err|= ocl.upload( ocl.ibuff_REQs,   REQs,  ocl.nAtoms, i0a  );
-        err|= ocl.upload( ocl.ibuff_srParams, srParams, ocl.nAtoms, i0a );
-        err|= ocl.upload( ocl.ibuff_MMpars, MMpars, ocl.nnode, i0n );
-        err|= ocl.upload( ocl.ibuff_BLs, BLs, ocl.nnode, i0n );
-        err|= ocl.upload( ocl.ibuff_BKs, BKs, ocl.nnode, i0n );
-        err|= ocl.upload( ocl.ibuff_Ksp, Ksp, ocl.nnode, i0n );
-        err|= ocl.upload( ocl.ibuff_Kpp, Kpp, ocl.nnode, i0n );
+        err|= ocl.upload( ocl.ibuff_REQs,   REQs+i0a,  ocl.nAtoms, i0a  );
+        err|= ocl.upload( ocl.ibuff_srParams, srParams+i0a, ocl.nAtoms, i0a );
+        err|= ocl.upload( ocl.ibuff_MMpars, MMpars+i0n, ocl.nnode, i0n );
+        err|= ocl.upload( ocl.ibuff_BLs, BLs+i0n, ocl.nnode, i0n );
+        err|= ocl.upload( ocl.ibuff_BKs, BKs+i0n, ocl.nnode, i0n );
+        err|= ocl.upload( ocl.ibuff_Ksp, Ksp+i0n, ocl.nnode, i0n );
+        err|= ocl.upload( ocl.ibuff_Kpp, Kpp+i0n, ocl.nnode, i0n );
     }
     err |= ocl.finishRaw();
     OCL_checkError(err, "MolWorld_sp2_multi::upload().finish");
@@ -1901,9 +1904,10 @@ virtual void change_lvec( const Mat3d& lvec )override{
     evalPBCshifts( nPBC, ffl.lvec, pbc_shifts );
 
     int err=0;
-    err|= ocl.upload( ocl.ibuff_lvecs,     lvecs,  1,  isys  );
-    err|= ocl.upload( ocl.ibuff_ilvecs,    ilvecs, 1,  isys  );
-    err|= ocl.upload( ocl.ibuff_pbcshifts, pbcshifts , i0pbc );
+    // N2 fix: host pointers shifted; pbcshifts was passing i0pbc in the COUNT argument (shifts never uploaded at all)
+    err|= ocl.upload( ocl.ibuff_lvecs,     lvecs+isys,  1,  isys  );
+    err|= ocl.upload( ocl.ibuff_ilvecs,    ilvecs+isys, 1,  isys  );
+    err|= ocl.upload( ocl.ibuff_pbcshifts, pbcshifts+i0pbc, ocl.npbc, i0pbc );
     err |= ocl.finishRaw();
     OCL_checkError(err, "MolWorld_sp3_multi::upload().finish");
 }
