@@ -171,3 +171,48 @@ def selftest():
 if __name__ == "__main__":
     import sys
     sys.exit(0 if selftest() else 1)
+
+
+def production_torsions(mmff, xyz_path):
+    """Torsion definitions in C++ production atom order (third review 2026-12-22): the xyz file order differs
+    from the C++ builder order (nodes reordered first, caps after, epairs interleaved), so the old xyz-order
+    torsion list addressed wrong atoms — only 15/51 "torsions" followed real bonds. Bonds are read from the
+    gpu_neighs mirror (the ACTUAL bond graph the kernels use — every link is a real bond by construction);
+    element identity by matching initial positions to the xyz (bit-identical at load, before any dynamics).
+    Element labels may be Paolo type labels (C_R, N3, H8, H_) — first character is the element (H8/H_ are H —
+    the old code counted them heavy). Asserts every torsion link is a real bond."""
+    xyz = []
+    for ln in open(xyz_path).readlines()[2:]:
+        ws = ln.split()
+        if len(ws) >= 4: xyz.append((ws[0][0], np.array([float(ws[1]), float(ws[2]), float(ws[3])])))
+    ap = np.asarray(mmff.gpu_atoms)[0]
+    natoms = int(mmff.natoms)
+    els, z, used = [], [], set()
+    for i in range(natoms):
+        p = ap[i, :3].astype(np.float64)
+        d = [np.linalg.norm(p - q[1]) for q in xyz]
+        j = int(np.argmin(d))
+        if d[j] < 1e-3 and j not in used:
+            used.add(j)
+            e = xyz[j][0]
+        else:
+            e = 'Ep'   # epair dummy row
+        els.append(e)
+        z.append(1 if e in ('H', 'Ep') else 8)   # Ep treated light — excluded from heavy torsions either way
+    ngs = np.asarray(mmff.gpu_neighs)[0]
+    bonds = set()
+    for ia in range(natoms):
+        if els[ia] == 'Ep': continue
+        for k in range(4):
+            ja = int(ngs[ia, k])
+            if ja < 0 or ja >= natoms or els[ja] == 'Ep': continue
+            bonds.add((min(ia, ja), max(ia, ja)))
+    bonds = sorted(bonds)
+    bondset = set(bonds)
+    tors = heavy_torsions_from_bonds(np.array(bonds), np.array(z))
+    # hard assert per third review: every link of every torsion must be a real bond in the C++ graph
+    for i, j, k, l in tors:
+        for a, b in ((i, j), (j, k), (k, l)):
+            assert (min(a, b), max(a, b)) in bondset, f"torsion link {a}-{b} not a real bond — extraction broken"
+    print(f"production_torsions: {len(tors)} heavy torsions from {len(bonds)} real C++-graph bonds (all links asserted)")
+    return tors

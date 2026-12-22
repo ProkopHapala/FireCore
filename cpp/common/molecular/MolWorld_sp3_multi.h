@@ -2261,6 +2261,12 @@ void picked2GPU(int ipick, float K){
     if(bUFF){
         int i0a = uff_ocl->nAtoms*iSystemCur;
         if(ipick>=0){
+            // same pick-switch fix as the MMFF branch: UFF has no per-system template, so the previously picked
+            // row can only be disabled (w=-1) — but OTHER rows (user constraints) must never be touched (third review)
+            if( ipicked_gpu>=0 && ipicked_gpu!=ipick ){
+                constr [i0a + ipicked_gpu].w = -1.0f;
+                constrK[i0a + ipicked_gpu]   = Quat4fZero;
+            }
             Quat4f& acon  = constr [i0a + ipick];
             Quat4f& aconK = constrK[i0a + ipick];
             Vec3f hray   = (Vec3f)pick_hray;
@@ -2270,16 +2276,31 @@ void picked2GPU(int ipick, float K){
             acon.f = ray0 + hray*c;
             acon.w = K;
             aconK = Quat4f{K,K,K,K};
+            ipicked_gpu = ipick;
+            uff_ocl->upload( uff_ocl->ibuff_constr,  constr  );
+            uff_ocl->upload( uff_ocl->ibuff_constrK, constrK );
         }else{
-            for(int i=0; i<uff_ocl->nAtoms; i++){ constr[i0a + i].w=-1.0;  };
-            for(int i=0; i<uff_ocl->nAtoms; i++){ constrK[i0a + i]=Quat4fZero; };
+            // was: wholesale erase of ALL rows of iSystemCur on every unpicked run() — user constraints written
+            // to the flat arrays were wiped exactly like the MMFF branch bug. Now: only the picked row is released.
+            if( ipicked_gpu>=0 ){
+                constr [i0a + ipicked_gpu].w = -1.0f;
+                constrK[i0a + ipicked_gpu]   = Quat4fZero;
+                ipicked_gpu=-1;
+                uff_ocl->upload( uff_ocl->ibuff_constr,  constr  );
+                uff_ocl->upload( uff_ocl->ibuff_constrK, constrK );
+            }
         }
-        uff_ocl->upload( uff_ocl->ibuff_constr,  constr  );
-        uff_ocl->upload( uff_ocl->ibuff_constrK, constrK );
     }else{
         int i0a = ocl.nAtoms*iSystemCur;
         int i0v = ocl.nvecs *iSystemCur;
         if(ipick>=0){
+            // third review 2026-12-22: switching directly from one picked atom to another left the FIRST one
+            // constrained forever — restore the previously overridden row before applying the new override
+            if( ipicked_gpu>=0 && ipicked_gpu!=ipick ){
+                int iaa = i0a + ipicked_gpu;
+                constr [iaa]=(Quat4f)ffls[iSystemCur].constr [ipicked_gpu];
+                constrK[iaa]=(Quat4f)ffls[iSystemCur].constrK[ipicked_gpu];
+            }
             Quat4f& acon  = constr [i0a + ipick];
             Quat4f& aconK = constrK[i0a + ipick];
             Vec3f hray   = (Vec3f)pick_hray;

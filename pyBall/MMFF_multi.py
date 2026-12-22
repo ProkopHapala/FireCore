@@ -505,6 +505,12 @@ lib.setTDrive.restype  = None
 def setTDrive(isys=0, T=300.0, gamma=0.05, seed=1.0):   # Langevin thermostat per system; gamma<=0 disables driving (noiseless relaxation)
     return lib.setTDrive(isys, T, gamma, seed)
 
+#  void test_pick_atom( int ipick, double K )
+lib.test_pick_atom.argtypes = [c_int, c_double]
+lib.test_pick_atom.restype  = None
+def test_pick_atom(ipick=-1, K=1.0):   # test harness for picked2GPU constraint semantics (no GUI needed)
+    return lib.test_pick_atom(ipick, K)
+
 lib.setTDriveAll.argtypes = [c_double, c_double, c_double]
 lib.setTDriveAll.restype  = None
 def setTDriveAll(T=300.0, gamma=0.05, seed0=1.0):

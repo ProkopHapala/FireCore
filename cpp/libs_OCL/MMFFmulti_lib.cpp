@@ -240,6 +240,15 @@ void setTDriveAll( double T, double gamma, double seed0 ){
     printf("MMFFmulti_lib::setTDriveAll(T=%g gamma=%g seed0=%g) nSystems=%i\n", T, gamma, seed0, W.nSystems );
 }
 
+// test harness for picked2GPU constraint semantics (third review 2026-12-22): simulates a pick event without a GUI.
+// ipick=-1 tests the unpick/run-entry path. The host constr/constrK rows are inspectable via the gpu_constr/gpu_constrK mirrors.
+void test_pick_atom( int ipick, double K ){
+    W.pick_hray = Vec3d{ 0.0, 0.0, 1.0 };
+    W.pick_ray0 = Vec3d{ 0.0, 0.0, 0.0 };
+    W.picked2GPU( ipick, (float)K );
+    printf("MMFFmulti_lib::test_pick_atom(ipick=%i K=%g) done\n", ipick, K );
+}
+
 void* init( int nSys, char* xyz_name, char* surf_name, char* smile_name, bool bMMFF, bool bEpairs, bool bUFF, bool b141, bool bSimple, bool bConj, bool bCumulene, int* nPBC, double gridStep, char* sElementTypes, char* sAtomTypes, char* sBondTypes, char* sAngleTypes, char* sDihedralTypes ){
     printf( "MMFFmulti_lib::init() nSys=%i xyz_name(%s) surf_name(%s) bMMFF=%i bEpairs=%i bUFF=%i \n", nSys, xyz_name, surf_name, bMMFF, bEpairs, bUFF );
 	W.smile_name = smile_name;
