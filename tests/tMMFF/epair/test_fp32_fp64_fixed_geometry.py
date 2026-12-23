@@ -31,7 +31,7 @@ def worker(a, ka, d, kd):
     # sites: relaxed (springs) vs reference construction from the same real atoms
     pos = np.empty((len(types), 3)); pos[orig[real]] = x[real]
     ref = T.evaluate_reference_frames(types, [{**f0, 'pos': pos}], OUT); host = ref['host']; o_of = {int(c): o for o, c in enumerate(np.where(host < 0)[0])}; sites = [(o_of[int(host[c])], ref['pos'][0, c]) for c in np.where(host >= 0)[0]]
-    dm = T.Dimer(A, D, pos); dm.match_sites(ref); rigid = ref['pos'][0, dm.cols]; soft = np.empty_like(rigid); hostC = np.array([orig[real[np.argmin(np.linalg.norm(x[real]-x[k], axis=1))]] for k in dum])
+    dm = T.Dimer(A, D, pos); dm.match_sites(ref); rigid = ref['pos'][0, dm.cols]; soft = np.empty_like(rigid); ng = np.asarray(mmff.neighs); hostC = np.array([orig[np.nonzero((ng == k).any(axis=1))[0][0]] for k in dum])   # host from topology: in an H-bond the site is NEARER to the partner atom than to its host
     for h in set(dm.hosts):     # pair relaxed and constructed sites on the same host with the smallest total displacement (=> drift is a lower bound)
         ks = [k for k, hh in enumerate(dm.hosts) if hh == h]; cs = dum[hostC == h]
         best = min(itertools.permutations(cs), key=lambda p: sum(np.linalg.norm(x[c]-rigid[k])**2 for k, c in zip(ks, p))); soft[ks] = x[list(best)]

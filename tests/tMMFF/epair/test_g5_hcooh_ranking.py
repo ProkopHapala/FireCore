@@ -19,7 +19,7 @@ from relax_pair_movie import build_pair, relax_with_trajectory
 from intramolecular_probe import build_monomer, MonomerEvaluator
 from paolo_sr import load_paolo_atom_types
 
-SCAN_DIR = '/home/prokophapala/git/FireCore-fitREQH/tests/tFitREQ_PN/wb97m-split'
+SCAN_DIR = os.environ.get('WB97M_SCAN_DIR', '/home/prokophapala/git/FireCore-fitREQH/tests/tFitREQ_PN/wb97m-split')
 OUT = os.path.join(HERE, 'out_g5')
 os.makedirs(OUT, exist_ok=True)
 

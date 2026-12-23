@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.abspath('../../..'))
 import numpy as np
 from eval_scan_pairs import evaluate_pair
 
-SCAN_DIR = '/home/prokophapala/git/FireCore-fitREQH/tests/tFitREQ_PN/wb97m-split'
+SCAN_DIR = os.environ.get('WB97M_SCAN_DIR', '/home/prokophapala/git/FireCore-fitREQH/tests/tFitREQ_PN/wb97m-split')
 MOL_DIR  = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'Paolos_Data', 'mol_xyzs')
 OUTDIR   = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'out_scan')
 os.makedirs(OUTDIR, exist_ok=True)

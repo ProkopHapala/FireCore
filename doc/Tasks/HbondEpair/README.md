@@ -7,6 +7,7 @@ production paths lives under Topics (not here):
 
 | doc | role |
 |---|---|
+| [paolo_validation_2026-12-23.md](paolo_validation_2026-12-23.md) | Paolo's reply, bundle v2, his 6 checks, open: O4 sites in the HCOOH dimer |
 | [design_axioms_and_architecture.md](design_axioms_and_architecture.md) | Binding axioms + architecture |
 | [generalization_plan.md](generalization_plan.md) | Living G-campaign status |
 | [done/task_master.md](done/task_master.md) | Phase checklist |

@@ -38,6 +38,12 @@ with Paolo's position that auxiliary-site angular stiffness was never part of th
 
 ## Finding C — stiff-particle sites drift off their construction geometry (the central production risk)
 
+> **CORRECTION 2026-12-23: Finding C is wrong, except for HCOOH..HCOOH.** The test took the nearest atom as the host of a site; in an H-bond the site is
+> nearer to the partner atom, so donor and acceptor sites were swapped. With hosts from the topology (`test_fp32_fp64_fixed_geometry.py` fixed) the sites stay
+> within 0.013 A and the interaction energy changes by 0.4-2.8 meV (<= 1 %) for the first four dimers. Only HCOOH..HCOOH deviates: O4 sites rotate by 26 deg,
+> -517.4 -> -643.4 meV (stronger, not weaker). The table, the virtual-site recommendation and open points 2 and 4 below rest on the wrong numbers.
+> Correct table: `paolo_validation_2026-12-23.md`.
+
 Paolo's fit assumes sites at fixed Lepairs=1.2 A reconstructed from the host frame (virtual sites); site
 positions have no independent DOF in the fit. Production MD integrates them as independent particles held
 by stiff springs. Measured consequence (`test_fp32_fp64_fixed_geometry.py`, relaxed dimers, same real atoms):

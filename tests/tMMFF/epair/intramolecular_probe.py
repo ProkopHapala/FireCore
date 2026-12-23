@@ -29,27 +29,29 @@ class ChannelEvaluator:
     """Four replicas share exactly one topology. Only H2 and SR amplitudes differ.
     Works for monomers or dimers — formerly MonomerEvaluator (alias kept below)."""
 
-    def __init__(self, mm, info):
+    def __init__(self, mm, info, channels=CHANNELS):   # optional extra channel 'vdW' = base without charges
         from pyBall.OCL.MolecularDynamics import MolecularDynamics
 
         self.mm = mm
         self.nvec = mm.nvecs
         self.natom = mm.natoms
-        self.positions = np.empty((len(CHANNELS), self.nvec, 4), dtype=np.float32)
+        self.positions = np.empty((len(channels), self.nvec, 4), dtype=np.float32)
         self.forces = np.empty_like(self.positions)
         self.md = MolecularDynamics(nloc=32, enable_nonbond=True)
-        self.md.realloc(mm, nSystems=len(CHANNELS))
+        self.md.realloc(mm, nSystems=len(channels))
         self.md.setup_kernels()
         bc = info['bconfig']
         self.md.init_PN(sr_model=int(bc['sr_model']), SRcut=bc['SRcut'], sEpairs=bc['sEpairs'],
                         mode='split', idum0=mm.idum0, ndum=mm.ndum, alphaMorse=bc['kMorse'], Rdamp=bc['Rdamp'])
-        for i, channel in enumerate(CHANNELS):
+        for i, channel in enumerate(channels):
             replica = copy(mm)
             replica.REQs = mm.REQs.copy()
             replica.srParams = mm.srParams.copy()
-            if channel in ('base', 'SR'):
+            if channel == 'vdW':
+                replica.REQs[:, 2] = 0.0
+            if channel in ('base', 'SR', 'vdW'):
                 replica.REQs[:, 3] = 0.0
-            if channel in ('base', 'H2'):
+            if channel in ('base', 'H2', 'vdW'):
                 replica.srParams[:, 1:3] = 0.0
             self.md.pack_system(i, replica)
 

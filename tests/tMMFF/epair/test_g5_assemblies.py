@@ -24,7 +24,7 @@ from paolo_sr import load_paolo_atom_types
 from epair_system import assemble, build_system, load_fragment
 from paolo_sr import DATA
 
-SCAN_DIR = '/home/prokophapala/git/FireCore-fitREQH/tests/tFitREQ_PN/wb97m-split'
+SCAN_DIR = os.environ.get('WB97M_SCAN_DIR', '/home/prokophapala/git/FireCore-fitREQH/tests/tFitREQ_PN/wb97m-split')
 OUT = os.path.join(HERE, 'out_g5')
 MOV = os.path.join(OUT, 'movies')
 os.makedirs(MOV, exist_ok=True)
