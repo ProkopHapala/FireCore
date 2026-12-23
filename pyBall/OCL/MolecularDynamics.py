@@ -844,7 +844,7 @@ class MolecularDynamics(OpenCLBase):
         self._kern_PN_fused = cl.Kernel(self.prg_pn, 'getNonBondPN_ex2') if mode == 'fused' else None
         self._kern_PN_real  = cl.Kernel(self.prg_pn, 'getNonBondReal_ex2') if mode == 'split' else None
         self._kern_PN_epair = cl.Kernel(self.prg_epair, 'addEpairPN_ex2') if (mode == 'split' and self.prg_epair is not None) else None
-        if self.prg is not None:
+        if self.prg is not None and isinstance(self, MolecularDynamics):   # UFF_PN borrows init_PN; UFF.cl has no cleanForceMMFFf4
             self._kern_cleanForce = cl.Kernel(self.prg, 'cleanForceMMFFf4')
         print(f"init_PN(): composed program built mode={mode} sha_fused={self.pn_config['sha_fused'][:16]} iSRcut2={self.pn_config['iSRcut2']:.6f}")
 

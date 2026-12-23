@@ -1261,14 +1261,14 @@ class UFF_Builder:
                                         d.k = 5.0 * np.sqrt(e2.Uuff * e3.Uuff) * (1.0 + 4.18 * np.log(b.order))
                                         d.d = 1
                                         d.n = 2
-                                    if self.params.atypes[a2.type].name[2] == '3':
-                                        found = any(self.params.atypes[self.builder_atoms[neighs[i3, i]].type].name[2] in ['2', 'R'] for i in range(c3.nbond))
+                                    elif self.params.atypes[a2.type].name[2] == '3':   # elif: must not override the group-16 sp3-sp2 torsion above (UFFbuilder.h::assignUFFparams_dihedrals)
+                                        found = any(self._uff_hyb_char(self.params.atypes[self.builder_atoms[neighs[i3, i]].type].name) in ['2', 'R'] for i in range(c3.nbond))   # 'H_' has no name[2] (C++ reads '\0')
                                         if found:
                                             d.k = 2.0 * 4.1840 / 60.2214076 / 1.602176634
                                             d.d = 1
                                             d.n = 3
                                     elif self.params.atypes[a3.type].name[2] == '3':
-                                        found = any(self.params.atypes[self.builder_atoms[neighs[i2, i]].type].name[2] in ['2', 'R'] for i in range(c2.nbond))
+                                        found = any(self._uff_hyb_char(self.params.atypes[self.builder_atoms[neighs[i2, i]].type].name) in ['2', 'R'] for i in range(c2.nbond))
                                         if found:
                                             d.k = 2.0 * 4.1840 / 60.2214076 / 1.602176634
                                             d.d = 1

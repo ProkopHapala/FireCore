@@ -166,6 +166,11 @@ class UFF_CL(OpenCLBase):
         _upload_if_present("invAtoms", "invAtoms", np.int32, inversion_offset * 4, i32sz)
         _upload_if_present("invParams", "invParams", np.float32, inversion_offset * 4, f32sz)
         _upload_if_present("neighs", "neighs", np.int32, atom_offset * 4, i32sz)
+        # index tables pointing into per-system arrays carry the system base (same as MolWorld_sp3_multi.h::pack_uff_system); -1 stays -1
+        i0h = iSys * self.natoms * 4
+        uff_data = dict(uff_data)   # do not modify the caller's arrays
+        for key, i0 in (('neighBs', bond_offset), ('angNgs', i0h), ('dihNgs', i0h), ('invNgs', i0h)):
+            if uff_data.get(key) is not None and len(uff_data[key]) > 0: ng = np.array(uff_data[key], dtype=np.int32); uff_data[key] = np.where(ng >= 0, ng + i0, ng).astype(np.int32)
         _upload_if_present("neighBs", "neighBs", np.int32, atom_offset * 4, i32sz)
         # Precomputed hneigh indices for angles/dihedrals/inversions (from bakeNeighs)
         _upload_if_present("angNgs", "angNgs", np.int32, angle_offset * 2, i32sz)  # int2 per angle
@@ -179,9 +184,9 @@ class UFF_CL(OpenCLBase):
         _upload_if_present("a2f_offsets", "a2f_offsets", np.int32, atom_offset, i32sz)
         _upload_if_present("a2f_counts",  "a2f_counts",  np.int32, atom_offset, i32sz)
         if 'a2f_indices' in uff_data and uff_data['a2f_indices'] is not None and len(uff_data['a2f_indices']) > 0:
-            # a2f_indices is per-system local; for now we upload whole map for iSys==0
+            nf = self.ndihedrals*4 + self.ninversions*4 + self.nangles*3 + self.nbonds   # indices are per-system local, stride nf
             data = np.ascontiguousarray(uff_data['a2f_indices'].astype(np.int32))
-            cl.enqueue_copy(self.queue, self.buffer_dict["a2f_indices"], data, device_offset=0)
+            cl.enqueue_copy(self.queue, self.buffer_dict["a2f_indices"], data, device_offset=iSys*nf*i32sz)
 
     def run_eval_step(self, bClearForce=True):
         if not self.args_setup:
@@ -193,17 +198,18 @@ class UFF_CL(OpenCLBase):
         if self.bDoAngles or self.bDoDihedrals or self.bDoInversions:
             cl.enqueue_fill_buffer(queue, self.buffer_dict["fint"], np.float32(0), 0, self.buffer_dict["fint"].size)
 
+        # global size is (n,nSystems): kernels read the replica from get_global_id(1); the former 1D range (n*nSystems,) evaluated replica 0 only
         if self.bDoBonds:
-            self.prg.evalBondsAndHNeigh_UFF(queue, (self.natoms * self.nSystems,), None, *self.kernel_args["evalBondsAndHNeigh_UFF"])
+            self.prg.evalBondsAndHNeigh_UFF(queue, (self.natoms, self.nSystems), None, *self.kernel_args["evalBondsAndHNeigh_UFF"])
         if self.bDoAngles:
-            self.prg.evalAngles_UFF(queue, (self.nangles * self.nSystems,), None, *self.kernel_args["evalAngles_UFF"])
+            self.prg.evalAngles_UFF(queue, (self.nangles, self.nSystems), None, *self.kernel_args["evalAngles_UFF"])
         if self.bDoDihedrals:
-            self.prg.evalDihedrals_UFF(queue, (self.ndihedrals * self.nSystems,), None, *self.kernel_args["evalDihedrals_UFF"])
+            self.prg.evalDihedrals_UFF(queue, (self.ndihedrals, self.nSystems), None, *self.kernel_args["evalDihedrals_UFF"])
         if self.bDoInversions:
-            self.prg.evalInversions_UFF(queue, (self.ninversions * self.nSystems,), None, *self.kernel_args["evalInversions_UFF"])
+            self.prg.evalInversions_UFF(queue, (self.ninversions, self.nSystems), None, *self.kernel_args["evalInversions_UFF"])
         # Assemble forces from fint into fapos (bond forces are already accumulated in fapos)
         if self.bDoAngles or self.bDoDihedrals or self.bDoInversions:
-            self.prg.assembleForces_UFF(queue, (self.natoms * self.nSystems,), None, *self.kernel_args["assembleForces_UFF"])
+            self.prg.assembleForces_UFF(queue, (self.natoms, self.nSystems), None, *self.kernel_args["assembleForces_UFF"])
         if self.bDoNonBonded: self.prg.evalNonBonded(queue, (self.natoms * self.nSystems,), None, *self.kernel_args["evalNonBonded"])
         queue.finish()
         energies = np.zeros(5 * self.nSystems, dtype=np.float32)
@@ -301,7 +307,9 @@ class UFF_CL(OpenCLBase):
         # Allocate a2f map buffers
         self.check_buf("a2f_offsets", self.natoms * self.nSystems * i32sz)
         self.check_buf("a2f_counts", self.natoms * self.nSystems * i32sz)
-        self.check_buf("a2f_indices", size * i32sz)
+        nf = self.ndihedrals*4 + self.ninversions*4 + self.nangles*3 + self.nbonds   # per-system stride used by assembleForces_UFF
+        if size > nf: raise ValueError(f"set_a2f_map_size(): {size} references > nf_per_system={nf}")
+        self.check_buf("a2f_indices", nf * self.nSystems * i32sz)
 
         print(f"A2F map size set to {size}")
 

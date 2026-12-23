@@ -51,3 +51,4 @@ tests/*/OUT_*/
 * copy.*
 *.kate-swp
 tests/tMMFF/epair/out_bench/md_e2e_results.csv
+tests/HBond_MD/out_pull/

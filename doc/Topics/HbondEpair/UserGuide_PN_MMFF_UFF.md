@@ -50,6 +50,7 @@ selects NVIDIA when present.
 |---|---|---|---|---|---|---|
 | **GPU pyOpenCL MMFFsp3+PN** | `pyBall.OCL.MolecularDynamics` | `getMMFFf4PN` | fused/split | **YES** (`run_step_PN`) | `relax_water_dimer_movie.py`, `relax_pbc_movies.py` | Finite E/F; visible relax with `dt=0.1` |
 | **GPU C++ OpenCL MMFFsp3+PN** | `pyBall.MMFF_multi` | **`getMMFFf4PN`** (wired when `sr_model!=0`) | `setPnGpuMode` | YES (XYZ with `lvs`) | `test_cpp_production_relax.py`, `test_cpp_getmmff4pn_parity.py` | Bonded force parity vs pyOpenCL on H2O (max\|ΔF\|~1e-6) |
+| **GPU pyOpenCL UFF+PN** (2026-12-23) | `pyBall.OCL.UFF_PN` (topology from the C++ builder via `export_uff_pn`) | `UFF.cl` eval*_UFF | split | no | `tests/HBond_MD/test_pyocl_vs_cpp.py` | Forces identical to C++, 300 K averages agree; no FIRE |
 | **CPU MMFFsp3+PN** | `pyBall.MMFF` | `ffl` | `PNNonBond.h` | YES (PN gate hoisted before PBC branch since 2026-06-24; before that the PBC branch silently selected legacy LJ) | `test_uff_cpu_pbc_oracle.py` | CPU serial/OMP match explicit-image oracle (2e-10) |
 | **GPU C++ OpenCL UFF+PN** | `pyBall.MMFF_multi` `bUFF=True` | `run_uff_ocl` **FIRE** (cvf) | same PN | YES | `test_uff_pn_gpu_smoke.py`, `test_uff_oute_parity.py`, `relax_scale_fire_movies.py` | outE ↔ CPU + FD; FIRE Fmax≲1e-2 on xylitol/AT/CG |
 | **CPU UFF+PN** | `pyBall.MMFF` `bUFF=True` | `run_FIRE` | same | YES | `test_pn_eval_contract.py` | PN vs LJ increment on CPU; GPU early-stop / CPU↔GPU energy parity **not** covered |
