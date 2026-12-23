@@ -1,0 +1,18 @@
+# dummy atoms on both hydrogens and heteroatoms
+
+--ivdw 4
+--icoul 1
+--ihbond 2
+--epairs 1 
+--iepairs 3
+--lepairs 1.2
+--kmorse 1.6 
+--srcut 4
+
+--bpn 1
+--sr4n 2
+--sr4m 2
+--svdw 1.0
+--scoul 1.0
+--shcorr 1.0
+--sepairs 1.0

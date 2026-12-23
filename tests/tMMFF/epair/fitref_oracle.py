@@ -25,6 +25,7 @@ def write_reference_inputs(directory, frames, labels, bundle_types):
         fields = line.split('#', 1)[0].split()
         if fields and fields[0] in real and fields[0] in bundle_types:
             name, site = fields[0], fields[3]
+            if site == '*': continue   # N5/N6/N7 (bundle v2): real-atom H only, no site
             coefficients = bundle_types[name]
             pair = coefficients['R_epair'], coefficients['H_epair']
             if site in site_coefficients and site_coefficients[site] != pair:
@@ -59,6 +60,26 @@ def write_reference_inputs(directory, frames, labels, bundle_types):
                 stream.write(f"{name} {pos[0]:.17g} {pos[1]:.17g} {pos[2]:.17g} {q:.17g}\n")
     np.savez(directory/'expected_frames.npz', coordinates=np.stack([f['pos'] for f in frames]),
              charges=np.stack([f['qs'] for f in frames]), split=frames[0]['n0'])
+
+
+def evaluate_reference_frames(labels, frames, outdir):
+    """Reference (float64) evaluation of arbitrary typed dimer frames [{'pos','qs','n0','etot'}].
+    Returns dict: channels[nframe,4] = inter-molecular (vdW, Coulomb, H2, SR) in eV; pos[nframe,nsite,3] and host[nsite] incl. the
+    sites the reference builder constructs (host = sample index of the host atom, -1 for real atoms)."""
+    cfg, bundle_types = load_epair_bundle()
+    Path(outdir).mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='fitref-', dir=Path(outdir).resolve()) as tmp:
+        run = Path(tmp)
+        write_reference_inputs(run, frames, labels, bundle_types)
+        (run/'config.json').write_text(json.dumps(cfg))
+        runner = Path(__file__).with_name('fitref_eval_subprocess.py')
+        p = subprocess.run([sys.executable, '-u', str(runner), str(FITREQH), str(run), 'channels'], text=True, capture_output=True)
+        if p.returncode != 0 or not (run/'channels.npz').exists():
+            raise RuntimeError(f'FitREQH reference failed:\n{p.stdout[-2000:]}\n{p.stderr[-2000:]}')
+        out = dict(np.load(run/'channels.npz'))
+    if not all(np.isfinite(out[k]).all() for k in ('channels', 'pos', 'total')): raise FloatingPointError('Nonfinite FitREQH channel data')
+    np.testing.assert_allclose(out['channels'].sum(axis=1), out['total'], atol=1e-9)   # pair export must sum to the energy used in the fit
+    return out
 
 
 def evaluate_reference(scanfile, slice_tag, atom_types, outdir, verbose=True):

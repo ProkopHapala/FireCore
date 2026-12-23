@@ -1,14 +1,19 @@
 #!/usr/bin/env python3
 """FitREQH process boundary for an evaluation-only typed bundle and frozen scan."""
 import json
+import os
 from pathlib import Path
 import sys
 import numpy as np
 
 
 def main():
-    ref, work = map(Path, sys.argv[1:])
+    ref, work = map(Path, sys.argv[1:3])
     sys.path.insert(0, str(ref))
+    if 'FITREQ_PN_LIBDIR' in os.environ:   # library built outside the fitREQH tree (cpp/Build there has only the older FitREQ_lib)
+        import ctypes
+        from pyBall import cpp_utils_
+        cpp_utils_.loadLib = lambda name, recompile=False, mode=ctypes.RTLD_LOCAL: ctypes.CDLL(os.path.join(os.environ['FITREQ_PN_LIBDIR'], f'lib{name}.so'), mode)
     from pyBall import FitREQ_PN as fit
 
     cfg = json.loads((work/'config.json').read_text())
@@ -39,6 +44,12 @@ def main():
     if not np.isfinite(energies).all():
         raise FloatingPointError('Nonfinite FitREQH energy')
     np.save(work/'energies.npy', energies)
+    if 'channels' in sys.argv[3:]:
+        geoms = [fit.getSampleGeom(i) for i in range(nsamp)]
+        hosts = geoms[0][3]
+        if any(not np.array_equal(g[3], hosts) for g in geoms): raise RuntimeError('site topology changed between frames')
+        ch = np.array([0.5*fit.evalSamplePairs(i, len(hosts)).sum(axis=(0, 1)) for i in range(nsamp)])   # pair matrix is symmetric => 0.5
+        np.savez(work/'channels.npz', channels=ch, pos=np.array([g[0] for g in geoms]), host=hosts, total=energies)
 
 
 if __name__ == '__main__':

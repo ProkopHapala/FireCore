@@ -1,0 +1,3 @@
+# iatom(0-based, in decaalanine.xyz)  x0 y0 z0 (lambda=0)  x1 y1 z1 (lambda=1); N-terminal N fixed, C-terminal amide N pulled: L = 14 -> 36 A
+  0    0.1130   -2.2880   -1.2540    0.1130   -2.2880   -1.2540
+ 93  -11.6321    1.5792    5.3109  -30.0886    7.6562   15.6272

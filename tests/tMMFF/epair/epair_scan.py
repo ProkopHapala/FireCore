@@ -11,7 +11,7 @@ Incomplete or ambiguous mappings are rejected loudly — never silently renamed.
 import os
 import numpy as np
 
-SCAN_DIR = "/home/prokophapala/git/FireCore-fitREQH/tests/tFitREQ_PN/wb97m-split"
+SCAN_DIR = os.environ.get('WB97M_SCAN_DIR', '/home/prokophapala/git/FireCore-fitREQH/tests/tFitREQ_PN/wb97m-split')
 MOL_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'Paolos_Data', 'mol_xyzs')
 
 

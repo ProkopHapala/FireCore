@@ -1,11 +1,15 @@
-# EpairTypes.dat — FitREQ_PN H-bond correction fitted parameter bundle, v1
+# EpairTypes.dat — FitREQ_PN H-bond correction fitted parameter bundle, v2
 #
-# Provenance: Paolo's email "best parameter set for the big set of atom types", fitREQH branch
+# Provenance: tests/HBond_MD/final_dofs.dat, received from Paolo 2026-12-23 (settings: to_python.txt = same globals as v1).
+#   v2 differs from v1 in N5/N6/N7: NO lone-pair site (ne=0 in AtomTypes.dat), so E_N5/E_N6/E_N7 were not fitted and all other values were refitted.
+#   v1 (email, 2025-12) is kept as EpairTypes_v1_2025-12.dat + AtomTypes_v1_2025-12.dat.
+#   v1 provenance: Paolo's email "best parameter set for the big set of atom types", fitREQH branch
 #   (tests/tMMFF/epair/Paolos_Data/Paolos_email.md — kept as provenance only, never parsed at runtime).
 #   Global fit configuration from Paolos_email_2.md.
 # Extends: AtomTypes.dat in the same directory (the type table this bundle is meaningless without).
 #   Type eligibility semantics (generalization plan, user directive):
 #     - type present here        => correction-ACTIVE with the fitted coefficients below
+#     - H_epair==0 with no epair declared in AtomTypes.dat (N5,N6,N7) => real-atom H only, no site; R_epair=1.0 is an unused placeholder
 #     - type absent here but declaring an epair (column 4) in AtomTypes.dat => active type with
 #       missing coefficients => hard error (do NOT silently treat as inactive)
 #     - type absent here with no epair declaration (C_1, C_2, C_R, H_, ...) => correction-INACTIVE
@@ -33,22 +37,22 @@
 @sEpairs    1.0      # epair channel scale (reference default; the fit assumes this value)
 #
 #name  H_real             R_epair            H_epair
-H1     0.16050873695      0.789689056076     0.0437928662653
-H2     0.0527465107725    1.32377142167      0.131496585262
-H3     0.1792974665       1.16895199301      0.0264347778767
-H4     0.15929173516      1.10001622746      0.120702512623
-H5     0.1704212371       0.957484236173     0.161426057048
-H6     0.206961144348     1.00664022601      0.100156746828
-H7     0.175123223913     0.91880454975      0.10173302848
-H8     0.2355492674       0.761825241391     0.191872986975
-N1    -1.68333954494      0.562551532262    -1.21777008116
-N2    -0.909472145977     0.540274069476    -1.25978233869
-N3    -1.32744174647      0.524455994177    -2.63027577338
-N4    -1.31449901148      0.541873815308    -2.24342179486
-N5    -0.940049493986     0.83855710736     -0.442233222335
-N6    -0.673028886961     0.839763135081    -0.511039476699
-N7    -1.16264602947      0.862952857824    -0.413407056066
-O1    -0.950432066978     0.595195513569    -1.47201916372
-O2    -0.695503311697     0.692844417483    -0.998654394843
-O3    -0.794919652206     0.517171667192    -1.74598306283
-O4    -0.688398527597     0.514167863996    -1.69652158208
+H1       0.161139551562       0.7790702571      0.04343653672
+H2      0.0518633034814      1.31114927525     0.131573079805
+H3       0.181797298385      1.15479306046    0.0250788116544
+H4       0.169598157232      1.06965145591     0.120163012638
+H5       0.181772394012     0.930578393694     0.161539005821
+H6       0.217031116551     0.978099078885     0.100047910288
+H7       0.174913200645     0.909814353853     0.101709996107
+H8       0.237111857535     0.752906007971     0.192571610952
+N1       -1.66957618495     0.567891069746     -1.27317793673
+N2      -0.910412528048     0.544791360511     -1.28260869512
+N3       -1.33229048181     0.527403760585     -2.64299038165
+N4       -1.31705827668     0.544840248862     -2.26747239552
+N5       -1.05858457313                  1                  0
+N6      -0.806076744103                  1                  0
+N7       -1.28355241565                  1                  0
+O1       -0.94620104217     0.596260295941     -1.50227528591
+O2      -0.709548899804     0.692843184533    -0.968234401304
+O3      -0.798775616823     0.518668149037     -1.74003298974
+O4      -0.696286092833     0.515524009311     -1.68951246922

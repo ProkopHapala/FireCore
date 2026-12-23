@@ -151,7 +151,8 @@ def check_type_eligibility(type_names, atom_types, bundle_types):
         in_table  = t in atom_types
         declares  = in_table and getattr(atom_types[t], 'ePairType', -1) >= 0
         if in_bundle:
-            if not declares: raise RuntimeError(f"bundle/type-table inconsistency: '{t}' has fitted coefficients but declares no epair in AtomTypes.dat — tables out of sync")
+            real_only = bundle_types[t]['H_epair'] == 0.0   # N5/N6/N7 in bundle v2: fitted H on the real atom, no site (ne=0)
+            if not declares and not real_only: raise RuntimeError(f"bundle/type-table inconsistency: '{t}' has fitted coefficients but declares no epair in AtomTypes.dat — tables out of sync")
             eligibility[t] = True
         elif not in_table:
             raise KeyError(f"unknown type label '{t}' — present in neither EpairTypes.dat nor AtomTypes.dat; misspelled or unsupported type (no silent fallback to anything)")

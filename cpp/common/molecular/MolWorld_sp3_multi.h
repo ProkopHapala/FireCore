@@ -2495,11 +2495,16 @@ int eval_MMFFf4_ocl( int niter, double Fconv=1e-6, bool bForce=false ){
 // force would silently pass the maximum reduction. Callers MUST NOT declare convergence when this returns false.
 bool verifyFinalForces( double F2conv, const char* caller, int nvec_stride=-1 ){
     if( nvec_stride<0 ) nvec_stride = ocl.nvecs;   // MMFF layout: nvecs/replica; UFF layout: nAtoms/replica (pass explicitly)
+    const int natoms_ = bUFF ? nvec_stride : ocl.nAtoms;   // rows that can carry constraints (pi rows cannot)
     double worst = 0.0;
     for(int isys=0; isys<nSystems; isys++){
         const Quat4f* fa = aforces + isys*nvec_stride;
         for(int i=0; i<nvec_stride; i++){
-            const double fx=(double)fa[i].x, fy=(double)fa[i].y, fz=(double)fa[i].z;
+            double fx=(double)fa[i].x, fy=(double)fa[i].y, fz=(double)fa[i].z;
+            if( i<natoms_ ){   // aforces hold the RAW force-field force; add harmonic pins (as the mover does) else a pinned atom under tension never verifies (2026-12-23)
+                const Quat4f& c = constr[isys*natoms_+i];
+                if( c.w>0.f ){ const Quat4f& k=constrK[isys*natoms_+i]; const Quat4f& p=atoms[isys*nvec_stride+i]; fx+=(c.x-p.x)*fmaxf(k.x,0.f); fy+=(c.y-p.y)*fmaxf(k.y,0.f); fz+=(c.z-p.z)*fmaxf(k.z,0.f); }
+            }
             const double f2 = fx*fx + fy*fy + fz*fz;
             if( !(f2==f2) ){ printf( "ERROR %s: NaN force in final-geometry verification (replica %i atom %i) — NaN must never pass as converged => Exit()\n", caller, isys, i ); exit(EXIT_FAILURE); }
             if( f2>worst ) worst = f2;
